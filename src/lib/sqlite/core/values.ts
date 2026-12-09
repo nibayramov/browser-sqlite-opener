@@ -23,6 +23,15 @@ export function toSqliteNumber(v: CellValue): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * Cleans IEEE 754 binary floating-point representation noise (e.g. 1261.3999999999999 -> 1261.4)
+ * by normalizing finite non-integer numbers to 15 significant digits.
+ */
+export function cleanFloat(n: number): number {
+  if (!Number.isFinite(n) || Number.isInteger(n)) return n === 0 ? 0 : n;
+  return Number(n.toPrecision(15));
+}
+
 export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.replace(/\s+/g, '');
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {

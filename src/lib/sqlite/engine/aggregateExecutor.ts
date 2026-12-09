@@ -1,6 +1,6 @@
 import type { CellValue, QueryResult } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
+import { cleanFloat, compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
 import type { Expr, SelectStatement } from '../sql/ast';
 import { compileTupleExpr, tryCompileSingleSourceRowArith, type RowNumFn } from '../eval/compiler';
 import {
@@ -210,13 +210,13 @@ export function executeAggregatedSelect(
         return finalizeCustomAggregateState(customReg, customEntry, st.customAcc);
       }
       if (node.name === 'COUNT') return st.count;
-      if (node.name === 'TOTAL') return st.hasVal ? st.sum + st.sumErr : 0;
+      if (node.name === 'TOTAL') return st.hasVal ? cleanFloat(st.sum + st.sumErr) : 0;
       if (node.name === 'GROUP_CONCAT') {
         return st.parts && st.parts.length > 0 ? st.parts.join(st.sep ?? ',') : null;
       }
       if (!st.hasVal) return null;
-      if (node.name === 'SUM') return st.sum + st.sumErr;
-      if (node.name === 'AVG') return (st.sum + st.sumErr) / st.count;
+      if (node.name === 'SUM') return cleanFloat(st.sum + st.sumErr);
+      if (node.name === 'AVG') return cleanFloat((st.sum + st.sumErr) / st.count);
       if (node.name === 'MIN') return st.min;
       if (node.name === 'MAX') return st.max;
       return null;
@@ -608,9 +608,9 @@ export function executeAggregatedSelect(
         } else if (!aggHasVal[a][b]) {
           out[a] = null;
         } else if (kind === 2) {
-          out[a] = aggSums[a][b] + aggSumErrs[a][b];
+          out[a] = cleanFloat(aggSums[a][b] + aggSumErrs[a][b]);
         } else if (kind === 3) {
-          out[a] = (aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b];
+          out[a] = cleanFloat((aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b]);
         } else if (kind === 4) {
           out[a] = aggMins[a][b];
         } else if (kind === 5) {

@@ -2,6 +2,7 @@ import type { CellValue, CollationName, QueryResult } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
 import {
   castSqliteValue,
+  cleanFloat,
   compareValues,
   evalRowValueCompare,
   fromInt64,
@@ -339,21 +340,21 @@ export function evalExpr(
             const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
             if (lb !== null && rb !== null) return lb + rb;
           }
-          return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
+          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r)));
         case '-':
           if (typeof l === 'bigint' || typeof r === 'bigint') {
             const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
             const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
             if (lb !== null && rb !== null) return lb - rb;
           }
-          return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
+          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r)));
         case '*':
           if (typeof l === 'bigint' || typeof r === 'bigint') {
             const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
             const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
             if (lb !== null && rb !== null) return lb * rb;
           }
-          return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
+          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r)));
         case '/': {
           if (typeof l === 'bigint' || typeof r === 'bigint') {
             const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
@@ -361,7 +362,7 @@ export function evalExpr(
             if (lb !== null && rb !== null) return rb === 0n ? null : lb / rb;
           }
           const rn = typeof r === 'number' ? r : toSqliteNumber(r);
-          return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
+          return rn === 0 ? null : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) / rn);
         }
         case '%': {
           if (typeof l === 'bigint' || typeof r === 'bigint') {
@@ -462,7 +463,7 @@ export function evalExpr(
             }
             sum = t;
           }
-          return sum + err;
+          return cleanFloat(sum + err);
         };
         if (fn === 'TOTAL') {
           return kbnSum();
@@ -477,7 +478,7 @@ export function evalExpr(
         if (vals.length === 0) return null;
 
         if (fn === 'SUM') return kbnSum();
-        if (fn === 'AVG') return kbnSum() / vals.length;
+        if (fn === 'AVG') return cleanFloat(kbnSum() / vals.length);
         if (fn === 'MIN') {
           return vals.reduce((min, v) => (compareValues(v, min) < 0 ? v : min), vals[0]);
         }

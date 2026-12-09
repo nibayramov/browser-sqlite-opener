@@ -1,6 +1,6 @@
 import type { CellValue, CollationName } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { bytesToHex, compareValues, toSqliteNumber } from '../core/values';
+import { bytesToHex, cleanFloat, compareValues, toSqliteNumber } from '../core/values';
 import type { Expr, WindowSpec } from '../sql/ast';
 import { compileTupleExpr } from './compiler';
 import {
@@ -518,11 +518,11 @@ export function evaluateWindowNodes(
             }
             const outRow = out[rowIdx];
             if (outRow !== undefined) {
-              const total = sum + err;
+              const total = cleanFloat(sum + err);
               if (fnName === 'COUNT') outRow[wIdx] = cnt;
               else if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
               else if (cnt === 0) outRow[wIdx] = null;
-              else outRow[wIdx] = fnName === 'SUM' ? total : total / cnt;
+              else outRow[wIdx] = fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
             }
           }
         } else {
@@ -552,7 +552,7 @@ export function evaluateWindowNodes(
                 }
               }
             }
-            const total = sum + err;
+            const total = cleanFloat(sum + err);
             const res: CellValue =
               fnName === 'COUNT'
                 ? cnt
@@ -562,7 +562,7 @@ export function evaluateWindowNodes(
                     ? null
                     : fnName === 'SUM'
                       ? total
-                      : total / cnt;
+                      : cleanFloat((sum + err) / cnt);
             for (let k = p; k <= groupEnd; k++) {
               const outRow = out[partIndices[k]];
               if (outRow !== undefined) outRow[wIdx] = res;
@@ -780,10 +780,10 @@ export function evaluateWindowNodes(
               }
             }
           }
-          const total = sum + err;
+          const total = cleanFloat(sum + err);
           if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
           else if (cnt === 0) outRow[wIdx] = null;
-          else outRow[wIdx] = fnName === 'SUM' ? total : total / cnt;
+          else outRow[wIdx] = fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
         } else if (fnName === 'MIN' || fnName === 'MAX') {
           let best: CellValue = null;
           let hasBest = false;

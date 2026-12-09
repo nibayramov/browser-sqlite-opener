@@ -2,6 +2,7 @@ import type { CellValue } from '../core/types';
 import type { CompiledExprFn, CompiledSource, RowScope, RowTuple } from '../core/types';
 import {
   castSqliteValue,
+  cleanFloat,
   compareValues,
   evalRowValueCompare,
   fromInt64,
@@ -131,8 +132,12 @@ export function tryCompileSingleSourceRowArith(
   if (refs.size !== 1) return null;
   const [srcIdx] = refs;
   if (srcIdx < 0) return null;
-  const rowFn = compileRowArithNode(expr, srcIdx, sources);
-  if (!rowFn) return null;
+  const rawFn = compileRowArithNode(expr, srcIdx, sources);
+  if (!rawFn) return null;
+  const rowFn: RowNumFn = (row) => {
+    const v = rawFn(row);
+    return v === null ? null : cleanFloat(v);
+  };
   return { srcIdx, rowFn };
 }
 
@@ -636,7 +641,7 @@ export function compileTupleExpr(
               if (lr === null || rr === null) return null;
               const l = lr[lc]; const r = rr[rc];
               if (l === null || r === null) return null;
-              return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
+              return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r)));
             };
           }
           if (op === '+') {
@@ -645,7 +650,7 @@ export function compileTupleExpr(
               if (lr === null || rr === null) return null;
               const l = lr[lc]; const r = rr[rc];
               if (l === null || r === null) return null;
-              return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
+              return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r)));
             };
           }
           if (op === '-') {
@@ -654,7 +659,7 @@ export function compileTupleExpr(
               if (lr === null || rr === null) return null;
               const l = lr[lc]; const r = rr[rc];
               if (l === null || r === null) return null;
-              return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
+              return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r)));
             };
           }
         }
@@ -672,7 +677,7 @@ export function compileTupleExpr(
               const rr = t[rs];
               if (rr === null) return null;
               const r = rr[rc];
-              return r === null ? null : lv - (typeof r === 'number' ? r : toSqliteNumber(r));
+              return r === null ? null : cleanFloat(lv - (typeof r === 'number' ? r : toSqliteNumber(r)));
             };
           }
           if (op === '*') {
@@ -680,7 +685,7 @@ export function compileTupleExpr(
               const rr = t[rs];
               if (rr === null) return null;
               const r = rr[rc];
-              return r === null ? null : lv * (typeof r === 'number' ? r : toSqliteNumber(r));
+              return r === null ? null : cleanFloat(lv * (typeof r === 'number' ? r : toSqliteNumber(r)));
             };
           }
         }
@@ -691,7 +696,7 @@ export function compileTupleExpr(
           if (op === '*') {
             return (t, o, a) => {
               const l = leftFn(t, o, a);
-              return l === null ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) * rv;
+              return l === null ? null : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * rv);
             };
           }
           if (op === '/') {
@@ -699,7 +704,7 @@ export function compileTupleExpr(
             const inv = 1 / rv;
             return (t, o, a) => {
               const l = leftFn(t, o, a);
-              return l === null ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) * inv;
+              return l === null ? null : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * inv);
             };
           }
         }
@@ -714,7 +719,7 @@ export function compileTupleExpr(
               const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
               if (lb !== null && rb !== null) return lb + rb;
             }
-            return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
+            return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r)));
           };
         }
         if (op === '-') {
@@ -727,7 +732,7 @@ export function compileTupleExpr(
               const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
               if (lb !== null && rb !== null) return lb - rb;
             }
-            return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
+            return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r)));
           };
         }
         if (op === '*') {
@@ -740,7 +745,7 @@ export function compileTupleExpr(
               const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
               if (lb !== null && rb !== null) return lb * rb;
             }
-            return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
+            return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r)));
           };
         }
         if (op === '/') {
@@ -754,7 +759,7 @@ export function compileTupleExpr(
               if (lb !== null && rb !== null) return rb === 0n ? null : lb / rb;
             }
             const rn = typeof r === 'number' ? r : toSqliteNumber(r);
-            return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
+            return rn === 0 ? null : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) / rn);
           };
         }
         return (t, o, a) => {
