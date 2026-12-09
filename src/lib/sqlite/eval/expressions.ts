@@ -331,8 +331,10 @@ export function evalExpr(
           return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
         }
         case '%': {
-          const rn = typeof r === 'number' ? r : toSqliteNumber(r);
-          return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+          const rn = Math.trunc(typeof r === 'number' ? r : toSqliteNumber(r));
+          if (rn === 0) return null;
+          const res = Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+          return res === 0 ? 0 : res;
         }
         default:
           return null;

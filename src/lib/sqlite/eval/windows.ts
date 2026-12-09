@@ -1,6 +1,6 @@
 import type { CellValue, CollationName } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { bytesToHex, compareValues } from '../core/values';
+import { bytesToHex, compareValues, toSqliteNumber } from '../core/values';
 import type { Expr, WindowSpec } from '../sql/ast';
 import { compileTupleExpr } from './compiler';
 import { getExprCollation, resolveColumnRef, type SubqueryExecutor } from './expressions';
@@ -485,7 +485,7 @@ export function evaluateWindowNodes(
                   ? (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null)
                   : arg0Fn(getTuple(rowIdx), undefined, getAgg(rowIdx));
               if (v !== null) {
-                sum += typeof v === 'number' ? v : Number(v);
+                sum += typeof v === 'number' ? v : toSqliteNumber(v);
                 cnt++;
               }
             }
@@ -513,7 +513,7 @@ export function evaluateWindowNodes(
                     ? (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null)
                     : arg0Fn(getTuple(rIdx), undefined, getAgg(rIdx));
                 if (v !== null) {
-                  sum += typeof v === 'number' ? v : Number(v);
+                  sum += typeof v === 'number' ? v : toSqliteNumber(v);
                   cnt++;
                 }
               }
@@ -667,7 +667,7 @@ export function evaluateWindowNodes(
             for (let k = fStart; k <= fEnd; k++) {
               const v = arg0Vals[k];
               if (v !== null) {
-                sum += Number(v);
+                sum += typeof v === 'number' ? v : toSqliteNumber(v);
                 cnt++;
               }
             }

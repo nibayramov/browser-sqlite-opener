@@ -1,5 +1,5 @@
 import type { CellValue } from '../core/types';
-import { bytesToHex, compareValues, isTruthy, UTF8_ENCODER } from '../core/values';
+import { bytesToHex, compareValues, isTruthy, toSqliteNumber, UTF8_ENCODER } from '../core/values';
 import {
   evalSqliteDate,
   evalSqliteDateTime,
@@ -68,6 +68,15 @@ export function globMatch(value: CellValue, pattern: CellValue): boolean {
   return new RegExp(regexStr).test(str);
 }
 
+function toStrictMathNumber(v: CellValue | undefined): number | null {
+  if (v === null || v === undefined || v instanceof Uint8Array) return null;
+  if (typeof v === 'number') return Number.isNaN(v) ? null : v;
+  const trimmed = String(v).trim();
+  if (trimmed === '') return null;
+  const n = Number(trimmed);
+  return Number.isNaN(n) ? null : n;
+}
+
 export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
   switch (fn) {
     case 'COALESCE':
@@ -104,86 +113,95 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
     }
     case 'ROUND': {
       if (args[0] === null || args[0] === undefined) return null;
-      const digits = args[1] !== undefined && args[1] !== null ? Math.trunc(Number(args[1])) : 0;
+      const digits = args[1] !== undefined && args[1] !== null ? Math.trunc(toSqliteNumber(args[1])) : 0;
       const factor = Math.pow(10, digits);
-      const scaled = Number(args[0]) * factor;
+      const scaled = toSqliteNumber(args[0]) * factor;
       const rounded = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / factor;
       return Object.is(rounded, -0) ? 0 : rounded;
     }
     case 'ABS':
-      return args[0] === null ? null : Math.abs(Number(args[0]));
+      return args[0] === null || args[0] === undefined ? null : Math.abs(toSqliteNumber(args[0]));
     case 'SIGN': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const n = Number(args[0]);
-      if (Number.isNaN(n)) return null;
+      const n = toStrictMathNumber(args[0]);
+      if (n === null) return null;
       return n > 0 ? 1 : n < 0 ? -1 : 0;
     }
     case 'MOD': {
-      if (args[0] === null || args[1] === null || args[0] === undefined || args[1] === undefined) return null;
-      const b = Number(args[1]);
-      if (b === 0) return null;
-      const r = Number(args[0]) % b;
+      const a = toStrictMathNumber(args[0]);
+      const b = toStrictMathNumber(args[1]);
+      if (a === null || b === null || b === 0) return null;
+      const r = a % b;
       return Object.is(r, -0) ? 0 : r;
     }
     case 'CEIL':
     case 'CEILING': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const r = Math.ceil(Number(args[0]));
+      const n = toStrictMathNumber(args[0]);
+      if (n === null) return null;
+      const r = Math.ceil(n);
       return Object.is(r, -0) ? 0 : r;
     }
     case 'FLOOR': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const r = Math.floor(Number(args[0]));
+      const n = toStrictMathNumber(args[0]);
+      if (n === null) return null;
+      const r = Math.floor(n);
       return Object.is(r, -0) ? 0 : r;
     }
     case 'TRUNC': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const r = Math.trunc(Number(args[0]));
+      const n = toStrictMathNumber(args[0]);
+      if (n === null) return null;
+      const r = Math.trunc(n);
       return Object.is(r, -0) ? 0 : r;
     }
     case 'POWER':
-    case 'POW':
-      if (args[0] === null || args[1] === null || args[0] === undefined || args[1] === undefined) return null;
-      return Math.pow(Number(args[0]), Number(args[1]));
-    case 'SQRT': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const n = Number(args[0]);
-      return n < 0 ? null : Math.sqrt(n);
+    case 'POW': {
+      const a = toStrictMathNumber(args[0]);
+      const b = toStrictMathNumber(args[1]);
+      if (a === null || b === null) return null;
+      const r = Math.pow(a, b);
+      return Number.isNaN(r) ? null : r;
     }
-    case 'EXP':
-      return args[0] === null || args[0] === undefined ? null : Math.exp(Number(args[0]));
+    case 'SQRT': {
+      const n = toStrictMathNumber(args[0]);
+      return n === null || n < 0 ? null : Math.sqrt(n);
+    }
+    case 'EXP': {
+      const n = toStrictMathNumber(args[0]);
+      return n === null ? null : Math.exp(n);
+    }
     case 'LN': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const n = Number(args[0]);
-      return n <= 0 ? null : Math.log(n);
+      const n = toStrictMathNumber(args[0]);
+      return n === null || n <= 0 ? null : Math.log(n);
     }
     case 'LOG': {
-      if (args[0] === null || args[0] === undefined) return null;
+      const a = toStrictMathNumber(args[0]);
+      if (a === null) return null;
       if (args.length >= 2) {
-        if (args[1] === null || args[1] === undefined) return null;
-        const b = Number(args[0]);
-        const x = Number(args[1]);
-        return b <= 0 || b === 1 || x <= 0 ? null : Math.log(x) / Math.log(b);
+        const x = toStrictMathNumber(args[1]);
+        if (x === null) return null;
+        return a <= 0 || a === 1 || x <= 0 ? null : Math.log(x) / Math.log(a);
       }
-      const n = Number(args[0]);
-      return n <= 0 ? null : Math.log10(n);
+      return a <= 0 ? null : Math.log10(a);
     }
     case 'LOG10': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const n = Number(args[0]);
-      return n <= 0 ? null : Math.log10(n);
+      const n = toStrictMathNumber(args[0]);
+      return n === null || n <= 0 ? null : Math.log10(n);
     }
     case 'LOG2': {
-      if (args[0] === null || args[0] === undefined) return null;
-      const n = Number(args[0]);
-      return n <= 0 ? null : Math.log2(n);
+      const n = toStrictMathNumber(args[0]);
+      return n === null || n <= 0 ? null : Math.log2(n);
     }
-    case 'SIN':
-      return args[0] === null || args[0] === undefined ? null : Math.sin(Number(args[0]));
-    case 'COS':
-      return args[0] === null || args[0] === undefined ? null : Math.cos(Number(args[0]));
-    case 'TAN':
-      return args[0] === null || args[0] === undefined ? null : Math.tan(Number(args[0]));
+    case 'SIN': {
+      const n = toStrictMathNumber(args[0]);
+      return n === null ? null : Math.sin(n);
+    }
+    case 'COS': {
+      const n = toStrictMathNumber(args[0]);
+      return n === null ? null : Math.cos(n);
+    }
+    case 'TAN': {
+      const n = toStrictMathNumber(args[0]);
+      return n === null ? null : Math.tan(n);
+    }
     case 'PI':
       return Math.PI;
     case 'LOWER':

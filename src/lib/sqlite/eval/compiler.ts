@@ -735,8 +735,10 @@ export function compileTupleExpr(
           const l = leftFn(t, o, a);
           const r = rightFn(t, o, a);
           if (l === null || r === null) return null;
-          const rn = typeof r === 'number' ? r : toSqliteNumber(r);
-          return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+          const rn = Math.trunc(typeof r === 'number' ? r : toSqliteNumber(r));
+          if (rn === 0) return null;
+          const res = Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+          return res === 0 ? 0 : res;
         };
       }
       const cmpCollation = resolveComparisonCollation(expr.left, expr.right, sources);
@@ -939,7 +941,7 @@ export function compileTupleExpr(
         return (t, o, a, w) => {
           const v = a0(t, o, a, w);
           if (v === null) return null;
-          const n = Number(v);
+          const n = typeof v === 'number' ? v : toSqliteNumber(v);
           if (Number.isNaN(n)) return 0;
           const scaled = n * factor;
           const rounded = scaled >= 0 ? Math.floor(scaled + 0.5) : Math.ceil(scaled - 0.5);
@@ -971,7 +973,7 @@ export function compileTupleExpr(
         if (fn === 'ABS') {
           return (t, o, a, w) => {
             const v = a0(t, o, a, w);
-            return v === null ? null : Math.abs(Number(v));
+            return v === null ? null : Math.abs(typeof v === 'number' ? v : toSqliteNumber(v));
           };
         }
       }

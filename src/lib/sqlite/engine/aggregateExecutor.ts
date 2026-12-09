@@ -1,6 +1,6 @@
 import type { CellValue, QueryResult } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { compareValues, isTruthy, normalizeCollationKey } from '../core/values';
+import { compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
 import type { Expr, SelectStatement } from '../sql/ast';
 import { compileTupleExpr, tryCompileSingleSourceRowArith, type RowNumFn } from '../eval/compiler';
 import {
@@ -129,7 +129,7 @@ export function executeAggregatedSelect(
       }
       st.count++;
       if (node.name === 'SUM' || node.name === 'AVG' || node.name === 'TOTAL') {
-        st.sum += Number(v);
+        st.sum += typeof v === 'number' ? v : toSqliteNumber(v);
         st.hasVal = true;
       } else if (node.name === 'MIN') {
         if (!st.hasVal || compareValues(v, st.min) < 0) {
@@ -324,7 +324,7 @@ export function executeAggregatedSelect(
           v = fastSumArgFn ? fastSumArgFn(tmpTuple) : null;
         }
         if (v !== null) {
-          sums0[gIdx] += typeof v === 'number' ? v : Number(v);
+          sums0[gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
           has0[gIdx] = 1;
         }
       });
@@ -362,7 +362,7 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -421,7 +421,7 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -493,7 +493,7 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -598,7 +598,7 @@ export function executeAggregatedSelect(
             if (firstRepRow === null) firstRepRow = row.slice();
             const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
             if (v !== null) {
-              st0.sum += Number(v);
+              st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
               st0.hasVal = true;
             }
           });
@@ -616,7 +616,7 @@ export function executeAggregatedSelect(
           if (row === null) continue;
           const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
           if (v !== null) {
-            st0.sum += Number(v);
+            st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
             st0.hasVal = true;
           }
         }
@@ -757,7 +757,7 @@ export function executeAggregatedSelect(
           }
           if (v !== null) {
             const st0 = bucket.states[0];
-            st0.sum += Number(v);
+            st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
             st0.hasVal = true;
           }
         } else {

@@ -1129,7 +1129,20 @@ export function prepareSelectTuples(
 
   let tuples: RowTuple[] = [];
   if (!stmt.from) {
-    tuples = [[]];
+    if (residualWhere.length === 0) {
+      tuples = [[]];
+    } else {
+      const emptyTuple: RowTuple = [];
+      let pass = true;
+      for (let p = 0; p < residualWhere.length; p++) {
+        const predFn = compileTupleExpr(residualWhere[p], sources, undefined, undefined, execSubquery, outerScope);
+        if (!isTruthy(predFn(emptyTuple))) {
+          pass = false;
+          break;
+        }
+      }
+      tuples = pass ? [emptyTuple] : [];
+    }
   } else if (!shortCircuitEmpty) {
     const baseLoaded = loadSourceRows(0);
     let baseRows = baseLoaded.rows;

@@ -66,9 +66,9 @@ export function castSqliteValue(v: CellValue, targetType: string): CellValue {
   }
   if (target.includes('NUM') || target.includes('DEC') || target.includes('BOOL')) {
     if (typeof v === 'number') return v;
-    const s = (v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v)).trim();
-    if (s !== '' && !Number.isNaN(Number(s))) return Number(s);
-    return 0;
+    const s = v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v);
+    const parsed = parseFloat(s);
+    return Number.isFinite(parsed) ? parsed : 0;
   }
   return v;
 }

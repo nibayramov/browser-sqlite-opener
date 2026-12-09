@@ -612,12 +612,15 @@ export function getOrBuildLazyViewPlan(
   const prepared = ctx.prepareSelectTuples(stmt, execSubquery);
   if (prepared.needsAggregation) return null;
 
+  const tuples: RowTuple[] = prepared.singleTableRows
+    ? prepared.singleTableRows.map((r) => [r])
+    : prepared.tuples;
   const itemFns = prepared.expandedItems.map((item) =>
     compileTupleExpr(item.expr, prepared.sources, undefined, undefined, execSubquery)
   );
   const plan: LazyViewPlan = {
     columns: prepared.expandedItems.map((i) => i.label),
-    tuples: prepared.tuples,
+    tuples,
     itemFns,
   };
   ctx.lazyViewCache.set(key, plan);
@@ -757,6 +760,21 @@ export function readViewFiltered(
     }
   }
   const activeLen = activeCols.length;
+  if (prepared.singleTableRows) {
+    const sRows = prepared.singleTableRows;
+    const outRows = new Array<CellValue[]>(sRows.length);
+    const tmpTuple: RowTuple = [null];
+    for (let i = 0; i < sRows.length; i++) {
+      tmpTuple[0] = sRows[i];
+      const vals = new Array<CellValue>(numItems);
+      for (let a = 0; a < activeLen; a++) {
+        const colIdx = activeCols[a];
+        vals[colIdx] = activeFns[a](tmpTuple, vals);
+      }
+      outRows[i] = vals;
+    }
+    return outRows;
+  }
   const outRows = new Array<CellValue[]>(prepared.tuples.length);
   for (let i = 0; i < prepared.tuples.length; i++) {
     const t = prepared.tuples[i];
