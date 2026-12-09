@@ -426,18 +426,19 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
 
   let stTotalLen = 0;
   let bodyPos = 0;
+  let bodyCap = encBodyBuf.byteLength;
 
   for (let i = 0; i < n; i++) {
     const val = values[i];
     if (
       val === null ||
       val === undefined ||
-      (i === rowidAliasIdx && typeof val === 'number' && Number.isInteger(val))
+      (i === rowidAliasIdx && typeof val === 'number' && ((val | 0) === val || Number.isInteger(val)))
     ) {
       encSerialTypes[i] = 0;
       stTotalLen += 1;
     } else if (typeof val === 'number') {
-      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+      if ((val | 0) === val) {
         if (val === 0) {
           encSerialTypes[i] = 8;
           stTotalLen += 1;
@@ -447,47 +448,49 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         } else if (val >= -128 && val <= 127) {
           encSerialTypes[i] = 1;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 1);
+          if (bodyPos + 1 > bodyCap) { ensureEncBodyCapacity(bodyPos + 1); bodyCap = encBodyBuf.byteLength; }
           encBodyBuf[bodyPos++] = val & 0xff;
         } else if (val >= -32768 && val <= 32767) {
           encSerialTypes[i] = 2;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 2);
+          if (bodyPos + 2 > bodyCap) { ensureEncBodyCapacity(bodyPos + 2); bodyCap = encBodyBuf.byteLength; }
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
           encBodyBuf[bodyPos++] = val & 0xff;
         } else if (val >= -8388608 && val <= 8388607) {
           encSerialTypes[i] = 3;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 3);
+          if (bodyPos + 3 > bodyCap) { ensureEncBodyCapacity(bodyPos + 3); bodyCap = encBodyBuf.byteLength; }
           encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
           encBodyBuf[bodyPos++] = val & 0xff;
-        } else if (val >= -2147483648 && val <= 2147483647) {
+        } else {
           encSerialTypes[i] = 4;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 4);
+          if (bodyPos + 4 > bodyCap) { ensureEncBodyCapacity(bodyPos + 4); bodyCap = encBodyBuf.byteLength; }
           encBodyBuf[bodyPos++] = (val >>> 24) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
           encBodyBuf[bodyPos++] = val & 0xff;
-        } else if (val >= -140737488355328 && val <= 140737488355327) {
+        }
+      } else if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        if (val >= -140737488355328 && val <= 140737488355327) {
           encSerialTypes[i] = 5;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 6);
+          if (bodyPos + 6 > bodyCap) { ensureEncBodyCapacity(bodyPos + 6); bodyCap = encBodyBuf.byteLength; }
           const bytes6 = writeSignedIntBE(BigInt(val), 6);
           encBodyBuf.set(bytes6, bodyPos);
           bodyPos += 6;
         } else {
           encSerialTypes[i] = 6;
           stTotalLen += 1;
-          ensureEncBodyCapacity(bodyPos + 8);
+          if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
           encBodyView.setBigInt64(bodyPos, BigInt(val), false);
           bodyPos += 8;
         }
       } else {
         encSerialTypes[i] = 7;
         stTotalLen += 1;
-        ensureEncBodyCapacity(bodyPos + 8);
+        if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
         encBodyView.setFloat64(bodyPos, val, false);
         bodyPos += 8;
       }
@@ -497,7 +500,8 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         encSerialTypes[i] = 13;
         stTotalLen += 1;
       } else {
-        ensureEncBodyCapacity(bodyPos + sLen * 3);
+        const maxBytes = sLen * 3;
+        if (bodyPos + maxBytes > bodyCap) { ensureEncBodyCapacity(bodyPos + maxBytes); bodyCap = encBodyBuf.byteLength; }
         const startPos = bodyPos;
         let isAscii = true;
         for (let j = 0; j < sLen; j++) {
@@ -519,25 +523,25 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         }
         const st = 13 + byteLen * 2;
         encSerialTypes[i] = st;
-        stTotalLen += varintByteLen(st);
+        stTotalLen += st < 0x80 ? 1 : varintByteLen(st);
       }
     } else if (val instanceof Uint8Array) {
       const byteLen = val.byteLength;
-      ensureEncBodyCapacity(bodyPos + byteLen);
+      if (bodyPos + byteLen > bodyCap) { ensureEncBodyCapacity(bodyPos + byteLen); bodyCap = encBodyBuf.byteLength; }
       encBodyBuf.set(val, bodyPos);
       bodyPos += byteLen;
       const st = 12 + byteLen * 2;
       encSerialTypes[i] = st;
-      stTotalLen += varintByteLen(st);
+      stTotalLen += st < 0x80 ? 1 : varintByteLen(st);
     } else {
       const encoded = UTF8_ENCODER.encode(String(val));
       const byteLen = encoded.byteLength;
-      ensureEncBodyCapacity(bodyPos + byteLen);
+      if (bodyPos + byteLen > bodyCap) { ensureEncBodyCapacity(bodyPos + byteLen); bodyCap = encBodyBuf.byteLength; }
       encBodyBuf.set(encoded, bodyPos);
       bodyPos += byteLen;
       const st = 13 + byteLen * 2;
       encSerialTypes[i] = st;
-      stTotalLen += varintByteLen(st);
+      stTotalLen += st < 0x80 ? 1 : varintByteLen(st);
     }
   }
 

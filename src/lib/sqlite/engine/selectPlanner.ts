@@ -1158,8 +1158,8 @@ export function prepareSelectTuples(
       baseRows = filteredBase;
     }
 
-    // Single-table aggregation fast path
-    if (stmt.joins.length === 0 && needsAggregation) {
+    // Single-table fast path: avoid allocating baseRows.length 1-element RowTuple wrappers
+    if (stmt.joins.length === 0) {
       let rowsOut = baseRows;
       if (residualWhere.length > 0 && rowsOut.length > 0) {
         const predFns = residualWhere.map((e) =>

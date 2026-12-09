@@ -638,8 +638,9 @@ export function executeSelectCore(
   const execSubquery: SubqueryExecutor = (q, nextOuterScope) =>
     executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
   execSubquery.resolveSourceCols = resolveSourceCols;
-  const { sources, expandedItems, needsAggregation, tuples, singleTableRows, streamSingleTable } =
-    ctx.prepareSelectTuples(stmt, execSubquery, externalKeyFilters, undefined, outerScope);
+  const prepared = ctx.prepareSelectTuples(stmt, execSubquery, externalKeyFilters, undefined, outerScope);
+  const { sources, expandedItems, needsAggregation, singleTableRows, streamSingleTable } = prepared;
+  let tuples = prepared.tuples;
 
   const outputAliases = new Map<string, number>();
   expandedItems.forEach((item, i) => {
@@ -816,8 +817,83 @@ export function executeSelectCore(
       };
     }
 
-    // Fast path 2: no ORDER BY and no DISTINCT -> slice tuples BEFORE projecting
+    // Fast path 2: no ORDER BY and no DISTINCT -> slice BEFORE projecting (with zero-tuple-alloc direct column fast path)
     if (!hasWindows && !stmt.distinct && (skipOrderAndLimit || stmt.orderBy.length === 0)) {
+      if (singleTableRows !== undefined) {
+        const totalRows = singleTableRows.length;
+        let startIdx = 0;
+        let endIdx = totalRows;
+        if (!skipOrderAndLimit) {
+          const offset = stmt.offset ?? 0;
+          if (offset > 0) startIdx = Math.min(offset, totalRows);
+          if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, totalRows);
+        }
+        const count = Math.max(0, endIdx - startIdx);
+        const outRows = new Array<CellValue[]>(count);
+
+        const directCols = new Int32Array(numItems);
+        let allDirectCols = numItems > 0;
+        for (let c = 0; c < numItems; c++) {
+          const e = expandedItems[c].expr;
+          if (e.kind === 'column') {
+            const ref = resolveColumnRef(e.table, e.name, sources);
+            if (ref && ref.kind === 'source' && ref.srcIdx === 0) {
+              directCols[c] = ref.colIdx;
+              continue;
+            }
+          }
+          allDirectCols = false;
+          break;
+        }
+
+        if (allDirectCols) {
+          if (numItems === 1) {
+            const c0 = directCols[0];
+            for (let i = 0; i < count; i++) outRows[i] = [singleTableRows[startIdx + i][c0]];
+          } else if (numItems === 2) {
+            const c0 = directCols[0], c1 = directCols[1];
+            for (let i = 0; i < count; i++) {
+              const r = singleTableRows[startIdx + i];
+              outRows[i] = [r[c0], r[c1]];
+            }
+          } else if (numItems === 3) {
+            const c0 = directCols[0], c1 = directCols[1], c2 = directCols[2];
+            for (let i = 0; i < count; i++) {
+              const r = singleTableRows[startIdx + i];
+              outRows[i] = [r[c0], r[c1], r[c2]];
+            }
+          } else if (numItems === 4) {
+            const c0 = directCols[0], c1 = directCols[1], c2 = directCols[2], c3 = directCols[3];
+            for (let i = 0; i < count; i++) {
+              const r = singleTableRows[startIdx + i];
+              outRows[i] = [r[c0], r[c1], r[c2], r[c3]];
+            }
+          } else {
+            for (let i = 0; i < count; i++) {
+              const r = singleTableRows[startIdx + i];
+              const values = new Array<CellValue>(numItems);
+              for (let c = 0; c < numItems; c++) values[c] = r[directCols[c]];
+              outRows[i] = values;
+            }
+          }
+        } else {
+          const tmpTuple: RowTuple = [null];
+          for (let i = 0; i < count; i++) {
+            tmpTuple[0] = singleTableRows[startIdx + i];
+            const values = new Array<CellValue>(numItems);
+            for (let c = 0; c < numItems; c++) {
+              values[c] = itemFns[c](tmpTuple, values);
+            }
+            outRows[i] = values;
+          }
+        }
+        return {
+          columns: expandedItems.map((i) => i.label),
+          values: outRows,
+          executionTimeMs: performance.now() - start,
+        };
+      }
+
       let startIdx = 0;
       let endIdx = tuples.length;
       if (!skipOrderAndLimit) {
@@ -840,6 +916,11 @@ export function executeSelectCore(
         values: outRows,
         executionTimeMs: performance.now() - start,
       };
+    }
+
+    if (singleTableRows !== undefined && tuples.length === 0 && singleTableRows.length > 0) {
+      tuples = new Array<RowTuple>(singleTableRows.length);
+      for (let i = 0; i < singleTableRows.length; i++) tuples[i] = [singleTableRows[i]];
     }
 
     // Fast path 3: Bounded Top-K binary heap for ORDER BY ... LIMIT N [OFFSET M] (O(N log K))

@@ -260,6 +260,7 @@ export function executeAggregatedSelect(
     }
 
     const groupMap = new Map<CellValue, number>();
+    const intGroupIdx = !gCollation ? new Int32Array(4096).fill(-1) : null;
     const groupRepTuples: RowTuple[] = [];
     const aggCounts: number[][] = Array.from({ length: numAggs }, () => []);
     const aggSums: number[][] = Array.from({ length: numAggs }, () => []);
@@ -274,6 +275,9 @@ export function executeAggregatedSelect(
     const allocGroupSlot = (rep: RowTuple, key: CellValue): number => {
       const idx = groupRepTuples.length;
       groupMap.set(key, idx);
+      if (intGroupIdx !== null && typeof key === 'number' && (key | 0) === key && key >= 0 && key < 4096) {
+        intGroupIdx[key] = idx;
+      }
       groupRepTuples.push(rep);
       for (let a = 0; a < numAggs; a++) {
         aggCounts[a].push(0);
@@ -285,6 +289,10 @@ export function executeAggregatedSelect(
       return idx;
     };
 
+    const needsTupleInAgg = aggKinds.some(
+      (kind, a) => kind !== 0 && argRowFns[a] === null && argColIdxs[a] < 0
+    );
+
     if (isFastSingleSum && streamSingleTable !== undefined) {
       const tmpTuple: RowTuple = [null];
       const sums0 = aggSums[0];
@@ -295,6 +303,12 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+          const existing = intGroupIdx[k];
+          gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
           gIdx = existing !== undefined ? existing : allocGroupSlot([row.slice()], k);
@@ -310,7 +324,7 @@ export function executeAggregatedSelect(
           v = fastSumArgFn ? fastSumArgFn(tmpTuple) : null;
         }
         if (v !== null) {
-          sums0[gIdx] += Number(v);
+          sums0[gIdx] += typeof v === 'number' ? v : Number(v);
           has0[gIdx] = 1;
         }
       });
@@ -322,6 +336,12 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+          const existing = intGroupIdx[k];
+          gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
           gIdx = existing !== undefined ? existing : allocGroupSlot([row.slice()], k);
@@ -329,7 +349,7 @@ export function executeAggregatedSelect(
           lastKey = k;
           lastGroupIdx = gIdx;
         }
-        tmpTuple[0] = row;
+        if (needsTupleInAgg) tmpTuple[0] = row;
         for (let a = 0; a < numAggs; a++) {
           const kind = aggKinds[a];
           if (kind === 0) {
@@ -342,15 +362,23 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMins[a][gIdx]) < 0) {
+            const cur = aggMins[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+            ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }
           } else if (kind === 5) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMaxs[a][gIdx]) > 0) {
+            const cur = aggMaxs[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+            ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }
@@ -367,6 +395,12 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+          const existing = intGroupIdx[k];
+          gIdx = existing >= 0 ? existing : allocGroupSlot([row], k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
           gIdx = existing !== undefined ? existing : allocGroupSlot([row], k);
@@ -374,7 +408,7 @@ export function executeAggregatedSelect(
           lastKey = k;
           lastGroupIdx = gIdx;
         }
-        tmpTuple[0] = row;
+        if (needsTupleInAgg) tmpTuple[0] = row;
         for (let a = 0; a < numAggs; a++) {
           const kind = aggKinds[a];
           if (kind === 0) {
@@ -387,15 +421,23 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMins[a][gIdx]) < 0) {
+            const cur = aggMins[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+            ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }
           } else if (kind === 5) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMaxs[a][gIdx]) > 0) {
+            const cur = aggMaxs[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+            ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }
@@ -416,6 +458,12 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+          const existing = intGroupIdx[k];
+          gIdx = existing >= 0 ? existing : allocGroupSlot(t, k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
           gIdx = existing !== undefined ? existing : allocGroupSlot(t, k);
@@ -445,15 +493,23 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += Number(v);
+            aggSums[a][gIdx] += typeof v === 'number' ? v : Number(v);
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMins[a][gIdx]) < 0) {
+            const cur = aggMins[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+            ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }
           } else if (kind === 5) {
-            if (!aggHasVal[a][gIdx] || compareValues(v, aggMaxs[a][gIdx]) > 0) {
+            const cur = aggMaxs[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+            ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
             }

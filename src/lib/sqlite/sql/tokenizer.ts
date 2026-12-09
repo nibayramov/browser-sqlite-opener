@@ -6,6 +6,13 @@ export interface Token {
   upper: string;
 }
 
+const TOK_COMMA: Token = { type: 'punct', value: ',', upper: ',' };
+const TOK_LPAREN: Token = { type: 'punct', value: '(', upper: '(' };
+const TOK_RPAREN: Token = { type: 'punct', value: ')', upper: ')' };
+const TOK_SEMI: Token = { type: 'punct', value: ';', upper: ';' };
+const TOK_DOT: Token = { type: 'punct', value: '.', upper: '.' };
+const TOK_EOF: Token = { type: 'eof', value: '', upper: '' };
+
 export function tokenize(sql: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
@@ -22,22 +29,22 @@ export function tokenize(sql: string): Token[] {
 
     // Punctuation: ( 40, ) 41, , 44, ; 59
     if (c === 44) {
-      tokens.push({ type: 'punct', value: ',', upper: ',' });
+      tokens.push(TOK_COMMA);
       i++;
       continue;
     }
     if (c === 40) {
-      tokens.push({ type: 'punct', value: '(', upper: '(' });
+      tokens.push(TOK_LPAREN);
       i++;
       continue;
     }
     if (c === 41) {
-      tokens.push({ type: 'punct', value: ')', upper: ')' });
+      tokens.push(TOK_RPAREN);
       i++;
       continue;
     }
     if (c === 59) {
-      tokens.push({ type: 'punct', value: ';', upper: ';' });
+      tokens.push(TOK_SEMI);
       i++;
       continue;
     }
@@ -99,7 +106,7 @@ export function tokenize(sql: string): Token[] {
     }
 
     if (c === 46) {
-      tokens.push({ type: 'punct', value: '.', upper: '.' });
+      tokens.push(TOK_DOT);
       i++;
       continue;
     }
@@ -224,7 +231,7 @@ export function tokenize(sql: string): Token[] {
     throw new Error(`Unexpected character "${sql[i]}" in SQL.`);
   }
 
-  tokens.push({ type: 'eof', value: '', upper: '' });
+  tokens.push(TOK_EOF);
   return tokens;
 }
 
@@ -232,9 +239,14 @@ export function tokenize(sql: string): Token[] {
  * Splits a multi-statement SQL string by top-level semicolons (respecting quotes and comments).
  */
 export function splitSqlStatements(sql: string): string[] {
-  // Fast path: if there is no semicolon at all, return trimmed single statement immediately
-  if (sql.indexOf(';') === -1) {
+  // Fast path: 0 semicolons, or a single trailing semicolon at the very end
+  const firstSemi = sql.indexOf(';');
+  if (firstSemi === -1) {
     const trimmed = sql.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (firstSemi === sql.length - 1 || sql.slice(firstSemi + 1).trim() === '') {
+    const trimmed = sql.slice(0, firstSemi).trim();
     return trimmed ? [trimmed] : [];
   }
 

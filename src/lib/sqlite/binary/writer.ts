@@ -44,13 +44,39 @@ function finalizeLeafPageHeader(
 }
 
 class PageAllocator {
-  // 1-indexed pages: pages[0] is Page 1
-  pages: Uint8Array[] = [new Uint8Array(PAGE_SIZE)];
+  // Contiguous growable buffer storing 1-indexed pages (Page 1 at offset 0)
+  buffer: Uint8Array;
+  pageCount = 1;
+
+  constructor(initialPages = 16) {
+    this.buffer = new Uint8Array(Math.max(2, initialPages) * PAGE_SIZE);
+  }
+
+  getPageView(pageNum: number): Uint8Array {
+    const off = (pageNum - 1) * PAGE_SIZE;
+    return this.buffer.subarray(off, off + PAGE_SIZE);
+  }
+
+  private ensurePageCapacity(neededPages: number): void {
+    const neededBytes = neededPages * PAGE_SIZE;
+    if (neededBytes <= this.buffer.byteLength) return;
+    let nextBytes = this.buffer.byteLength * 2;
+    while (nextBytes < neededBytes) nextBytes *= 2;
+    const grown = new Uint8Array(nextBytes);
+    grown.set(this.buffer.subarray(0, this.pageCount * PAGE_SIZE));
+    this.buffer = grown;
+  }
 
   allocate(): { pageNum: number; page: Uint8Array } {
-    const page = new Uint8Array(PAGE_SIZE);
-    this.pages.push(page);
-    return { pageNum: this.pages.length, page };
+    const pageNum = ++this.pageCount;
+    this.ensurePageCapacity(pageNum);
+    return { pageNum, page: this.getPageView(pageNum) };
+  }
+
+  allocateOffset(): { pageNum: number; pageOffset: number } {
+    const pageNum = ++this.pageCount;
+    this.ensurePageCapacity(pageNum);
+    return { pageNum, pageOffset: (pageNum - 1) * PAGE_SIZE };
   }
 
   /**
@@ -76,21 +102,22 @@ class PageAllocator {
 
     const overflowChunkCapacity = USABLE_SIZE - 4;
     const remaining = payload.subarray(localSize);
-    const overflowPages: { pageNum: number; page: Uint8Array }[] = [];
+    const overflowPageNums: number[] = [];
 
     for (let off = 0; off < remaining.byteLength; off += overflowChunkCapacity) {
-      const alloc = this.allocate();
+      const { pageNum, pageOffset } = this.allocateOffset();
       const chunk = remaining.subarray(off, Math.min(off + overflowChunkCapacity, remaining.byteLength));
-      alloc.page.set(chunk, 4);
-      overflowPages.push(alloc);
+      this.buffer.set(chunk, pageOffset + 4);
+      overflowPageNums.push(pageNum);
     }
 
-    for (let i = 0; i < overflowPages.length; i++) {
-      const nextNum = i + 1 < overflowPages.length ? overflowPages[i + 1].pageNum : 0;
-      new DataView(overflowPages[i].page.buffer).setUint32(0, nextNum, false);
+    const bufView = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength);
+    for (let i = 0; i < overflowPageNums.length; i++) {
+      const nextNum = i + 1 < overflowPageNums.length ? overflowPageNums[i + 1] : 0;
+      bufView.setUint32((overflowPageNums[i] - 1) * PAGE_SIZE, nextNum, false);
     }
 
-    const firstOverflowPage = overflowPages[0].pageNum;
+    const firstOverflowPage = overflowPageNums[0];
     const cellBytes = new Uint8Array(pLen + rLen + localSize + 4);
     let pos = writeVarintInto(cellBytes, 0, payload.byteLength);
     pos = writeVarintInto(cellBytes, pos, rowid);
@@ -107,7 +134,7 @@ class PageAllocator {
    */
   buildTableBTreeStreaming(
     rows: CellValue[][],
-    rowids: number[],
+    rowids: Float64Array,
     order: Int32Array | null,
     rowidAliasIdx: number
   ): number {
@@ -121,8 +148,8 @@ class PageAllocator {
     const X = USABLE_SIZE - 35;
     const levelNodes: { pageNum: number; maxRowid: number }[] = [];
 
-    let curAlloc = this.allocate();
-    let curPage = curAlloc.page;
+    let { pageNum: curPageNum, pageOffset: curBase } = this.allocateOffset();
+    let buf = this.buffer;
     let cellCount = 0;
     let cellContentStart = USABLE_SIZE;
     let lastRowidInPage = 0;
@@ -134,51 +161,56 @@ class PageAllocator {
       const len = prepareEncodedRecord(row, rowidAliasIdx);
 
       if (len <= X) {
-        const cellLen = varintByteLen(len) + varintByteLen(rowid) + len;
+        const cellLen = (len < 0x80 ? 1 : varintByteLen(len)) + (rowid >= 0 && rowid < 0x80 ? 1 : varintByteLen(rowid)) + len;
         const ptrEnd = 8 + (cellCount + 1) * 2;
         if (cellCount > 0 && ptrEnd > cellContentStart - cellLen) {
-          finalizeLeafPageHeader(curPage, cellCount, cellContentStart, 0);
-          levelNodes.push({ pageNum: curAlloc.pageNum, maxRowid: lastRowidInPage });
-          curAlloc = this.allocate();
-          curPage = curAlloc.page;
+          finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
+          levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
+          const next = this.allocateOffset();
+          curPageNum = next.pageNum;
+          curBase = next.pageOffset;
+          buf = this.buffer;
           cellCount = 0;
           cellContentStart = USABLE_SIZE;
         }
         cellContentStart -= cellLen;
-        let pos = writeVarintInto(curPage, cellContentStart, len);
-        pos = writeVarintInto(curPage, pos, rowid);
-        writePreparedRecordInto(curPage, pos);
-        const ptrPos = 8 + cellCount * 2;
-        curPage[ptrPos] = (cellContentStart >>> 8) & 0xff;
-        curPage[ptrPos + 1] = cellContentStart & 0xff;
+        let pos = writeVarintInto(buf, curBase + cellContentStart, len);
+        pos = writeVarintInto(buf, pos, rowid);
+        writePreparedRecordInto(buf, pos);
+        const ptrPos = curBase + 8 + cellCount * 2;
+        buf[ptrPos] = (cellContentStart >>> 8) & 0xff;
+        buf[ptrPos + 1] = cellContentStart & 0xff;
         cellCount++;
         lastRowidInPage = rowid;
       } else {
         const overflowBuf = new Uint8Array(len);
         writePreparedRecordInto(overflowBuf, 0);
         const overflowCell = this.buildTableLeafCell(rowid, overflowBuf);
+        buf = this.buffer;
         const cellLen = overflowCell.cellBytes.byteLength;
         const ptrEnd = 8 + (cellCount + 1) * 2;
         if (cellCount > 0 && ptrEnd > cellContentStart - cellLen) {
-          finalizeLeafPageHeader(curPage, cellCount, cellContentStart, 0);
-          levelNodes.push({ pageNum: curAlloc.pageNum, maxRowid: lastRowidInPage });
-          curAlloc = this.allocate();
-          curPage = curAlloc.page;
+          finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
+          levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
+          const next = this.allocateOffset();
+          curPageNum = next.pageNum;
+          curBase = next.pageOffset;
+          buf = this.buffer;
           cellCount = 0;
           cellContentStart = USABLE_SIZE;
         }
         cellContentStart -= cellLen;
-        curPage.set(overflowCell.cellBytes, cellContentStart);
-        const ptrPos = 8 + cellCount * 2;
-        curPage[ptrPos] = (cellContentStart >>> 8) & 0xff;
-        curPage[ptrPos + 1] = cellContentStart & 0xff;
+        buf.set(overflowCell.cellBytes, curBase + cellContentStart);
+        const ptrPos = curBase + 8 + cellCount * 2;
+        buf[ptrPos] = (cellContentStart >>> 8) & 0xff;
+        buf[ptrPos + 1] = cellContentStart & 0xff;
         cellCount++;
         lastRowidInPage = rowid;
       }
     }
 
-    finalizeLeafPageHeader(curPage, cellCount, cellContentStart, 0);
-    levelNodes.push({ pageNum: curAlloc.pageNum, maxRowid: lastRowidInPage });
+    finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
+    levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
 
     return this.buildInteriorLevels(levelNodes);
   }
@@ -222,7 +254,7 @@ class PageAllocator {
 
         const target =
           fixedRootPageNum === 1 && idx >= levelNodes.length && nextLevel.length === 0
-            ? { pageNum: 1, page: this.pages[0] }
+            ? { pageNum: 1, page: this.getPageView(1) }
             : this.allocate();
 
         writeInteriorPage(
@@ -261,7 +293,7 @@ class PageAllocator {
     if (totalIfSingle <= maxSinglePagePayload) {
       const target =
         fixedRootPageNum === 1
-          ? { pageNum: 1, page: this.pages[0] }
+          ? { pageNum: 1, page: this.getPageView(1) }
           : this.allocate();
       writeLeafPage(target.page, cells, target.pageNum === 1 ? 100 : 0);
       return target.pageNum;
@@ -393,7 +425,9 @@ function findUniqueColumnIndices(createSql: string, columns: ColumnInfo[]): numb
  * Serializes tables, views, and triggers into a spec-compliant SQLite 3 binary file.
  */
 export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8Array {
-  const allocator = new PageAllocator();
+  let estRows = 0;
+  for (let i = 0; i < input.tables.length; i++) estRows += input.tables[i].rows.length;
+  const allocator = new PageAllocator(Math.max(16, Math.ceil(estRows / 80) + 16));
   const masterEntries: CellValue[][] = [];
   const sequenceRows: { name: string; seq: number }[] = [];
 
@@ -402,7 +436,7 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
     const rowidAliasIdx = getRowidAliasIndex(table.columns);
     const rows = table.rows;
     const rowCount = rows.length;
-    const rowids = new Array<number>(rowCount);
+    const rowids = new Float64Array(rowCount);
     let nextAutoRowid = 1;
     let isStrictlyAscending = true;
     let prevRid = -Infinity;
@@ -513,7 +547,7 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
   allocator.buildTableBTree(masterCells, 1);
 
   // 5. Write 100-byte SQLite3 database header onto Page 1
-  const page1 = allocator.pages[0];
+  const page1 = allocator.getPageView(1);
   const headerView = new DataView(page1.buffer, page1.byteOffset, 100);
   const magicBytes = UTF8_ENCODER.encode('SQLite format 3\0');
   page1.set(magicBytes, 0);
@@ -526,7 +560,7 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
   headerView.setUint8(22, 32);
   headerView.setUint8(23, 32);
   headerView.setUint32(24, 1, false);
-  headerView.setUint32(28, allocator.pages.length, false);
+  headerView.setUint32(28, allocator.pageCount, false);
   headerView.setUint32(32, 0, false);
   headerView.setUint32(36, 0, false);
   headerView.setUint32(40, 1, false);
@@ -540,11 +574,6 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
   headerView.setUint32(92, 1, false);
   headerView.setUint32(96, 3045000, false);
 
-  // 6. Concatenate all pages into a single Uint8Array
-  const totalBytes = new Uint8Array(allocator.pages.length * PAGE_SIZE);
-  for (let i = 0; i < allocator.pages.length; i++) {
-    totalBytes.set(allocator.pages[i], i * PAGE_SIZE);
-  }
-
-  return totalBytes;
+  // 6. Return exact-length view over the single contiguous page buffer (zero final copy!)
+  return allocator.buffer.subarray(0, allocator.pageCount * PAGE_SIZE);
 }
