@@ -341,7 +341,8 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 10px 5px 6px;
+  height: 28px;
+  padding: 0 10px 0 6px;
   cursor: pointer;
   gap: 6px;
 }
