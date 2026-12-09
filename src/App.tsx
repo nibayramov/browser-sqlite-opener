@@ -14,19 +14,15 @@ import { Sidebar } from './components/Sidebar';
 import { SqlEditor, type QueryHistoryEntry } from './components/SqlEditor';
 import { AddColumnModal, AddRowModal, CreateTableModal, ViewModal } from './components/TableModals';
 import { exportDatabaseBytes } from './lib/exportUtils';
-import {
-  createEmptyDatabase,
-  executeSql,
-  openDatabaseFromBytes,
-  queryTablePage,
-  readSchema,
-  type SqliteDatabase,
-} from './lib/sqlite/sqliteEngine';
+import { Database, type SQLQueryBindings } from './lib/sqlite';
+import { splitSqlStatements } from './lib/sqlite/sql/tokenizer';
 import type {
   CellValue,
+  ColumnInfo,
   NewColumnDraft,
   QueryResult,
   SchemaItem,
+  SchemaObjectType,
 } from './lib/sqlite/core/types';
 
 type ActiveTab = 'browse' | 'sql';
@@ -37,9 +33,214 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function readSchemaFromDb(db: Database): SchemaItem[] {
+  const masterRows = db
+    .query(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    )
+    .all() as Array<{
+    type: SchemaObjectType;
+    name: string;
+    tbl_name: string;
+    sql: string | null;
+  }>;
+
+  return masterRows.map((row) => {
+    let columns: ColumnInfo[] | undefined;
+    let rowCount: number | undefined;
+
+    if (row.type === 'table' || row.type === 'view') {
+      try {
+        const infoRows = db.query(`PRAGMA table_info(${quoteIdent(row.name)})`).all() as Array<{
+          cid: number;
+          name: string;
+          type: string;
+          notnull: number;
+          dflt_value: string | null;
+          pk: number;
+        }>;
+        if (infoRows.length > 0) {
+          columns = infoRows.map((c) => ({
+            cid: Number(c.cid),
+            name: String(c.name),
+            type: String(c.type ?? ''),
+            notnull: Boolean(c.notnull),
+            dflt_value: c.dflt_value === null ? null : String(c.dflt_value),
+            pk: Boolean(c.pk),
+          }));
+        } else {
+          const stmt = db.prepare(`SELECT * FROM ${quoteIdent(row.name)} LIMIT 0`);
+          columns = stmt.columnNames.map((name, cid) => ({
+            cid,
+            name,
+            type: '',
+            notnull: false,
+            dflt_value: null,
+            pk: false,
+          }));
+          stmt.finalize();
+        }
+      } catch {
+        columns = [];
+      }
+
+      try {
+        const cntRow = db
+          .query(`SELECT COUNT(*) AS cnt FROM ${quoteIdent(row.name)}`)
+          .get() as { cnt: number | bigint } | null;
+        rowCount = cntRow ? Number(cntRow.cnt) : 0;
+      } catch {
+        rowCount = 0;
+      }
+    }
+
+    return {
+      type: row.type,
+      name: row.name,
+      tblName: row.tbl_name,
+      sql: row.sql,
+      rowCount,
+      columns,
+    };
+  });
+}
+
+function queryTablePageFromDb(
+  db: Database,
+  tableName: string,
+  options: {
+    limit: number;
+    offset: number;
+    sortColumn?: string | null;
+    sortDirection?: 'ASC' | 'DESC';
+    searchTerm?: string;
+    columns?: ColumnInfo[];
+  }
+): { result: QueryResult; totalRows: number } {
+  const start = performance.now();
+  const { limit, offset, sortColumn, sortDirection, searchTerm, columns = [] } = options;
+  const trimmedSearch = searchTerm ? searchTerm.trim() : '';
+  const quotedTable = quoteIdent(tableName);
+
+  let whereSql = '';
+  const whereParams: SQLQueryBindings[] = [];
+  if (trimmedSearch !== '' && columns.length > 0) {
+    const pattern = `%${trimmedSearch}%`;
+    const clauses = columns.map((col) => {
+      whereParams.push(pattern);
+      return `CAST(${quoteIdent(col.name)} AS TEXT) LIKE ?`;
+    });
+    whereSql = ` WHERE ${clauses.join(' OR ')}`;
+  }
+
+  let orderSql = '';
+  if (sortColumn && sortDirection) {
+    orderSql = ` ORDER BY ${quoteIdent(sortColumn)} ${sortDirection}`;
+  }
+
+  const countStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM ${quotedTable}${whereSql}`);
+  const countRow = countStmt.get(...whereParams) as { cnt: number | bigint } | null;
+  countStmt.finalize();
+  const totalRows = countRow ? Number(countRow.cnt) : 0;
+
+  const pageSql = `SELECT * FROM ${quotedTable}${whereSql}${orderSql} LIMIT ${Math.max(0, Math.floor(limit))} OFFSET ${Math.max(0, Math.floor(offset))}`;
+  const pageStmt = db.prepare(pageSql);
+  const values = pageStmt.values(...whereParams) as CellValue[][];
+  const colNames = pageStmt.columnNames;
+  pageStmt.finalize();
+
+  return {
+    result: {
+      columns: colNames,
+      values,
+      rowIndices: values.map((_, idx) => idx),
+      executionTimeMs: performance.now() - start,
+    },
+    totalRows,
+  };
+}
+
+function executeSqlWithDb(db: Database, sql: string): { results: QueryResult[]; mutated: boolean } {
+  const statements = splitSqlStatements(sql);
+  const results: QueryResult[] = [];
+  let mutated = false;
+
+  for (const part of statements) {
+    const start = performance.now();
+    const stmt = db.prepare(part);
+    try {
+      if (!stmt.readonly) {
+        mutated = true;
+      }
+      if (stmt.reader) {
+        const values = stmt.values() as CellValue[][];
+        const columns = stmt.columnNames;
+        results.push({
+          columns,
+          values,
+          executionTimeMs: performance.now() - start,
+        });
+      } else {
+        const changes = stmt.run();
+        results.push({
+          columns: [],
+          values: [],
+          rowsAffected: changes.changes,
+          executionTimeMs: performance.now() - start,
+        });
+      }
+    } finally {
+      stmt.finalize();
+    }
+  }
+
+  return { results, mutated };
+}
+
+function buildRowWhereClause(
+  columns: ColumnInfo[],
+  row: CellValue[]
+): { whereSql: string; params: SQLQueryBindings[]; needsLimit: boolean } {
+  const pkCols = columns
+    .map((col, idx) => ({ col, idx }))
+    .filter(({ col }) => col.pk);
+
+  if (pkCols.length > 0) {
+    const clauses: string[] = [];
+    const params: SQLQueryBindings[] = [];
+    for (const { col, idx } of pkCols) {
+      clauses.push(`${quoteIdent(col.name)} IS ?`);
+      params.push((row[idx] ?? null) as SQLQueryBindings);
+    }
+    return { whereSql: clauses.join(' AND '), params, needsLimit: false };
+  }
+
+  const clauses: string[] = [];
+  const params: SQLQueryBindings[] = [];
+  for (let i = 0; i < columns.length; i++) {
+    clauses.push(`${quoteIdent(columns[i].name)} IS ?`);
+    params.push((row[i] ?? null) as SQLQueryBindings);
+  }
+  return { whereSql: clauses.join(' AND '), params, needsLimit: true };
+}
+
+function formatColumnDef(col: NewColumnDraft): string {
+  const parts = [quoteIdent(col.name), col.type || 'TEXT'];
+  if (col.pk) parts.push('PRIMARY KEY');
+  if (col.notnull) parts.push('NOT NULL');
+  if (col.dflt_value && col.dflt_value.trim() !== '') {
+    parts.push(`DEFAULT ${col.dflt_value.trim()}`);
+  }
+  return parts.join(' ');
+}
+
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const dbRef = useRef<SqliteDatabase | null>(null);
+  const dbRef = useRef<Database | null>(null);
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileSize, setFileSize] = useState<number>(0);
@@ -76,14 +277,14 @@ export function App() {
   const [sqlError, setSqlError] = useState<string | null>(null);
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
 
-  const syncFromDb = useCallback((db: SqliteDatabase) => {
-    setSchema(readSchema(db));
-    setIsDirty(db.isDirty);
+  const syncFromDb = useCallback((db: Database, markDirty = true) => {
+    setSchema(readSchemaFromDb(db));
+    if (markDirty) setIsDirty(true);
     setDataVersion((v) => v + 1);
   }, []);
 
-  const mountDatabase = useCallback((nextDb: SqliteDatabase, name: string, byteLength: number) => {
-    const nextSchema = readSchema(nextDb);
+  const mountDatabase = useCallback((nextDb: Database, name: string, byteLength: number) => {
+    const nextSchema = readSchemaFromDb(nextDb);
 
     if (dbRef.current) {
       dbRef.current.close();
@@ -92,7 +293,7 @@ export function App() {
 
     setFileName(name);
     setFileSize(byteLength);
-    setIsDirty(nextDb.isDirty);
+    setIsDirty(false);
     setSchema(nextSchema);
     setDataVersion((v) => v + 1);
     setSqlResults([]);
@@ -119,7 +320,7 @@ export function App() {
       setLoading(true);
       setLoadError(null);
       try {
-        const nextDb = await openDatabaseFromBytes(bytes);
+        const nextDb = Database.deserialize(bytes);
         mountDatabase(nextDb, name, bytes.byteLength);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : 'Failed to open SQLite file.');
@@ -132,8 +333,8 @@ export function App() {
 
   const handleCreateNewDb = () => {
     setLoadError(null);
-    const emptyDb = createEmptyDatabase();
-    mountDatabase(emptyDb, 'untitled.sqlite', emptyDb.exportBytes().byteLength);
+    const emptyDb = new Database(':memory:');
+    mountDatabase(emptyDb, 'untitled.sqlite', emptyDb.serialize().byteLength);
     setShowCreateTable(true);
   };
 
@@ -194,7 +395,7 @@ export function App() {
     }
 
     try {
-      const { result, totalRows: total } = queryTablePage(db, selectedObject, {
+      const { result, totalRows: total } = queryTablePageFromDb(db, selectedObject, {
         limit: pageSize,
         offset: (page - 1) * pageSize,
         sortColumn,
@@ -231,11 +432,12 @@ export function App() {
     }
   };
 
-  // Direct table/row/cell mutation handlers
+  // Direct table/row/cell mutation handlers using bun:sqlite-compatible Database API
   const handleCreateTable = (tableName: string, columns: NewColumnDraft[]) => {
     const db = dbRef.current;
     if (!db) return;
-    db.createTable(tableName, columns);
+    const colDefs = columns.map(formatColumnDef).join(', ');
+    db.run(`CREATE TABLE ${quoteIdent(tableName)} (${colDefs})`);
     syncFromDb(db);
     setSelectedObject(tableName);
     setActiveTab('browse');
@@ -247,7 +449,7 @@ export function App() {
   const handleAddColumn = (tableName: string, column: NewColumnDraft) => {
     const db = dbRef.current;
     if (!db) return;
-    db.addColumn(tableName, column);
+    db.run(`ALTER TABLE ${quoteIdent(tableName)} ADD COLUMN ${formatColumnDef(column)}`);
     syncFromDb(db);
   };
 
@@ -255,10 +457,10 @@ export function App() {
     const db = dbRef.current;
     if (!db) return;
     try {
-      db.dropTable(tableName);
-      const nextSchema = readSchema(db);
+      db.run(`DROP TABLE ${quoteIdent(tableName)}`);
+      const nextSchema = readSchemaFromDb(db);
       setSchema(nextSchema);
-      setIsDirty(db.isDirty);
+      setIsDirty(true);
       setDataVersion((v) => v + 1);
 
       if (selectedObject === tableName) {
@@ -273,14 +475,19 @@ export function App() {
   const handleSaveView = (name: string, selectSql: string) => {
     const db = dbRef.current;
     if (!db) return;
+    const cleanedSql = selectSql.trim().replace(/;+\s*$/, '');
     if (viewModalState?.mode === 'edit') {
-      db.updateView(viewModalState.name, name, selectSql);
+      const tx = db.transaction(() => {
+        db.run(`DROP VIEW ${quoteIdent(viewModalState.name)}`);
+        db.run(`CREATE VIEW ${quoteIdent(name)} AS ${cleanedSql}`);
+      });
+      tx();
       syncFromDb(db);
       if (selectedObject === viewModalState.name) {
         setSelectedObject(name);
       }
     } else {
-      db.createView(name, selectSql);
+      db.run(`CREATE VIEW ${quoteIdent(name)} AS ${cleanedSql}`);
       syncFromDb(db);
       setSelectedObject(name);
       setActiveTab('browse');
@@ -294,10 +501,10 @@ export function App() {
     const db = dbRef.current;
     if (!db) return;
     try {
-      db.dropView(viewName);
-      const nextSchema = readSchema(db);
+      db.run(`DROP VIEW ${quoteIdent(viewName)}`);
+      const nextSchema = readSchemaFromDb(db);
       setSchema(nextSchema);
-      setIsDirty(db.isDirty);
+      setIsDirty(true);
       setDataVersion((v) => v + 1);
 
       if (selectedObject === viewName) {
@@ -309,11 +516,21 @@ export function App() {
     }
   };
 
-  const handleEditCell = (originalRowIndex: number, colIndex: number, newValue: CellValue) => {
+  const handleEditCell = (rowIndex: number, colIndex: number, newValue: CellValue) => {
     const db = dbRef.current;
-    if (!db || !selectedObject) return;
+    const item = schema.find((s) => s.name === selectedObject);
+    const row = browseResult?.values[rowIndex];
+    if (!db || !selectedObject || !item?.columns || !row) return;
     try {
-      db.updateCell(selectedObject, originalRowIndex, colIndex, newValue);
+      const targetCol = item.columns[colIndex];
+      if (!targetCol) return;
+      const { whereSql, params, needsLimit } = buildRowWhereClause(item.columns, row);
+      const limitClause = needsLimit ? ' LIMIT 1' : '';
+      db.run(
+        `UPDATE ${quoteIdent(selectedObject)} SET ${quoteIdent(targetCol.name)} = ? WHERE ${whereSql}${limitClause}`,
+        (newValue ?? null) as SQLQueryBindings,
+        ...params
+      );
       syncFromDb(db);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to update cell.');
@@ -322,16 +539,29 @@ export function App() {
 
   const handleInsertRow = (values: CellValue[]) => {
     const db = dbRef.current;
-    if (!db || !selectedObject) return;
-    db.insertRow(selectedObject, values);
+    const item = schema.find((s) => s.name === selectedObject);
+    if (!db || !selectedObject || !item?.columns) return;
+    const colList = item.columns.map((c) => quoteIdent(c.name)).join(', ');
+    const placeholders = item.columns.map(() => '?').join(', ');
+    db.run(
+      `INSERT INTO ${quoteIdent(selectedObject)} (${colList}) VALUES (${placeholders})`,
+      ...values.map((v) => (v ?? null) as SQLQueryBindings)
+    );
     syncFromDb(db);
   };
 
-  const handleDeleteRow = (originalRowIndex: number) => {
+  const handleDeleteRow = (rowIndex: number) => {
     const db = dbRef.current;
-    if (!db || !selectedObject) return;
+    const item = schema.find((s) => s.name === selectedObject);
+    const row = browseResult?.values[rowIndex];
+    if (!db || !selectedObject || !item?.columns || !row) return;
     try {
-      db.deleteRow(selectedObject, originalRowIndex);
+      const { whereSql, params, needsLimit } = buildRowWhereClause(item.columns, row);
+      const limitClause = needsLimit ? ' LIMIT 1' : '';
+      db.run(
+        `DELETE FROM ${quoteIdent(selectedObject)} WHERE ${whereSql}${limitClause}`,
+        ...params
+      );
       syncFromDb(db);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to delete row.');
@@ -345,7 +575,7 @@ export function App() {
 
     const start = performance.now();
     try {
-      const res = executeSql(db, trimmed);
+      const { results: res, mutated } = executeSqlWithDb(db, trimmed);
       setSqlResults(res);
       setSqlError(null);
 
@@ -361,9 +591,9 @@ export function App() {
         ...prev.slice(0, 29),
       ]);
 
-      const nextSchema = readSchema(db);
+      const nextSchema = readSchemaFromDb(db);
       setSchema(nextSchema);
-      setIsDirty(db.isDirty);
+      if (mutated) setIsDirty(true);
       setDataVersion((v) => v + 1);
 
       if (selectedObject && !nextSchema.some((s) => s.name === selectedObject)) {
@@ -398,7 +628,7 @@ export function App() {
 
   const handleExportDb = () => {
     if (!dbRef.current || !fileName) return;
-    const bytes = dbRef.current.exportBytes();
+    const bytes = dbRef.current.serialize();
     setFileSize(bytes.byteLength);
     setIsDirty(false);
     exportDatabaseBytes(bytes, fileName);

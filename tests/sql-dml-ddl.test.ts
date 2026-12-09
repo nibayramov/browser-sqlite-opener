@@ -30,7 +30,8 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
       DROP TABLE temp_drop;
       DROP TABLE IF EXISTS temp_drop;
     `);
-    expect(dual.custom.getSchema().some((s) => s.name === 'temp_drop')).toBe(false);
+    const tables = dual.custom.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+    expect(tables.some((s) => s.name === 'temp_drop')).toBe(false);
   });
 
   test('INSERT positional, column-listed, multi-row, and auto-increment PK', () => {
@@ -79,21 +80,22 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
       DROP VIEW v_rich_accounts;
       DROP VIEW IF EXISTS v_rich_accounts;
     `);
-    expect(dual.custom.getSchema().some((s) => s.name === 'v_rich_accounts')).toBe(false);
+    const views = dual.custom.query("SELECT name FROM sqlite_master WHERE type = 'view'").all() as { name: string }[];
+    expect(views.some((s) => s.name === 'v_rich_accounts')).toBe(false);
   });
 
   test('PRAGMA table_info, table_list, and header', () => {
-    const [info] = dual.custom.exec(`PRAGMA table_info(accounts);`);
-    expect(info.columns).toEqual(['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk']);
-    expect(info.values.map((r) => r[1])).toEqual(['id', 'owner', 'balance', 'active']);
+    const infoStmt = dual.custom.query(`PRAGMA table_info(accounts);`);
+    expect(infoStmt.columnNames).toEqual(['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk']);
+    expect(infoStmt.values().map((r) => r[1])).toEqual(['id', 'owner', 'balance', 'active']);
 
-    const [list] = dual.custom.exec(`PRAGMA table_list;`);
-    expect(list.columns).toEqual(['schema', 'name', 'type', 'ncol']);
-    expect(list.values.some((r) => r[1] === 'accounts')).toBe(true);
+    const listStmt = dual.custom.query(`PRAGMA table_list;`);
+    expect(listStmt.columnNames).toEqual(['schema', 'name', 'type', 'ncol']);
+    expect(listStmt.values().some((r) => r[1] === 'accounts')).toBe(true);
 
-    const [hdr] = dual.custom.exec(`PRAGMA header;`);
-    expect(hdr.columns).toEqual(['property', 'value']);
-    expect(hdr.values.length).toBeGreaterThan(5);
+    const hdrStmt = dual.custom.query(`PRAGMA header;`);
+    expect(hdrStmt.columnNames).toEqual(['property', 'value']);
+    expect(hdrStmt.values().length).toBeGreaterThan(5);
   });
 
   test('exports valid SQLite binary readable by native bun:sqlite after DDL/DML', () => {

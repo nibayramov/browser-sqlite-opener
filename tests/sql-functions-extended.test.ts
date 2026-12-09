@@ -130,12 +130,12 @@ describe('SQL extended scalar, math, string, date/time, and aggregate functions'
       { floatTolerance: 1e-6 }
     );
 
-    const [kwRes] = dual.custom.exec(`
-      SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP;
-    `);
-    expect(kwRes.values[0][0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(kwRes.values[0][1]).toMatch(/^\d{2}:\d{2}:\d{2}$/);
-    expect(kwRes.values[0][2]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    const kwVals = dual.custom
+      .query(`SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP;`)
+      .values();
+    expect(kwVals[0][0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(kwVals[0][1]).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(kwVals[0][2]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 
   test('utility and extended aggregates: IIF, LIKELY, UNLIKELY, TOTAL, GROUP_CONCAT', () => {

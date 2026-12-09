@@ -199,16 +199,14 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
 
       // UPDATE / DELETE with ORDER BY ... LIMIT (SQLITE_ENABLE_UPDATE_DELETE_LIMIT)
       custom.exec(`UPDATE inventory SET stock = stock + 100 ORDER BY stock ASC LIMIT 1`);
-      const [afterUpd] = custom.exec(`SELECT id, stock FROM inventory ORDER BY id`);
-      expect(afterUpd.values).toEqual([
+      expect(custom.query(`SELECT id, stock FROM inventory ORDER BY id`).values()).toEqual([
         [1, 17],
         [2, 105],
         [3, 23],
       ]);
 
       custom.exec(`DELETE FROM inventory ORDER BY id DESC LIMIT 1`);
-      const [afterDel] = custom.exec(`SELECT id, prod FROM inventory ORDER BY id`);
-      expect(afterDel.values).toEqual([
+      expect(custom.query(`SELECT id, prod FROM inventory ORDER BY id`).values()).toEqual([
         [1, 'Apple'],
         [2, 'Banana'],
       ]);

@@ -92,12 +92,12 @@ describe('SQL built-in scalar and date/time functions', () => {
       ORDER BY id;
     `);
 
-    const [res] = dual.custom.exec(`
-      SELECT DATE('now'), DATETIME('now'), STRFTIME('%Y', 'now');
-    `);
-    expect(res.values[0][0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(res.values[0][1]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-    expect(res.values[0][2]).toBe(String(new Date().getUTCFullYear()));
+    const vals = dual.custom
+      .query(`SELECT DATE('now'), DATETIME('now'), STRFTIME('%Y', 'now');`)
+      .values();
+    expect(vals[0][0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(vals[0][1]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(vals[0][2]).toBe(String(new Date().getUTCFullYear()));
   });
 
   test('nested function compositions', () => {

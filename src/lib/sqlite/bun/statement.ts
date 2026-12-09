@@ -394,9 +394,23 @@ export class Statement<
       const it = ast.items[i];
       if (it.expr.kind === 'star') {
         const tblFilter = it.expr.table?.toLowerCase();
-        for (const src of sourceTables) {
+        const seenNaturalCols = new Set<string>();
+        for (let sIdx = 0; sIdx < sourceTables.length; sIdx++) {
+          const src = sourceTables[sIdx];
           if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+          const joinClause = sIdx > 0 ? ast.joins[sIdx - 1] : undefined;
+          const skipCols = new Set<string>();
+          if (!tblFilter && joinClause) {
+            if (joinClause.using && joinClause.using.length > 0) {
+              for (const u of joinClause.using) skipCols.add(u.toLowerCase());
+            } else if (joinClause.natural) {
+              for (const prevCol of seenNaturalCols) skipCols.add(prevCol);
+            }
+          }
           for (const c of src.cols) {
+            const cLower = c.name.toLowerCase();
+            if (skipCols.has(cLower)) continue;
+            seenNaturalCols.add(cLower);
             names.push(c.name);
             declared.push(c.type && c.type.length > 0 ? c.type : null);
           }

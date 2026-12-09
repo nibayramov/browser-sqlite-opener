@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Database as BunSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 
 interface BenchResult {
   category: string;
@@ -90,7 +90,7 @@ console.log('\n--- Running Benchmarks ---\n');
   );
   const cRes = timeIt(
     () => {
-      const db = new CustomSqliteDatabase(nwBytes);
+      const db = Database.deserialize(nwBytes);
       db.close();
       return 1;
     },
@@ -114,10 +114,10 @@ console.log('\n--- Running Benchmarks ---\n');
   );
   const cRes = timeIt(
     () => {
-      const db = new CustomSqliteDatabase(nwBytes);
-      const [r] = db.exec(sql);
+      const db = Database.deserialize(nwBytes);
+      const v = db.query(sql).values();
       db.close();
-      return r.values;
+      return v;
     },
     1,
     3
@@ -141,10 +141,10 @@ console.log('\n--- Running Benchmarks ---\n');
   );
   const cRes = timeIt(
     () => {
-      const db = new CustomSqliteDatabase(nwBytes);
-      const [r] = db.exec(sql);
+      const db = Database.deserialize(nwBytes);
+      const v = db.query(sql).values();
       db.close();
-      return r.values;
+      return v;
     },
     1,
     3
@@ -168,10 +168,10 @@ console.log('\n--- Running Benchmarks ---\n');
   );
   const cRes = timeIt(
     () => {
-      const db = new CustomSqliteDatabase(nwBytes);
-      const [r] = db.exec(sql);
+      const db = Database.deserialize(nwBytes);
+      const v = db.query(sql).values();
       db.close();
-      return r.values;
+      return v;
     },
     1,
     3
@@ -185,11 +185,11 @@ console.log('\n--- Running Benchmarks ---\n');
 // 2. NORTHWIND — WARM QUERIES
 // ============================================================================
 const bunNw = BunSqlite.deserialize(nwBytes);
-const customNw = new CustomSqliteDatabase(nwBytes);
+const customNw = Database.deserialize(nwBytes);
 
 function benchNorthwindQuery(name: string, sql: string, iters = 5, warmup = 1) {
   const bRes = timeIt(() => bunNw.query(sql).values(), warmup, iters);
-  const cRes = timeIt(() => customNw.exec(sql)[0].values, warmup, iters);
+  const cRes = timeIt(() => customNw.query(sql).values(), warmup, iters);
   const bv = bRes.lastResult as unknown[][];
   const cv = cRes.lastResult as unknown[][];
   const match = bv.length === cv.length;
@@ -329,7 +329,7 @@ const categories = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
 
   const cRes = timeIt(
     () => {
-      const db = CustomSqliteDatabase.createEmpty();
+      const db = new Database(':memory:');
       db.exec(schemaSql);
       const stmt = db.prepare('INSERT INTO bench (id, cat, score, label, active) VALUES (?, ?, ?, ?, ?)');
       const tx = db.transaction(() => {
@@ -382,7 +382,7 @@ const schemaBenchSql = `CREATE TABLE bench (id INTEGER PRIMARY KEY, cat TEXT, sc
 
   const cRes = timeIt(
     () => {
-      const db = CustomSqliteDatabase.createEmpty();
+      const db = new Database(':memory:');
       db.exec(schemaBenchSql);
       db.exec('BEGIN');
       for (const s of batch50kSqls) db.exec(s);
@@ -405,7 +405,7 @@ for (const s of batch50kSqls) bun50k.exec(s);
 bun50k.exec('COMMIT');
 bun50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
 
-const custom50k = CustomSqliteDatabase.createEmpty();
+const custom50k = new Database(':memory:');
 custom50k.exec(schemaBenchSql);
 custom50k.exec('BEGIN');
 for (const s of batch50kSqls) custom50k.exec(s);
@@ -459,7 +459,7 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
     ORDER BY weighted DESC
   `;
   const bRes = timeIt(() => bun50k.query(sql).values(), 1, 5);
-  const cRes = timeIt(() => custom50k.exec(sql)[0].values, 1, 5);
+  const cRes = timeIt(() => custom50k.query(sql).values(), 1, 5);
   record(
     'Synthetic Read',
     '50k-row CASE + math + string funcs + GROUP BY',
@@ -474,10 +474,7 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
 // 3e. Serialize 50,000-row database to Uint8Array
 {
   const bRes = timeIt(() => bun50k.serialize(), 1, 3);
-  const cRes = timeIt(() => {
-    custom50k.isDirty = true;
-    return custom50k.exportBytes();
-  }, 1, 3);
+  const cRes = timeIt(() => custom50k.serialize(), 1, 3);
   const bSize = (bRes.lastResult as Uint8Array).byteLength;
   const cSize = (cRes.lastResult as Uint8Array).byteLength;
   record('Synthetic Write', `Serialize 50k-row DB (${(cSize / 1024 / 1024).toFixed(1)} MB)`, bRes.ms, cRes.ms, 3, 50_000, bSize > 0 && cSize > 0);
@@ -564,7 +561,7 @@ custom50k.close();
   for (const s of setupSqls) bunAn.exec(s);
   bunAn.exec('COMMIT');
 
-  const customAn = CustomSqliteDatabase.createEmpty();
+  const customAn = new Database(':memory:');
   customAn.exec('BEGIN');
   for (const s of setupSqls) customAn.exec(s);
   customAn.exec('COMMIT');
@@ -582,7 +579,7 @@ custom50k.close();
   `;
   {
     const bRes = timeIt(() => bunAn.query(joinSql).values(), 1, 5);
-    const cRes = timeIt(() => customAn.exec(joinSql)[0].values, 1, 5);
+    const cRes = timeIt(() => customAn.query(joinSql).values(), 1, 5);
     record(
       'Analytics',
       '3-way JOIN (20k x 2k x 500) + GROUP BY',
@@ -603,7 +600,7 @@ custom50k.close();
   `;
   {
     const bRes = timeIt(() => bunAn.query(winSql).values(), 1, 3);
-    const cRes = timeIt(() => customAn.exec(winSql)[0].values, 1, 3);
+    const cRes = timeIt(() => customAn.query(winSql).values(), 1, 3);
     record(
       'Analytics',
       'Window running SUM() over 20k rows (2k parts)',

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createDualDb } from './helpers';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 
 describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row values', () => {
   test('NULL-safe IS, IS NOT, IS DISTINCT FROM, IS NOT DISTINCT FROM', () => {
@@ -90,7 +90,7 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
   });
 
   test('REGEXP and NOT REGEXP operators', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = new Database(':memory:');
     db.exec(`
       CREATE TABLE items (id INTEGER PRIMARY KEY, code TEXT);
       INSERT INTO items VALUES
@@ -100,14 +100,9 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
         (4, NULL);
     `);
 
-    const [res1] = db.exec(`SELECT id FROM items WHERE code REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`);
-    expect(res1.values).toEqual([[1]]);
-
-    const [res2] = db.exec(`SELECT id FROM items WHERE code NOT REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`);
-    expect(res2.values).toEqual([[2], [3]]);
-
-    const [res3] = db.exec(`SELECT 'abc' REGEXP 'b', 'abc' REGEXP '^b', NULL REGEXP 'a', 'a' REGEXP NULL`);
-    expect(res3.values).toEqual([[1, 0, null, null]]);
+    expect(db.query(`SELECT id FROM items WHERE code REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`).values()).toEqual([[1]]);
+    expect(db.query(`SELECT id FROM items WHERE code NOT REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`).values()).toEqual([[2], [3]]);
+    expect(db.query(`SELECT 'abc' REGEXP 'b', 'abc' REGEXP '^b', NULL REGEXP 'a', 'a' REGEXP NULL`).values()).toEqual([[1, 0, null, null]]);
 
     db.close();
   });

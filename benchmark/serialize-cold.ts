@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Database as BunSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -60,21 +60,21 @@ for (const s of batch50kSqls) bun50k.exec(s);
 bun50k.exec('COMMIT');
 bun50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
 
-const custom50k = CustomSqliteDatabase.createEmpty();
+const custom50k = new Database(':memory:');
 custom50k.exec(schemaBenchSql);
 custom50k.exec('BEGIN');
 for (const s of batch50kSqls) custom50k.exec(s);
 custom50k.exec('COMMIT');
 custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
 
-// 1a. Truly cold first-ever exportBytes() on freshly created 50k DB
+// 1a. Truly cold first-ever serialize() on freshly created 50k DB
 {
   const t0 = performance.now();
   bun50k.serialize();
   const bFirstMs = performance.now() - t0;
 
   const t1 = performance.now();
-  const cFirst = custom50k.exportBytes();
+  const cFirst = custom50k.serialize();
   const cFirstMs = performance.now() - t1;
   report('50k DB: 1st-ever cold serialize (unwarmed)', bFirstMs, cFirstMs, cFirst, 'bench', 50_000);
 }
@@ -94,20 +94,17 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
   for (let i = 0; i < 6; i++) {
     custom50k.run(`UPDATE bench SET score = ${k++} WHERE id = 1`);
     const t0 = performance.now();
-    lastCustom = custom50k.exportBytes();
+    lastCustom = custom50k.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
   report('50k DB: Dirty-table serialize (1-row UPDATE)', median(bTimes), median(cTimes), lastCustom, 'bench', 50_000);
 }
 
-// 1c. Warm cached-page reuse (isDirty = true, no table modified)
+// 1c. Warm cached-page reuse (clean serialize)
 {
   const bRes = timeIt(() => bun50k.serialize(), 1, 5);
-  const cRes = timeIt(() => {
-    custom50k.isDirty = true;
-    return custom50k.exportBytes();
-  }, 1, 5);
-  report('50k DB: Clean-tables reuse (isDirty=true only)', bRes.ms, cRes.ms, cRes.bytes, 'bench', 50_000);
+  const cRes = timeIt(() => custom50k.serialize(), 1, 5);
+  report('50k DB: Clean serialize (no table modified)', bRes.ms, cRes.ms, cRes.bytes, 'bench', 50_000);
 }
 
 bun50k.close();
@@ -120,7 +117,7 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
 // 2a. Northwind: 1-row edit on tiny table (Categories, 8 rows) -> tests per-table page reuse on 24.7 MB DB
 {
   const bunNw = BunSqlite.deserialize(nwBytes);
-  const customNw = new CustomSqliteDatabase(nwBytes);
+  const customNw = Database.deserialize(nwBytes);
 
   let k = 1;
   const bTimes: number[] = [];
@@ -136,7 +133,7 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   for (let i = 0; i < 4; i++) {
     customNw.run(`UPDATE Categories SET Description = 'desc_${k++}' WHERE CategoryID = 1`);
     const t0 = performance.now();
-    lastCustom = customNw.exportBytes();
+    lastCustom = customNw.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
   report('Northwind 24.7 MB: 1-row edit on Categories (8 rows)', median(bTimes), median(cTimes), lastCustom, 'Order Details', 609_283);
@@ -148,7 +145,7 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
 // 2b. Northwind: 1-row edit on huge table ("Order Details", 609k rows) -> full re-encode of largest table
 {
   const bunNw = BunSqlite.deserialize(nwBytes);
-  const customNw = new CustomSqliteDatabase(nwBytes);
+  const customNw = Database.deserialize(nwBytes);
 
   let k = 1;
   const bTimes: number[] = [];
@@ -164,7 +161,7 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   for (let i = 0; i < 3; i++) {
     customNw.run(`UPDATE "Order Details" SET Quantity = ${10 + (k++ % 5)} WHERE OrderID = 10248 AND ProductID = 11`);
     const t0 = performance.now();
-    lastCustom = customNw.exportBytes();
+    lastCustom = customNw.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
   report('Northwind 24.7 MB: 1-row edit on Order Details (609k)', median(bTimes), median(cTimes), lastCustom, 'Order Details', 609_283);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { Database as NativeBunSqlite } from 'bun:sqlite';
 import {
   createEmptyDatabase,
   executeSql,
@@ -6,11 +7,12 @@ import {
   queryTablePage,
   readSchema,
 } from '../src/lib/sqlite/sqliteEngine';
-import { createCustomFromNative, loadPublicDbBytes } from './helpers';
+import { loadPublicDbBytes } from './helpers';
 
 describe('Engine pagination, Top-K sorting, search, and cache invalidation', () => {
-  test('queryTablePage paginates, searches, and sorts physical tables via fast paths', () => {
-    const { custom, native } = createCustomFromNative(`
+  test('queryTablePage paginates, searches, and sorts physical tables via fast paths', async () => {
+    const native = new NativeBunSqlite(':memory:');
+    native.exec(`
       CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, score INTEGER);
       INSERT INTO items (name, score) VALUES
         ('delta', 40),
@@ -20,6 +22,7 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
         ('echo', NULL),
         ('alpha_2', 10);
     `);
+    const custom = await openDatabaseFromBytes(new Uint8Array(native.serialize()));
     native.close();
 
     // Unsorted page

@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
-import { createEmptyDatabase } from '../src/lib/sqlite/sqliteEngine';
+import { Database } from '../src/lib/sqlite/node';
 import { loadPublicDbBytes } from './helpers';
 
 function normalizeParityValue(v: unknown): unknown {
@@ -21,8 +20,8 @@ function normalizeParityRows(rows: unknown[][]): unknown[][] {
   return rows.map((row) => row.map(normalizeParityValue));
 }
 
-describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)', () => {
-  const memCustom = createEmptyDatabase();
+describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
+  const memCustom = new Database(':memory:');
   const memNative = new NativeBunSqlite(':memory:');
 
   afterAll(() => {
@@ -31,7 +30,7 @@ describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)
   });
 
   function assertSqlMatches(sql: string) {
-    const customRows = normalizeParityRows(memCustom.exec(sql)[0]?.values ?? []);
+    const customRows = normalizeParityRows(memCustom.query(sql).values() as unknown[][]);
     const nativeRows = normalizeParityRows(memNative.query(sql).values() as unknown[][]);
     expect(customRows).toEqual(nativeRows);
   }
@@ -180,7 +179,7 @@ describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)
 
   describe('Northwind all-views parity & serialization integrity', () => {
     const raw = loadPublicDbBytes('northwind.db');
-    const nwCustom = new CustomSqliteDatabase(raw);
+    const nwCustom = Database.deserialize(raw);
     const nwNative = NativeBunSqlite.deserialize(raw);
 
     afterAll(() => {
@@ -194,7 +193,7 @@ describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)
       'Sales by Category',
     ]);
 
-    test('all 17 Northwind views match bun:sqlite via both exec() and readTablePageFast()', () => {
+    test('all 17 Northwind views match bun:sqlite', () => {
       const views = (nwNative
         .query(`SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name`)
         .values() as [string][]).map(([name]) => name);
@@ -206,35 +205,26 @@ describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)
           const nativeAll = normalizeParityRows(nwNative.query(`SELECT * FROM "${viewName}"`).values() as unknown[][])
             .map((r) => JSON.stringify(r))
             .sort();
-          const customAll = normalizeParityRows(nwCustom.exec(`SELECT * FROM "${viewName}"`)[0]?.values ?? [])
+          const customAll = normalizeParityRows(nwCustom.query(`SELECT * FROM "${viewName}"`).values() as unknown[][])
             .map((r) => JSON.stringify(r))
             .sort();
           expect(customAll).toEqual(nativeAll);
-
-          const page = nwCustom.readTablePageFast(viewName, 0, 20);
-          expect(page).not.toBeNull();
-          expect(page!.rows.length).toBe(Math.min(20, nativeAll.length));
         } else {
           const nativeRows = normalizeParityRows(
             nwNative.query(`SELECT * FROM "${viewName}" LIMIT 20`).values() as unknown[][]
           );
           const customRows = normalizeParityRows(
-            nwCustom.exec(`SELECT * FROM "${viewName}" LIMIT 20`)[0]?.values ?? []
+            nwCustom.query(`SELECT * FROM "${viewName}" LIMIT 20`).values() as unknown[][]
           );
-          const page = nwCustom.readTablePageFast(viewName, 0, 20);
-          expect(page).not.toBeNull();
-          const pageRows = normalizeParityRows(page!.rows);
-
           expect(customRows).toEqual(nativeRows);
-          expect(pageRows).toEqual(nativeRows);
         }
       }
     });
 
     test('Invoices view returns valid Salesperson names (no NaN or 0)', () => {
-      const res = nwCustom.exec(`SELECT Salesperson FROM Invoices LIMIT 10`)[0];
-      expect(res.values.length).toBe(10);
-      for (const [salesperson] of res.values) {
+      const vals = nwCustom.query(`SELECT Salesperson FROM Invoices LIMIT 10`).values();
+      expect(vals.length).toBe(10);
+      for (const [salesperson] of vals) {
         expect(typeof salesperson).toBe('string');
         expect((salesperson as string).trim().length).toBeGreaterThan(2);
       }
@@ -250,7 +240,7 @@ describe('SQLite3 differential parity suite (CustomSqliteDatabase vs bun:sqlite)
       ];
 
       for (const sql of mutations) {
-        const db = new CustomSqliteDatabase(raw);
+        const db = Database.deserialize(raw);
         db.exec(sql);
         const serialized = db.serialize();
         db.close();

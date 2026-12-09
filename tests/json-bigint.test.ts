@@ -1,13 +1,13 @@
-import { Database } from 'bun:sqlite';
+import { Database as NativeDatabase } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 
 function runParity(sql: string) {
-  const nativeDb = new Database(':memory:');
-  const customDb = CustomSqliteDatabase.createEmpty();
+  const nativeDb = new NativeDatabase(':memory:');
+  const customDb = new Database(':memory:');
   try {
     const nativeRows = nativeDb.query(sql).values();
-    const customRows = customDb.exec(sql)[0]?.values ?? [];
+    const customRows = customDb.query(sql).values();
     expect(customRows).toEqual(nativeRows as typeof customRows);
   } finally {
     nativeDb.close();
@@ -62,7 +62,7 @@ describe('JSON1 functions and -> / ->> operators (differential parity with bun:s
   }
 
   test('queries JSON columns in tables via compiled expressions and WHERE predicates', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = new Database(':memory:');
     db.exec(`
       CREATE TABLE events (id INTEGER PRIMARY KEY, payload TEXT);
       INSERT INTO events VALUES
@@ -71,14 +71,16 @@ describe('JSON1 functions and -> / ->> operators (differential parity with bun:s
         (3, '{"type":"click","meta":{"score":30},"tags":["a","d","e"]}');
     `);
 
-    const res = db.exec(`
-      SELECT id, payload ->> 'type' AS kind, (payload -> 'meta' ->> 'score') + 5 AS boosted, json_array_length(payload, '$.tags') AS ntags
-      FROM events
-      WHERE payload ->> '$.meta.score' >= 30
-      ORDER BY id ASC
-    `)[0];
+    const rows = db
+      .query(`
+        SELECT id, payload ->> 'type' AS kind, (payload -> 'meta' ->> 'score') + 5 AS boosted, json_array_length(payload, '$.tags') AS ntags
+        FROM events
+        WHERE payload ->> '$.meta.score' >= 30
+        ORDER BY id ASC
+      `)
+      .values();
 
-    expect(res.values).toEqual([
+    expect(rows).toEqual([
       [2, 'purchase', 55, 1],
       [3, 'click', 35, 3],
     ]);
@@ -88,34 +90,34 @@ describe('JSON1 functions and -> / ->> operators (differential parity with bun:s
 
 describe('64-bit BigInt integer support', () => {
   test('handles 64-bit integer literals, parameters, arithmetic, and ORDER BY without precision loss', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = new Database(':memory:', { safeIntegers: true });
     db.exec(`CREATE TABLE bigs (id INTEGER PRIMARY KEY, val INTEGER)`);
     db.exec(`INSERT INTO bigs VALUES (1, 9223372036854775807), (2, -9223372036854775808), (3, 9007199254740993)`);
     db.run(`INSERT INTO bigs VALUES (?, ?)`, 4, 9007199254740995n);
 
-    const rows = db.exec(`SELECT id, val, TYPEOF(val), QUOTE(val) FROM bigs ORDER BY val ASC`)[0].values;
+    const rows = db.query(`SELECT id, val, TYPEOF(val), QUOTE(val) FROM bigs ORDER BY val ASC`).values();
     expect(rows).toEqual([
-      [2, -9223372036854775808n, 'integer', '-9223372036854775808'],
-      [3, 9007199254740993n, 'integer', '9007199254740993'],
-      [4, 9007199254740995n, 'integer', '9007199254740995'],
-      [1, 9223372036854775807n, 'integer', '9223372036854775807'],
+      [2n, -9223372036854775808n, 'integer', '-9223372036854775808'],
+      [3n, 9007199254740993n, 'integer', '9007199254740993'],
+      [4n, 9007199254740995n, 'integer', '9007199254740995'],
+      [1n, 9223372036854775807n, 'integer', '9223372036854775807'],
     ]);
 
-    const arith = db.exec(`SELECT 9007199254740993 + 2, 9007199254740995 - 2, ABS(-9007199254740993)`)[0].values[0];
+    const arith = db.query(`SELECT 9007199254740993 + 2, 9007199254740995 - 2, ABS(-9007199254740993)`).values()[0];
     expect(arith).toEqual([9007199254740995n, 9007199254740993n, 9007199254740993n]);
 
     // Round-trip through SQLite binary format and verify with native bun:sqlite
-    const bytes = db.exportBytes();
-    const reopened = new CustomSqliteDatabase(bytes);
-    const roundTripped = reopened.exec(`SELECT id, val FROM bigs ORDER BY id ASC`)[0].values;
+    const bytes = db.serialize();
+    const reopened = Database.deserialize(bytes, { safeIntegers: true });
+    const roundTripped = reopened.query(`SELECT id, val FROM bigs ORDER BY id ASC`).values();
     expect(roundTripped).toEqual([
-      [1, 9223372036854775807n],
-      [2, -9223372036854775808n],
-      [3, 9007199254740993n],
-      [4, 9007199254740995n],
+      [1n, 9223372036854775807n],
+      [2n, -9223372036854775808n],
+      [3n, 9007199254740993n],
+      [4n, 9007199254740995n],
     ]);
 
-    const nativeDb = Database.deserialize(bytes, { strict: false });
+    const nativeDb = NativeDatabase.deserialize(bytes, { strict: false });
     expect(nativeDb.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
     const nativeTexts = nativeDb.query('SELECT id, CAST(val AS TEXT) FROM bigs ORDER BY id ASC').values();
     expect(nativeTexts).toEqual([

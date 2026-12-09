@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 import { loadPublicDbBytes, normalizeRows } from './helpers';
 
 describe('Northwind real-world database regression suite', () => {
   const bytes = loadPublicDbBytes('northwind.db');
-  const custom = new CustomSqliteDatabase(bytes);
+  const custom = Database.deserialize(bytes);
   const native = NativeBunSqlite.deserialize(bytes);
 
   afterAll(() => {
@@ -14,14 +14,16 @@ describe('Northwind real-world database regression suite', () => {
   });
 
   function assertNorthwindMatches(sql: string) {
-    const [cRes] = custom.exec(sql);
+    const cVals = custom.query(sql).values() as unknown[][];
     const nVals = native.query(sql).values() as unknown[][];
-    expect(normalizeRows(cRes.values)).toEqual(normalizeRows(nVals));
+    expect(normalizeRows(cVals)).toEqual(normalizeRows(nVals));
   }
 
   test('reads Northwind schema tables and views', () => {
-    const schema = custom.getSchema();
-    const names = schema.map((s) => s.name);
+    const rows = custom
+      .query("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
+      .all() as { name: string }[];
+    const names = rows.map((s) => s.name);
     expect(names).toContain('Orders');
     expect(names).toContain('Order Details');
     expect(names).toContain('Products');

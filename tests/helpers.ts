@@ -2,7 +2,7 @@ import { expect } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 import type { CellValue, QueryResult } from '../src/lib/sqlite/core/types';
 
 export function loadPublicDbBytes(filename: 'test.sqlite' | 'northwind.db'): Uint8Array {
@@ -29,24 +29,24 @@ export function normalizeRows(rows: unknown[][]): unknown[][] {
 }
 
 export function createCustomFromNative(setupSql: string): {
-  custom: CustomSqliteDatabase;
+  custom: Database;
   native: NativeBunSqlite;
 } {
   const native = new NativeBunSqlite(':memory:');
   native.exec(setupSql);
   const bytes = native.serialize();
-  const custom = new CustomSqliteDatabase(new Uint8Array(bytes));
+  const custom = Database.deserialize(bytes);
   return { custom, native };
 }
 
 export function createDualDb(setupSql?: string): {
-  custom: CustomSqliteDatabase;
+  custom: Database;
   native: NativeBunSqlite;
   execBoth: (sql: string) => void;
   assertQueryMatches: (sql: string, opts?: { unordered?: boolean; floatTolerance?: number }) => QueryResult;
   close: () => void;
 } {
-  const custom = CustomSqliteDatabase.createEmpty();
+  const custom = new Database(':memory:');
   const native = new NativeBunSqlite(':memory:');
 
   const execBoth = (sql: string) => {
@@ -62,14 +62,18 @@ export function createDualDb(setupSql?: string): {
     sql: string,
     opts?: { unordered?: boolean; floatTolerance?: number }
   ): QueryResult => {
-    const [customRes] = custom.exec(sql);
-    const stmt = native.query(sql);
-    const nativeCols = stmt.columnNames;
-    const nativeVals = stmt.values() as unknown[][];
+    const customStmt = custom.prepare(sql);
+    const customCols = customStmt.columnNames;
+    const customVals = customStmt.values() as CellValue[][];
+    customStmt.finalize();
 
-    expect(customRes.columns.length).toBe(nativeCols.length);
+    const nativeStmt = native.query(sql);
+    const nativeCols = nativeStmt.columnNames;
+    const nativeVals = nativeStmt.values() as unknown[][];
 
-    const normCustom = normalizeRows(customRes.values);
+    expect(customCols.length).toBe(nativeCols.length);
+
+    const normCustom = normalizeRows(customVals);
     const normNative = normalizeRows(nativeVals);
 
     if (opts?.unordered) {
@@ -95,7 +99,11 @@ export function createDualDb(setupSql?: string): {
       expect(normCustom).toEqual(normNative);
     }
 
-    return customRes;
+    return {
+      columns: customCols,
+      values: customVals,
+      executionTimeMs: 0,
+    };
   };
 
   return {
@@ -110,8 +118,8 @@ export function createDualDb(setupSql?: string): {
   };
 }
 
-export function verifyRoundTripIntegrity(custom: CustomSqliteDatabase): NativeBunSqlite {
-  const exported = custom.exportBytes();
+export function verifyRoundTripIntegrity(custom: Database): NativeBunSqlite {
+  const exported = custom.serialize();
   const nativeDb = NativeBunSqlite.deserialize(exported);
   const integrity = nativeDb.query('PRAGMA integrity_check;').all() as { integrity_check: string }[];
   expect(integrity).toEqual([{ integrity_check: 'ok' }]);

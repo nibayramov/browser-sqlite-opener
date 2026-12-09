@@ -60,8 +60,8 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
 
     try {
       // PRAGMA index_list
-      const [idxList] = custom.exec(`PRAGMA index_list(emp)`);
-      const idxNames = idxList.values.map((r) => r[1]).sort();
+      const idxList = custom.query(`PRAGMA index_list(emp)`).values();
+      const idxNames = idxList.map((r) => r[1]).sort();
       expect(idxNames).toEqual(['idx_emp_dept', 'idx_emp_email']);
 
       // PRAGMA index_info
@@ -77,18 +77,18 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       assertQueryMatches(`PRAGMA application_id`);
 
       // PRAGMA page_size, page_count, integrity_check
-      const [ps] = custom.exec(`PRAGMA page_size`);
-      expect(Number(ps.values[0][0])).toBeGreaterThan(0);
+      const ps = custom.query(`PRAGMA page_size`).values();
+      expect(Number(ps[0][0])).toBeGreaterThan(0);
 
-      const [pc] = custom.exec(`PRAGMA page_count`);
-      expect(Number(pc.values[0][0])).toBeGreaterThan(0);
+      const pc = custom.query(`PRAGMA page_count`).values();
+      expect(Number(pc[0][0])).toBeGreaterThan(0);
 
       assertQueryMatches(`PRAGMA integrity_check`);
 
       // DROP INDEX
       execBoth(`DROP INDEX IF EXISTS idx_emp_email`);
-      const [idxListAfter] = custom.exec(`PRAGMA index_list(emp)`);
-      expect(idxListAfter.values.map((r) => r[1])).toEqual(['idx_emp_dept']);
+      const idxListAfter = custom.query(`PRAGMA index_list(emp)`).values();
+      expect(idxListAfter.map((r) => r[1])).toEqual(['idx_emp_dept']);
 
       // Maintenance statements
       execBoth(`ANALYZE`);

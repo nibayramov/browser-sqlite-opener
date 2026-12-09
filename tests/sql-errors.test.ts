@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/node';
 
 describe('SQL error handling and edge cases', () => {
-  function makeDb(): CustomSqliteDatabase {
-    const db = CustomSqliteDatabase.createEmpty();
+  function makeDb(): Database {
+    const db = new Database(':memory:');
     db.exec(`
       CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, val INTEGER);
       CREATE TABLE t2 (id INTEGER PRIMARY KEY, name TEXT, ref_id INTEGER);
@@ -19,6 +19,7 @@ describe('SQL error handling and edge cases', () => {
     expect(() => db.exec('INSERT INTO t1 VALUES (1, 2, 3')).toThrow();
     expect(() => db.exec('UPDATE t1 SET;')).toThrow();
     expect(() => db.exec('CREATE TABLE ();')).toThrow();
+    db.close();
   });
 
   test('throws on unknown tables, views, and functions', () => {
@@ -27,32 +28,35 @@ describe('SQL error handling and edge cases', () => {
     expect(() => db.exec('SELECT UNKNOWN_FUNC(1) FROM t1;')).toThrow();
     expect(() => db.exec('DROP TABLE nonexistent_table;')).toThrow();
     expect(() => db.exec('DROP VIEW nonexistent_view;')).toThrow();
+    db.close();
   });
 
   test('throws on unsupported PRAGMA', () => {
     const db = makeDb();
     expect(() => db.exec('PRAGMA unknown_pragma;')).toThrow();
+    db.close();
   });
 
   test('handles empty, whitespace, and comment-only SQL cleanly', () => {
     const db = makeDb();
-    expect(db.exec('')).toEqual([]);
-    expect(db.exec('   \n\t  ')).toEqual([]);
-    expect(db.exec('-- just a comment\n/* block comment */')).toEqual([]);
+    expect(db.exec('').changes).toBe(0);
+    expect(db.exec('   \n\t  ').changes).toBe(0);
+    expect(db.exec('-- just a comment\n/* block comment */').changes).toBe(0);
+    db.close();
   });
 
   test('handles SQL comments inside multi-statement batches', () => {
     const db = makeDb();
-    const results = db.exec(`
-      -- first query
-      SELECT COUNT(*) AS c FROM t1;
+    db.exec(`
+      -- first insert
+      INSERT INTO t1 (name, val) VALUES ('c', 30);
       /* second
-         query */
-      SELECT name FROM t1 WHERE id = 1;
+         insert */
+      INSERT INTO t1 (name, val) VALUES ('d', 40);
     `);
-    expect(results.length).toBe(2);
-    expect(results[0].values).toEqual([[2]]);
-    expect(results[1].values).toEqual([['a']]);
+    expect(db.query('-- count rows\nSELECT COUNT(*) AS c FROM t1;').values()).toEqual([[4]]);
+    expect(db.query('/* first row */\nSELECT name FROM t1 WHERE id = 1;').values()).toEqual([['a']]);
+    db.close();
   });
 
   test('throws on creating duplicate table or view without IF NOT EXISTS', () => {
@@ -60,11 +64,12 @@ describe('SQL error handling and edge cases', () => {
     expect(() => db.exec('CREATE TABLE t1 (id INTEGER);')).toThrow();
     db.exec('CREATE VIEW v1 AS SELECT id FROM t1;');
     expect(() => db.exec('CREATE VIEW v1 AS SELECT id FROM t1;')).toThrow();
+    db.close();
   });
 
   test('handles division by zero as NULL like SQLite', () => {
     const db = makeDb();
-    const [res] = db.exec('SELECT 10 / 0, 10 % 0;');
-    expect(res.values).toEqual([[null, null]]);
+    expect(db.query('SELECT 10 / 0, 10 % 0;').values()).toEqual([[null, null]]);
+    db.close();
   });
 });
