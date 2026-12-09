@@ -1,7 +1,20 @@
 import type { CellValue, ColumnInfo } from '../core/types';
-import { compareSqliteStorageOrder, UTF8_ENCODER } from '../core/values';
+import { compareSqliteStorageOrder, getColumnAffinity, UTF8_ENCODER } from '../core/values';
 import { getRowidAliasIndex, parseTableConstraints } from '../schema/constraints';
-import { encodeRecord, prepareEncodedRecord, varintByteLen, writePreparedRecordInto, writeVarintInto } from './recordCodec';
+import {
+  COL_HINT_ANY,
+  COL_HINT_BLOB,
+  COL_HINT_INT,
+  COL_HINT_REAL,
+  COL_HINT_ROWID,
+  COL_HINT_TEXT,
+  encodeRecord,
+  prepareEncodedRecord,
+  tryEncodeInlineCellDirect,
+  varintByteLen,
+  writePreparedRecordInto,
+  writeVarintInto,
+} from './recordCodec';
 import type { MasterRow } from './types';
 import { encodeVarint } from './varint';
 
@@ -20,6 +33,30 @@ export interface SerializableDatabaseInput {
 
 const PAGE_SIZE = 4096;
 const USABLE_SIZE = PAGE_SIZE;
+
+// Reusable scratch buffers for forward-packed leaf page assembly (zero per-row/per-page allocs).
+// 8192 bytes lets tryEncodeInlineCellDirect speculatively write the next cell at `scratchPos < 4096`
+// without overflowing before checking page capacity.
+const LEAF_PAGE_SCRATCH = new Uint8Array(8192);
+const LEAF_PTR_SCRATCH = new Uint16Array(1024);
+const INTERIOR_PAGE_SCRATCH = new Uint8Array(PAGE_SIZE);
+
+function buildColumnHints(columns: ColumnInfo[], rowidAliasIdx: number): Uint8Array {
+  const hints = new Uint8Array(columns.length);
+  for (let i = 0; i < columns.length; i++) {
+    if (i === rowidAliasIdx) {
+      hints[i] = COL_HINT_ROWID;
+      continue;
+    }
+    const aff = getColumnAffinity(columns[i].type);
+    if (aff === 'TEXT') hints[i] = COL_HINT_TEXT;
+    else if (aff === 'INTEGER') hints[i] = COL_HINT_INT;
+    else if (aff === 'REAL') hints[i] = COL_HINT_REAL;
+    else if (aff === 'BLOB') hints[i] = COL_HINT_BLOB;
+    else hints[i] = COL_HINT_ANY;
+  }
+  return hints;
+}
 
 interface EncodedCell {
   rowid: number;
@@ -41,6 +78,24 @@ function finalizeLeafPageHeader(
   page[headerOffset + 5] = (startVal >>> 8) & 0xff;
   page[headerOffset + 6] = startVal & 0xff;
   page[headerOffset + 7] = 0;
+}
+
+function flushScratchLeafPage(
+  buf: Uint8Array,
+  curBase: number,
+  cellCount: number,
+  scratchPos: number
+): void {
+  const contentStart = USABLE_SIZE - scratchPos;
+  buf.set(LEAF_PAGE_SCRATCH.subarray(0, scratchPos), curBase + contentStart);
+  let ptrPos = curBase + 8;
+  for (let i = 0; i < cellCount; i++) {
+    const off = contentStart + LEAF_PTR_SCRATCH[i];
+    buf[ptrPos] = (off >>> 8) & 0xff;
+    buf[ptrPos + 1] = off & 0xff;
+    ptrPos += 2;
+  }
+  finalizeLeafPageHeader(buf, cellCount, contentStart, curBase);
 }
 
 class PageAllocator {
@@ -111,10 +166,14 @@ class PageAllocator {
       overflowPageNums.push(pageNum);
     }
 
-    const bufView = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength);
+    const buf = this.buffer;
     for (let i = 0; i < overflowPageNums.length; i++) {
       const nextNum = i + 1 < overflowPageNums.length ? overflowPageNums[i + 1] : 0;
-      bufView.setUint32((overflowPageNums[i] - 1) * PAGE_SIZE, nextNum, false);
+      const off = (overflowPageNums[i] - 1) * PAGE_SIZE;
+      buf[off] = (nextNum >>> 24) & 0xff;
+      buf[off + 1] = (nextNum >>> 16) & 0xff;
+      buf[off + 2] = (nextNum >>> 8) & 0xff;
+      buf[off + 3] = nextNum & 0xff;
     }
 
     const firstOverflowPage = overflowPageNums[0];
@@ -123,96 +182,146 @@ class PageAllocator {
     pos = writeVarintInto(cellBytes, pos, rowid);
     cellBytes.set(payload.subarray(0, localSize), pos);
     pos += localSize;
-    new DataView(cellBytes.buffer, cellBytes.byteOffset).setUint32(pos, firstOverflowPage, false);
+    cellBytes[pos] = (firstOverflowPage >>> 24) & 0xff;
+    cellBytes[pos + 1] = (firstOverflowPage >>> 16) & 0xff;
+    cellBytes[pos + 2] = (firstOverflowPage >>> 8) & 0xff;
+    cellBytes[pos + 3] = firstOverflowPage & 0xff;
 
     return { rowid, cellBytes };
   }
 
   /**
-   * Streams sorted table rows directly into Table Leaf (0x0d) pages with zero per-row
-   * Uint8Array allocations for inline cells, then builds interior pages bottom-up.
+   * Streams table rows directly into Table Leaf (0x0d) pages using forward-packed
+   * 4 KB scratch pages (1 memcpy per leaf page) and zero per-row allocations for inline cells.
+   * When `rowids === null`, streams optimistically assuming strictly ascending rowids and
+   * returns `null` (rewinding `pageCount`) if an out-of-order/non-integer rowid is encountered.
    */
   buildTableBTreeStreaming(
     rows: CellValue[][],
-    rowids: Float64Array,
-    order: Int32Array | null,
-    rowidAliasIdx: number
-  ): number {
+    colHints: Uint8Array,
+    rowidAliasIdx: number,
+    rowids: Float64Array | null,
+    order: Int32Array | null
+  ): { rootPage: number; maxRowid: number } | null {
     const count = rows.length;
     if (count === 0) {
       const alloc = this.allocate();
       finalizeLeafPageHeader(alloc.page, 0, USABLE_SIZE, 0);
-      return alloc.pageNum;
+      return { rootPage: alloc.pageNum, maxRowid: 0 };
     }
 
+    const savedPageCount = this.pageCount;
     const X = USABLE_SIZE - 35;
     const levelNodes: { pageNum: number; maxRowid: number }[] = [];
 
     let { pageNum: curPageNum, pageOffset: curBase } = this.allocateOffset();
-    let buf = this.buffer;
     let cellCount = 0;
-    let cellContentStart = USABLE_SIZE;
+    let scratchPos = 0;
     let lastRowidInPage = 0;
+    let prevRowid = -Infinity;
 
     for (let idx = 0; idx < count; idx++) {
       const srcIdx = order ? order[idx] : idx;
       const row = rows[srcIdx];
-      const rowid = rowids[srcIdx];
-      const len = prepareEncodedRecord(row, rowidAliasIdx);
-
-      if (len <= X) {
-        const cellLen = (len < 0x80 ? 1 : varintByteLen(len)) + (rowid >= 0 && rowid < 0x80 ? 1 : varintByteLen(rowid)) + len;
-        const ptrEnd = 8 + (cellCount + 1) * 2;
-        if (cellCount > 0 && ptrEnd > cellContentStart - cellLen) {
-          finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
-          levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
-          const next = this.allocateOffset();
-          curPageNum = next.pageNum;
-          curBase = next.pageOffset;
-          buf = this.buffer;
-          cellCount = 0;
-          cellContentStart = USABLE_SIZE;
+      let rowid: number;
+      if (rowids !== null) {
+        rowid = rowids[srcIdx];
+      } else if (rowidAliasIdx >= 0) {
+        const v = row[rowidAliasIdx];
+        if (
+          typeof v !== 'number' ||
+          ((v | 0) !== v && !Number.isInteger(v)) ||
+          v <= prevRowid
+        ) {
+          this.pageCount = savedPageCount;
+          return null;
         }
-        cellContentStart -= cellLen;
-        let pos = writeVarintInto(buf, curBase + cellContentStart, len);
-        pos = writeVarintInto(buf, pos, rowid);
-        writePreparedRecordInto(buf, pos);
-        const ptrPos = curBase + 8 + cellCount * 2;
-        buf[ptrPos] = (cellContentStart >>> 8) & 0xff;
-        buf[ptrPos + 1] = cellContentStart & 0xff;
-        cellCount++;
-        lastRowidInPage = rowid;
+        rowid = v;
+        prevRowid = v;
       } else {
-        const overflowBuf = new Uint8Array(len);
-        writePreparedRecordInto(overflowBuf, 0);
-        const overflowCell = this.buildTableLeafCell(rowid, overflowBuf);
-        buf = this.buffer;
-        const cellLen = overflowCell.cellBytes.byteLength;
+        rowid = idx + 1;
+      }
+
+      const directLen = tryEncodeInlineCellDirect(
+        LEAF_PAGE_SCRATCH,
+        scratchPos,
+        rowid,
+        row,
+        colHints,
+        X
+      );
+
+      if (directLen >= 0) {
         const ptrEnd = 8 + (cellCount + 1) * 2;
-        if (cellCount > 0 && ptrEnd > cellContentStart - cellLen) {
-          finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
+        if (cellCount > 0 && ptrEnd > USABLE_SIZE - (scratchPos + directLen)) {
+          flushScratchLeafPage(this.buffer, curBase, cellCount, scratchPos);
           levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
           const next = this.allocateOffset();
           curPageNum = next.pageNum;
           curBase = next.pageOffset;
-          buf = this.buffer;
-          cellCount = 0;
-          cellContentStart = USABLE_SIZE;
+          LEAF_PAGE_SCRATCH.copyWithin(0, scratchPos, scratchPos + directLen);
+          LEAF_PTR_SCRATCH[0] = 0;
+          scratchPos = directLen;
+          cellCount = 1;
+          lastRowidInPage = rowid;
+        } else {
+          LEAF_PTR_SCRATCH[cellCount++] = scratchPos;
+          scratchPos += directLen;
+          lastRowidInPage = rowid;
         }
-        cellContentStart -= cellLen;
-        buf.set(overflowCell.cellBytes, curBase + cellContentStart);
-        const ptrPos = curBase + 8 + cellCount * 2;
-        buf[ptrPos] = (cellContentStart >>> 8) & 0xff;
-        buf[ptrPos + 1] = cellContentStart & 0xff;
-        cellCount++;
-        lastRowidInPage = rowid;
+      } else {
+        const len = prepareEncodedRecord(row, rowidAliasIdx);
+        if (len <= X) {
+          const cellLen =
+            (len < 0x80 ? 1 : varintByteLen(len)) +
+            (rowid >= 0 && rowid < 0x80 ? 1 : varintByteLen(rowid)) +
+            len;
+          const ptrEnd = 8 + (cellCount + 1) * 2;
+          if (cellCount > 0 && ptrEnd > USABLE_SIZE - (scratchPos + cellLen)) {
+            flushScratchLeafPage(this.buffer, curBase, cellCount, scratchPos);
+            levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
+            const next = this.allocateOffset();
+            curPageNum = next.pageNum;
+            curBase = next.pageOffset;
+            cellCount = 0;
+            scratchPos = 0;
+          }
+          LEAF_PTR_SCRATCH[cellCount++] = scratchPos;
+          let pos = writeVarintInto(LEAF_PAGE_SCRATCH, scratchPos, len);
+          pos = writeVarintInto(LEAF_PAGE_SCRATCH, pos, rowid);
+          writePreparedRecordInto(LEAF_PAGE_SCRATCH, pos);
+          scratchPos += cellLen;
+          lastRowidInPage = rowid;
+        } else {
+          const overflowBuf = new Uint8Array(len);
+          writePreparedRecordInto(overflowBuf, 0);
+          const overflowCell = this.buildTableLeafCell(rowid, overflowBuf);
+          const cellLen = overflowCell.cellBytes.byteLength;
+          const ptrEnd = 8 + (cellCount + 1) * 2;
+          if (cellCount > 0 && ptrEnd > USABLE_SIZE - (scratchPos + cellLen)) {
+            flushScratchLeafPage(this.buffer, curBase, cellCount, scratchPos);
+            levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
+            const next = this.allocateOffset();
+            curPageNum = next.pageNum;
+            curBase = next.pageOffset;
+            cellCount = 0;
+            scratchPos = 0;
+          }
+          LEAF_PTR_SCRATCH[cellCount++] = scratchPos;
+          LEAF_PAGE_SCRATCH.set(overflowCell.cellBytes, scratchPos);
+          scratchPos += cellLen;
+          lastRowidInPage = rowid;
+        }
       }
     }
 
-    finalizeLeafPageHeader(buf, cellCount, cellContentStart, curBase);
+    flushScratchLeafPage(this.buffer, curBase, cellCount, scratchPos);
     levelNodes.push({ pageNum: curPageNum, maxRowid: lastRowidInPage });
 
-    return this.buildInteriorLevels(levelNodes);
+    return {
+      rootPage: this.buildInteriorLevels(levelNodes),
+      maxRowid: lastRowidInPage,
+    };
   }
 
   private buildInteriorLevels(
@@ -229,40 +338,73 @@ class PageAllocator {
       while (idx < levelNodes.length) {
         const usePage1 = fixedRootPageNum === 1 && isTopCandidate && idx === 0;
         const headerOffset = usePage1 ? 100 : 0;
-        const maxInteriorSpace = USABLE_SIZE - headerOffset - 12;
+        const ptrBase = headerOffset + 12;
 
-        const interiorCells: { leftChild: number; key: number; bytes: Uint8Array }[] = [];
-        let used = 0;
+        // Assemble interior page directly in INTERIOR_PAGE_SCRATCH with zero per-cell allocations
+        let cellContentStart = USABLE_SIZE;
+        let cellCount = 0;
 
         while (idx < levelNodes.length - 1) {
           const node = levelNodes[idx];
-          const keyVarint = encodeVarint(node.maxRowid);
-          const cellBytes = new Uint8Array(4 + keyVarint.byteLength);
-          new DataView(cellBytes.buffer).setUint32(0, node.pageNum, false);
-          cellBytes.set(keyVarint, 4);
-
-          if (interiorCells.length > 0 && used + cellBytes.byteLength + 2 > maxInteriorSpace) {
+          const keyLen = varintByteLen(node.maxRowid);
+          const cellLen = 4 + keyLen;
+          if (cellCount > 0 && ptrBase + (cellCount + 1) * 2 > cellContentStart - cellLen) {
             break;
           }
-          interiorCells.push({ leftChild: node.pageNum, key: node.maxRowid, bytes: cellBytes });
-          used += cellBytes.byteLength + 2;
+          cellContentStart -= cellLen;
+          const p = node.pageNum;
+          INTERIOR_PAGE_SCRATCH[cellContentStart] = (p >>> 24) & 0xff;
+          INTERIOR_PAGE_SCRATCH[cellContentStart + 1] = (p >>> 16) & 0xff;
+          INTERIOR_PAGE_SCRATCH[cellContentStart + 2] = (p >>> 8) & 0xff;
+          INTERIOR_PAGE_SCRATCH[cellContentStart + 3] = p & 0xff;
+          writeVarintInto(INTERIOR_PAGE_SCRATCH, cellContentStart + 4, node.maxRowid);
+
+          const ptrPos = ptrBase + cellCount * 2;
+          INTERIOR_PAGE_SCRATCH[ptrPos] = (cellContentStart >>> 8) & 0xff;
+          INTERIOR_PAGE_SCRATCH[ptrPos + 1] = cellContentStart & 0xff;
+          cellCount++;
           idx++;
         }
 
         const rightMostNode = levelNodes[idx];
         idx++;
 
-        const target =
-          fixedRootPageNum === 1 && idx >= levelNodes.length && nextLevel.length === 0
-            ? { pageNum: 1, page: this.getPageView(1) }
-            : this.allocate();
+        const isFinalPage1 =
+          fixedRootPageNum === 1 && idx >= levelNodes.length && nextLevel.length === 0;
+        const target = isFinalPage1
+          ? { pageNum: 1, pageOffset: 0 }
+          : this.allocateOffset();
 
-        writeInteriorPage(
-          target.page,
-          interiorCells.map((c) => c.bytes),
-          rightMostNode.pageNum,
-          target.pageNum === 1 ? 100 : 0
+        const actualHeaderOffset = target.pageNum === 1 ? 100 : 0;
+        const dst = this.buffer;
+        const base = target.pageOffset;
+
+        // Copy cell content area and cell pointer array into target page
+        dst.set(
+          INTERIOR_PAGE_SCRATCH.subarray(cellContentStart, USABLE_SIZE),
+          base + cellContentStart
         );
+        if (cellCount > 0) {
+          dst.set(
+            INTERIOR_PAGE_SCRATCH.subarray(ptrBase, ptrBase + cellCount * 2),
+            base + actualHeaderOffset + 12
+          );
+        }
+
+        const startVal = cellContentStart === 65536 ? 0 : cellContentStart;
+        const rm = rightMostNode.pageNum;
+        dst[base + actualHeaderOffset] = 0x05;
+        dst[base + actualHeaderOffset + 1] = 0;
+        dst[base + actualHeaderOffset + 2] = 0;
+        dst[base + actualHeaderOffset + 3] = (cellCount >>> 8) & 0xff;
+        dst[base + actualHeaderOffset + 4] = cellCount & 0xff;
+        dst[base + actualHeaderOffset + 5] = (startVal >>> 8) & 0xff;
+        dst[base + actualHeaderOffset + 6] = startVal & 0xff;
+        dst[base + actualHeaderOffset + 7] = 0;
+        dst[base + actualHeaderOffset + 8] = (rm >>> 24) & 0xff;
+        dst[base + actualHeaderOffset + 9] = (rm >>> 16) & 0xff;
+        dst[base + actualHeaderOffset + 10] = (rm >>> 8) & 0xff;
+        dst[base + actualHeaderOffset + 11] = rm & 0xff;
 
         nextLevel.push({
           pageNum: target.pageNum,
@@ -353,35 +495,6 @@ function writeLeafPage(page: Uint8Array, cells: EncodedCell[], headerOffset: num
   }
 }
 
-function writeInteriorPage(
-  page: Uint8Array,
-  cellBytesList: Uint8Array[],
-  rightMostChild: number,
-  headerOffset: number
-): void {
-  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
-  let cellContentStart = USABLE_SIZE;
-  const pointerOffsets: number[] = [];
-
-  for (const cellBytes of cellBytesList) {
-    cellContentStart -= cellBytes.byteLength;
-    page.set(cellBytes, cellContentStart);
-    pointerOffsets.push(cellContentStart);
-  }
-
-  view.setUint8(headerOffset + 0, 0x05);
-  view.setUint16(headerOffset + 1, 0, false);
-  view.setUint16(headerOffset + 3, cellBytesList.length, false);
-  view.setUint16(headerOffset + 5, cellContentStart === 65536 ? 0 : cellContentStart, false);
-  view.setUint8(headerOffset + 7, 0);
-  view.setUint32(headerOffset + 8, rightMostChild, false);
-
-  const ptrBase = headerOffset + 12;
-  for (let i = 0; i < pointerOffsets.length; i++) {
-    view.setUint16(ptrBase + i * 2, pointerOffsets[i], false);
-  }
-}
-
 function writeIndexLeafPage(page: Uint8Array, cellBytesList: Uint8Array[]): void {
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
   let cellContentStart = USABLE_SIZE;
@@ -425,62 +538,90 @@ function findUniqueColumnIndices(createSql: string, columns: ColumnInfo[]): numb
  * Serializes tables, views, and triggers into a spec-compliant SQLite 3 binary file.
  */
 export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8Array {
-  let estRows = 0;
-  for (let i = 0; i < input.tables.length; i++) estRows += input.tables[i].rows.length;
-  const allocator = new PageAllocator(Math.max(16, Math.ceil(estRows / 80) + 16));
+  let estPages = 2; // Page 1 + safety margin
+  const tableAliasIndices = new Int32Array(input.tables.length);
+  for (let t = 0; t < input.tables.length; t++) {
+    const tbl = input.tables[t];
+    const aliasIdx = getRowidAliasIndex(tbl.columns);
+    tableAliasIndices[t] = aliasIdx;
+    const rc = tbl.rows.length;
+    if (rc === 0) {
+      estPages += 1;
+      continue;
+    }
+    const sampleCount = rc < 16 ? rc : 16;
+    const step = rc < 16 ? 1 : Math.floor(rc / 16);
+    let sampleSum = 0;
+    for (let s = 0; s < sampleCount; s++) {
+      sampleSum += prepareEncodedRecord(tbl.rows[s * step], aliasIdx) + 6;
+    }
+    const avgCellBytes = sampleSum / sampleCount;
+    const leafPages = Math.max(1, Math.ceil((rc * avgCellBytes * 1.12) / (USABLE_SIZE - 8)));
+    estPages += leafPages + Math.ceil(leafPages / 350) + 1;
+  }
+
+  const allocator = new PageAllocator(Math.max(16, estPages + 6));
   const masterEntries: CellValue[][] = [];
   const sequenceRows: { name: string; seq: number }[] = [];
 
   // 1. Write each table's B-Tree (and any UNIQUE autoindexes) starting from page 2+
-  for (const table of input.tables) {
-    const rowidAliasIdx = getRowidAliasIndex(table.columns);
+  for (let t = 0; t < input.tables.length; t++) {
+    const table = input.tables[t];
+    const rowidAliasIdx = tableAliasIndices[t];
     const rows = table.rows;
     const rowCount = rows.length;
-    const rowids = new Float64Array(rowCount);
-    let nextAutoRowid = 1;
-    let isStrictlyAscending = true;
-    let prevRid = -Infinity;
+    const colHints = buildColumnHints(table.columns, rowidAliasIdx);
 
-    for (let i = 0; i < rowCount; i++) {
-      let rowid: number;
-      if (rowidAliasIdx >= 0) {
-        const v = rows[i][rowidAliasIdx];
-        if (typeof v === 'number' && Number.isInteger(v)) {
-          rowid = v;
-          if (rowid >= nextAutoRowid) nextAutoRowid = rowid + 1;
+    let rowids: Float64Array | null = null;
+    let order: Int32Array | null = null;
+    let streamed = allocator.buildTableBTreeStreaming(rows, colHints, rowidAliasIdx, null, null);
+
+    if (streamed === null) {
+      rowids = new Float64Array(rowCount);
+      let nextAutoRowid = 1;
+      let isStrictlyAscending = true;
+      let prevRid = -Infinity;
+
+      for (let i = 0; i < rowCount; i++) {
+        let rowid: number;
+        if (rowidAliasIdx >= 0) {
+          const v = rows[i][rowidAliasIdx];
+          if (typeof v === 'number' && ((v | 0) === v || Number.isInteger(v))) {
+            rowid = v;
+            if (rowid >= nextAutoRowid) nextAutoRowid = rowid + 1;
+          } else {
+            rowid = nextAutoRowid++;
+          }
         } else {
           rowid = nextAutoRowid++;
         }
-      } else {
-        rowid = nextAutoRowid++;
+        rowids[i] = rowid;
+        if (rowid <= prevRid) isStrictlyAscending = false;
+        prevRid = rowid;
       }
-      rowids[i] = rowid;
-      if (rowid <= prevRid) isStrictlyAscending = false;
-      prevRid = rowid;
-    }
 
-    let order: Int32Array | null = null;
-    if (!isStrictlyAscending && rowCount > 1) {
-      order = new Int32Array(rowCount);
-      for (let i = 0; i < rowCount; i++) order[i] = i;
-      order.sort((a, b) => rowids[a] - rowids[b]);
+      if (!isStrictlyAscending && rowCount > 1) {
+        order = new Int32Array(rowCount);
+        for (let i = 0; i < rowCount; i++) order[i] = i;
+        order.sort((a, b) => rowids![a] - rowids![b]);
 
-      let prev = -Infinity;
-      for (let i = 0; i < rowCount; i++) {
-        const idx = order[i];
-        if (rowids[idx] <= prev) {
-          rowids[idx] = prev + 1;
+        let prev = -Infinity;
+        for (let i = 0; i < rowCount; i++) {
+          const idx = order[i];
+          if (rowids[idx] <= prev) {
+            rowids[idx] = prev + 1;
+          }
+          prev = rowids[idx];
         }
-        prev = rowids[idx];
       }
+
+      streamed = allocator.buildTableBTreeStreaming(rows, colHints, rowidAliasIdx, rowids, order)!;
     }
 
-    const rootPage = allocator.buildTableBTreeStreaming(rows, rowids, order, rowidAliasIdx);
-    masterEntries.push(['table', table.name, table.name, rootPage, table.sql]);
+    masterEntries.push(['table', table.name, table.name, streamed.rootPage, table.sql]);
 
     if (/\bAUTOINCREMENT\b/i.test(table.sql) && rowCount > 0) {
-      const lastIdx = order ? order[rowCount - 1] : rowCount - 1;
-      sequenceRows.push({ name: table.name, seq: rowids[lastIdx] });
+      sequenceRows.push({ name: table.name, seq: streamed.maxRowid });
     }
 
     // Build sqlite_autoindex_<table>_<n> for inline UNIQUE columns
@@ -489,7 +630,13 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
       const entries = new Array<{ key: CellValue; rowid: number }>(rowCount);
       for (let i = 0; i < rowCount; i++) {
         const srcIdx = order ? order[i] : i;
-        entries[i] = { key: rows[srcIdx][colIdx], rowid: rowids[srcIdx] };
+        const rid =
+          rowids !== null
+            ? rowids[srcIdx]
+            : rowidAliasIdx >= 0
+              ? (rows[srcIdx][rowidAliasIdx] as number)
+              : srcIdx + 1;
+        entries[i] = { key: rows[srcIdx][colIdx], rowid: rid };
       }
       entries.sort((a, b) => {
         const cmp = compareSqliteStorageOrder(a.key, b.key);
