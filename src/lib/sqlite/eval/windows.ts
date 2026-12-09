@@ -493,6 +493,7 @@ export function evaluateWindowNodes(
       // O(P) running prefix-sum fast path for UNBOUNDED PRECEDING TO CURRENT ROW (zero temp arg0Vals alloc)
       if (isRunningPrefixAgg) {
         let sum = 0;
+        let err = 0;
         let cnt = 0;
         if (effectiveFrame.mode === 'ROWS' || !hasOrderBy) {
           for (let p = 0; p < partLen; p++) {
@@ -505,16 +506,23 @@ export function evaluateWindowNodes(
                   ? (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null)
                   : arg0Fn(getTuple(rowIdx), undefined, getAgg(rowIdx));
               if (v !== null) {
-                sum += typeof v === 'number' ? v : toSqliteNumber(v);
+                const x = typeof v === 'number' ? v : toSqliteNumber(v);
+                const s = sum;
+                const t = s + x;
+                if (Number.isFinite(t)) {
+                  err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                }
+                sum = t;
                 cnt++;
               }
             }
             const outRow = out[rowIdx];
             if (outRow !== undefined) {
+              const total = sum + err;
               if (fnName === 'COUNT') outRow[wIdx] = cnt;
-              else if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? sum : 0;
+              else if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
               else if (cnt === 0) outRow[wIdx] = null;
-              else outRow[wIdx] = fnName === 'SUM' ? sum : sum / cnt;
+              else outRow[wIdx] = fnName === 'SUM' ? total : total / cnt;
             }
           }
         } else {
@@ -533,21 +541,28 @@ export function evaluateWindowNodes(
                     ? (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null)
                     : arg0Fn(getTuple(rIdx), undefined, getAgg(rIdx));
                 if (v !== null) {
-                  sum += typeof v === 'number' ? v : toSqliteNumber(v);
+                  const x = typeof v === 'number' ? v : toSqliteNumber(v);
+                  const s = sum;
+                  const t = s + x;
+                  if (Number.isFinite(t)) {
+                    err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                  }
+                  sum = t;
                   cnt++;
                 }
               }
             }
+            const total = sum + err;
             const res: CellValue =
               fnName === 'COUNT'
                 ? cnt
                 : fnName === 'TOTAL'
-                  ? cnt > 0 ? sum : 0
+                  ? cnt > 0 ? total : 0
                   : cnt === 0
                     ? null
                     : fnName === 'SUM'
-                      ? sum
-                      : sum / cnt;
+                      ? total
+                      : total / cnt;
             for (let k = p; k <= groupEnd; k++) {
               const outRow = out[partIndices[k]];
               if (outRow !== undefined) outRow[wIdx] = res;
@@ -748,19 +763,27 @@ export function evaluateWindowNodes(
           }
         } else if (fnName === 'SUM' || fnName === 'AVG' || fnName === 'TOTAL') {
           let sum = 0;
+          let err = 0;
           let cnt = 0;
           if (arg0Vals) {
             for (let k = fStart; k <= fEnd; k++) {
               const v = arg0Vals[k];
               if (v !== null) {
-                sum += typeof v === 'number' ? v : toSqliteNumber(v);
+                const x = typeof v === 'number' ? v : toSqliteNumber(v);
+                const s = sum;
+                const t = s + x;
+                if (Number.isFinite(t)) {
+                  err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                }
+                sum = t;
                 cnt++;
               }
             }
           }
-          if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? sum : 0;
+          const total = sum + err;
+          if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
           else if (cnt === 0) outRow[wIdx] = null;
-          else outRow[wIdx] = fnName === 'SUM' ? sum : sum / cnt;
+          else outRow[wIdx] = fnName === 'SUM' ? total : total / cnt;
         } else if (fnName === 'MIN' || fnName === 'MAX') {
           let best: CellValue = null;
           let hasBest = false;

@@ -45,6 +45,7 @@ export type AggregateExecutionResult =
 interface AggState {
   count: number;
   sum: number;
+  sumErr: number;
   hasVal: boolean;
   min: CellValue;
   max: CellValue;
@@ -127,6 +128,7 @@ export function executeAggregatedSelect(
       return {
         count: 0,
         sum: 0,
+        sumErr: 0,
         hasVal: false,
         min: null,
         max: null,
@@ -171,7 +173,13 @@ export function executeAggregatedSelect(
       }
       st.count++;
       if (node.name === 'SUM' || node.name === 'AVG' || node.name === 'TOTAL') {
-        st.sum += typeof v === 'number' ? v : toSqliteNumber(v);
+        const x = typeof v === 'number' ? v : toSqliteNumber(v);
+        const s = st.sum;
+        const t = s + x;
+        if (Number.isFinite(t)) {
+          st.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+        }
+        st.sum = t;
         st.hasVal = true;
       } else if (node.name === 'MIN') {
         if (!st.hasVal || compareValues(v, st.min) < 0) {
@@ -202,13 +210,13 @@ export function executeAggregatedSelect(
         return finalizeCustomAggregateState(customReg, customEntry, st.customAcc);
       }
       if (node.name === 'COUNT') return st.count;
-      if (node.name === 'TOTAL') return st.hasVal ? st.sum : 0;
+      if (node.name === 'TOTAL') return st.hasVal ? st.sum + st.sumErr : 0;
       if (node.name === 'GROUP_CONCAT') {
         return st.parts && st.parts.length > 0 ? st.parts.join(st.sep ?? ',') : null;
       }
       if (!st.hasVal) return null;
-      if (node.name === 'SUM') return st.sum;
-      if (node.name === 'AVG') return st.sum / st.count;
+      if (node.name === 'SUM') return st.sum + st.sumErr;
+      if (node.name === 'AVG') return (st.sum + st.sumErr) / st.count;
       if (node.name === 'MIN') return st.min;
       if (node.name === 'MAX') return st.max;
       return null;
@@ -311,6 +319,7 @@ export function executeAggregatedSelect(
     const groupRepTuples: RowTuple[] = [];
     const aggCounts: number[][] = Array.from({ length: numAggs }, () => []);
     const aggSums: number[][] = Array.from({ length: numAggs }, () => []);
+    const aggSumErrs: number[][] = Array.from({ length: numAggs }, () => []);
     const aggHasVal: number[][] = Array.from({ length: numAggs }, () => []);
     const aggMins: CellValue[][] = Array.from({ length: numAggs }, () => []);
     const aggMaxs: CellValue[][] = Array.from({ length: numAggs }, () => []);
@@ -329,6 +338,7 @@ export function executeAggregatedSelect(
       for (let a = 0; a < numAggs; a++) {
         aggCounts[a].push(0);
         aggSums[a].push(0);
+        aggSumErrs[a].push(0);
         aggHasVal[a].push(0);
         aggMins[a].push(null);
         aggMaxs[a].push(null);
@@ -343,6 +353,7 @@ export function executeAggregatedSelect(
     if (isFastSingleSum && streamSingleTable !== undefined) {
       const tmpTuple: RowTuple = [null];
       const sums0 = aggSums[0];
+      const errs0 = aggSumErrs[0];
       const has0 = aggHasVal[0];
       streamSingleTable((row) => {
         const rawK = gSrcIdx === 0 ? row[gColIdx] : ((tmpTuple[0] = row), gFn!(tmpTuple));
@@ -371,7 +382,13 @@ export function executeAggregatedSelect(
           v = fastSumArgFn ? fastSumArgFn(tmpTuple) : null;
         }
         if (v !== null) {
-          sums0[gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
+          const x = typeof v === 'number' ? v : toSqliteNumber(v);
+          const s = sums0[gIdx];
+          const t = s + x;
+          if (Number.isFinite(t)) {
+            errs0[gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+          }
+          sums0[gIdx] = t;
           has0[gIdx] = 1;
         }
       });
@@ -409,7 +426,13 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = aggSums[a][gIdx];
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -468,7 +491,13 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = aggSums[a][gIdx];
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -540,7 +569,13 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
-            aggSums[a][gIdx] += typeof v === 'number' ? v : toSqliteNumber(v);
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = aggSums[a][gIdx];
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
           } else if (kind === 4) {
             const cur = aggMins[a][gIdx];
@@ -573,9 +608,9 @@ export function executeAggregatedSelect(
         } else if (!aggHasVal[a][b]) {
           out[a] = null;
         } else if (kind === 2) {
-          out[a] = aggSums[a][b];
+          out[a] = aggSums[a][b] + aggSumErrs[a][b];
         } else if (kind === 3) {
-          out[a] = aggSums[a][b] / aggCounts[a][b];
+          out[a] = (aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b];
         } else if (kind === 4) {
           out[a] = aggMins[a][b];
         } else if (kind === 5) {
@@ -645,7 +680,13 @@ export function executeAggregatedSelect(
             if (firstRepRow === null) firstRepRow = row.slice();
             const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
             if (v !== null) {
-              st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
+              const x = typeof v === 'number' ? v : toSqliteNumber(v);
+              const s = st0.sum;
+              const t = s + x;
+              if (Number.isFinite(t)) {
+                st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              }
+              st0.sum = t;
               st0.hasVal = true;
             }
           });
@@ -663,7 +704,13 @@ export function executeAggregatedSelect(
           if (row === null) continue;
           const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
           if (v !== null) {
-            st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = st0.sum;
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            st0.sum = t;
             st0.hasVal = true;
           }
         }
@@ -804,7 +851,13 @@ export function executeAggregatedSelect(
           }
           if (v !== null) {
             const st0 = bucket.states[0];
-            st0.sum += typeof v === 'number' ? v : toSqliteNumber(v);
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = st0.sum;
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            st0.sum = t;
             st0.hasVal = true;
           }
         } else {

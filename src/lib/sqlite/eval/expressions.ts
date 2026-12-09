@@ -449,8 +449,23 @@ export function evalExpr(
         }
 
         const vals = rows.map((r) => evalExpr(expr.args[0], r, undefined, execSubquery)).filter((v) => v !== null);
+        const kbnSum = (): number => {
+          let sum = 0;
+          let err = 0;
+          for (let i = 0; i < vals.length; i++) {
+            const v = vals[i];
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = sum;
+            const t = s + x;
+            if (Number.isFinite(t)) {
+              err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            }
+            sum = t;
+          }
+          return sum + err;
+        };
         if (fn === 'TOTAL') {
-          return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0);
+          return kbnSum();
         }
         if (fn === 'GROUP_CONCAT') {
           if (vals.length === 0) return null;
@@ -461,8 +476,8 @@ export function evalExpr(
         }
         if (vals.length === 0) return null;
 
-        if (fn === 'SUM') return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0);
-        if (fn === 'AVG') return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0) / vals.length;
+        if (fn === 'SUM') return kbnSum();
+        if (fn === 'AVG') return kbnSum() / vals.length;
         if (fn === 'MIN') {
           return vals.reduce((min, v) => (compareValues(v, min) < 0 ? v : min), vals[0]);
         }
