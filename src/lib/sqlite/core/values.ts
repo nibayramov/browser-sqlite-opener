@@ -10,6 +10,18 @@ export function isTruthy(val: CellValue): boolean {
   return true;
 }
 
+/**
+ * Coerces a non-null CellValue to a number following SQLite arithmetic rules:
+ * parses leading numeric prefix (like parseFloat), returning 0 for non-numeric text/Infinity.
+ */
+export function toSqliteNumber(v: CellValue): number {
+  if (typeof v === 'number') return Number.isNaN(v) ? 0 : v;
+  if (v === null) return 0;
+  const s = v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v);
+  const parsed = parseFloat(s);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.replace(/\s+/g, '');
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {

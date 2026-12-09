@@ -9,6 +9,7 @@ import {
   sqliteBitShiftLeft,
   sqliteBitShiftRight,
   toInt64,
+  toSqliteNumber,
 } from '../core/values';
 import type { Expr, OrderByItem, SelectStatement, WindowSpec } from '../sql/ast';
 import { parseSqlExpr } from '../sql/parser';
@@ -175,8 +176,9 @@ export function evalExpr(
       if (expr.op === 'NOT') return v === null ? null : isTruthy(v) ? 0 : 1;
       if (v === null) return null;
       if (expr.op === '~') return fromInt64(~toInt64(v));
-      const num = Number(v);
-      return expr.op === '-' ? -num : num;
+      if (expr.op === '+') return v;
+      const num = typeof v === 'number' ? v : toSqliteNumber(v);
+      return num === 0 ? 0 : -num;
     }
 
     case 'isNull': {
@@ -319,15 +321,19 @@ export function evalExpr(
         case '>>':
           return sqliteBitShiftRight(l, r);
         case '+':
-          return Number(l) + Number(r);
+          return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
         case '-':
-          return Number(l) - Number(r);
+          return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
         case '*':
-          return Number(l) * Number(r);
-        case '/':
-          return Number(r) === 0 ? null : Number(l) / Number(r);
-        case '%':
-          return Number(r) === 0 ? null : Number(l) % Number(r);
+          return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
+        case '/': {
+          const rn = typeof r === 'number' ? r : toSqliteNumber(r);
+          return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
+        }
+        case '%': {
+          const rn = typeof r === 'number' ? r : toSqliteNumber(r);
+          return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+        }
         default:
           return null;
       }
@@ -386,7 +392,7 @@ export function evalExpr(
 
         const vals = rows.map((r) => evalExpr(expr.args[0], r, undefined, execSubquery)).filter((v) => v !== null);
         if (fn === 'TOTAL') {
-          return vals.reduce<number>((acc, v) => acc + Number(v), 0);
+          return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0);
         }
         if (fn === 'GROUP_CONCAT') {
           if (vals.length === 0) return null;
@@ -397,8 +403,8 @@ export function evalExpr(
         }
         if (vals.length === 0) return null;
 
-        if (fn === 'SUM') return vals.reduce<number>((acc, v) => acc + Number(v), 0);
-        if (fn === 'AVG') return vals.reduce<number>((acc, v) => acc + Number(v), 0) / vals.length;
+        if (fn === 'SUM') return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0);
+        if (fn === 'AVG') return vals.reduce<number>((acc, v) => acc + (typeof v === 'number' ? v : toSqliteNumber(v)), 0) / vals.length;
         if (fn === 'MIN') {
           return vals.reduce((min, v) => (compareValues(v, min) < 0 ? v : min), vals[0]);
         }
