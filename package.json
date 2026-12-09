@@ -1,0 +1,29 @@
+{
+    "name": "browser-sqlite-opener",
+    "version": "0.1.0",
+    "description": "Browser-based SQLite 3 viewer, editor, and SQL runner powered by a zero-dependency TypeScript SQLite engine.",
+    "license": "MIT",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "bun x --bun vite",
+        "build": "bun x --bun vite build",
+        "preview": "bun x --bun vite preview",
+        "typecheck": "bun x tsc --noEmit",
+        "db:seed": "bun run scripts/generate-test-db.ts",
+        "test": "bun test"
+    },
+    "dependencies": {
+        "lucide-react": "^0.468.0",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0"
+    },
+    "devDependencies": {
+        "@types/bun": "latest",
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "typescript": "^5.7.2",
+        "vite": "^6.0.3"
+    }
+}
