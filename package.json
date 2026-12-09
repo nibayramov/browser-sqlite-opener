@@ -11,7 +11,9 @@
         "preview": "bun x --bun vite preview",
         "typecheck": "bun x tsc --noEmit",
         "db:seed": "bun run scripts/generate-test-db.ts",
-        "test": "bun test"
+        "test": "bun test",
+        "bench": "bun run benchmark/engine.ts",
+        "bench:serialize": "bun run benchmark/serialize-cold.ts"
     },
     "dependencies": {
         "lucide-react": "^0.468.0",
