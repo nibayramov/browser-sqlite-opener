@@ -417,7 +417,7 @@ export function executeInsert(
     throw err;
   }
 
-  if (inserted > 0) ctx.isDirty = true;
+  if (inserted > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
     const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
@@ -530,7 +530,7 @@ export function executeUpdate(
         rows[ri] = newRow;
         updated++;
       }
-      if (updated > 0) ctx.isDirty = true;
+      if (updated > 0) ctx.markTableDirty(stmt.table);
       return {
         columns: [],
         values: [],
@@ -620,7 +620,7 @@ export function executeUpdate(
       throw err;
     }
 
-    if (updated > 0) ctx.isDirty = true;
+    if (updated > 0) ctx.markTableDirty(stmt.table);
 
     if (hasReturning) {
       const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
@@ -778,7 +778,7 @@ export function executeUpdate(
     throw err;
   }
 
-  if (updated > 0) ctx.isDirty = true;
+  if (updated > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
     const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
@@ -852,7 +852,7 @@ export function executeDelete(
     }
     if (deleted > 0) {
       ctx.pkIndexCache.delete(targetTableLower);
-      ctx.isDirty = true;
+      ctx.markTableDirty(stmt.table);
     }
     return {
       columns: [],
@@ -962,7 +962,7 @@ export function executeDelete(
   }
 
   const deleted = matches.length;
-  if (deleted > 0) ctx.isDirty = true;
+  if (deleted > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
     const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);

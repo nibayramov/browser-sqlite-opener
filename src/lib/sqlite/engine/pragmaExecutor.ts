@@ -120,6 +120,7 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
     const rawVal = stmt.value ?? stmt.arg;
     if (rawVal !== undefined) {
       ctx.userVersion = Math.trunc(Number(rawVal)) || 0;
+      ctx.markSchemaDirty();
       return { columns: [], values: [], executionTimeMs: performance.now() - start };
     }
     return {
@@ -133,6 +134,7 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
     const rawVal = stmt.value ?? stmt.arg;
     if (rawVal !== undefined) {
       ctx.applicationId = Math.trunc(Number(rawVal)) || 0;
+      ctx.markSchemaDirty();
       return { columns: [], values: [], executionTimeMs: performance.now() - start };
     }
     return {

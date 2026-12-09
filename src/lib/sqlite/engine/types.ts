@@ -1,5 +1,6 @@
 import type { CellValue, CollationName, ColumnInfo, QueryResult } from '../core/types';
 import type { MasterRow, SqliteHeader } from '../binary/types';
+import type { CachedTableLayout } from '../binary/writer';
 import type { TableConstraints } from '../schema/constraints';
 import type { CompiledExprFn, CompiledSource, RowScope, RowTuple, TableData } from '../core/types';
 import type { Expr, SelectStatement } from '../sql/ast';
@@ -15,6 +16,12 @@ export interface DatabaseSnapshot {
   masterRows: MasterRow[];
   tableCache: Map<string, TableData>;
   autoIncSeq: Map<string, number>;
+  dirtyTables: Set<string>;
+  schemaDirty: boolean;
+  isDirty: boolean;
+  tablePageLayouts: Map<string, CachedTableLayout>;
+  rawBytes: Uint8Array;
+  header: SqliteHeader;
 }
 
 export interface SavepointEntry {
@@ -79,9 +86,12 @@ export interface ProjectedEntry {
 
 export interface EngineContext {
   rawBytes: Uint8Array;
-  readonly header: SqliteHeader;
+  header: SqliteHeader;
   masterRows: MasterRow[];
   isDirty: boolean;
+  dirtyTables: Set<string>;
+  schemaDirty: boolean;
+  tablePageLayouts: Map<string, CachedTableLayout>;
   cteStack: Map<string, { columns: string[]; rows: CellValue[][] }>[];
   foreignKeysEnabled: boolean;
   userVersion: number;
@@ -102,6 +112,8 @@ export interface EngineContext {
   pkIndexCache: Map<string, PkIndexEntry | null>;
   schemaVersion: number;
 
+  markTableDirty(tableName: string): void;
+  markSchemaDirty(): void;
   getTableColumns(name: string): ColumnInfo[];
   getSourceColumnNames(name: string): string[];
   getSourceColumnCollations(name: string): (CollationName | undefined)[];

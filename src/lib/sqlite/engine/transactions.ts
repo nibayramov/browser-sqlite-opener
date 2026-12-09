@@ -10,6 +10,12 @@ export function takeSnapshot(ctx: EngineContext): DatabaseSnapshot {
     masterRows: ctx.masterRows.map((m) => ({ ...m })),
     tableCache: tc,
     autoIncSeq: new Map(ctx.autoIncSeq),
+    dirtyTables: new Set(ctx.dirtyTables),
+    schemaDirty: ctx.schemaDirty,
+    isDirty: ctx.isDirty,
+    tablePageLayouts: new Map(ctx.tablePageLayouts),
+    rawBytes: ctx.rawBytes,
+    header: ctx.header,
   };
 }
 
@@ -20,11 +26,22 @@ export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): voi
     ctx.tableCache.set(k, { columns: v.columns.slice(), rows: v.rows.slice() });
   }
   ctx.autoIncSeq = new Map(snap.autoIncSeq);
+  ctx.dirtyTables = new Set(snap.dirtyTables);
+  ctx.schemaDirty = snap.schemaDirty;
+  ctx.tablePageLayouts = new Map(snap.tablePageLayouts);
+  ctx.rawBytes = snap.rawBytes;
+  ctx.header = snap.header;
   ctx.columnsCache.clear();
   ctx.constraintsCache.clear();
   ctx.pkIndexCache.clear();
+  ctx.viewCache.clear();
+  ctx.lazyViewCache.clear();
+  ctx.streamingJoinViewCache.clear();
+  ctx.tableRowCountCache.clear();
+  ctx.projectedTableCache.clear();
+  ctx.tableIndexMap = null;
   ctx.schemaVersion++;
-  ctx.isDirty = true;
+  ctx.isDirty = snap.isDirty;
 }
 
 export function beginTransaction(ctx: EngineContext): void {

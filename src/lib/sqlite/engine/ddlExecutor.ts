@@ -37,7 +37,7 @@ export function registerCreatedTable(ctx: EngineContext, name: string, sql: stri
     columns: cols.map((c) => c.name),
     rows: [],
   });
-  ctx.isDirty = true;
+  ctx.markTableDirty(name);
 }
 
 export function createTable(ctx: EngineContext, name: string, drafts: NewColumnDraft[]): void {
@@ -84,7 +84,7 @@ export function addColumnFromSql(ctx: EngineContext, tableName: string, colDefSq
     return next;
   });
 
-  ctx.isDirty = true;
+  ctx.markTableDirty(master.name);
 }
 
 export function dropTable(ctx: EngineContext, tableName: string): void {
@@ -96,11 +96,16 @@ export function dropTable(ctx: EngineContext, tableName: string): void {
     throw new Error(`No such table: "${tableName}"`);
   }
   ctx.masterRows.splice(idx, 1);
+  ctx.masterRows = ctx.masterRows.filter(
+    (r) => !(r.type === 'index' && r.sql === null && r.tbl_name.toLowerCase() === key)
+  );
   ctx.tableCache.delete(key);
   ctx.pkIndexCache.delete(key);
+  ctx.dirtyTables.delete(key);
+  ctx.tablePageLayouts.delete(key);
   ctx.schemaVersion++;
   ctx.columnsCache.delete(key);
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function validateSelectSql(selectSql: string): string {
@@ -134,7 +139,7 @@ export function createView(ctx: EngineContext, name: string, selectSql: string):
     sql,
   });
   ctx.columnsCache.delete(key);
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function updateView(
@@ -165,7 +170,7 @@ export function updateView(
   master.sql = `CREATE VIEW ${quoteIdent(trimmedNew)} AS\n${cleanSelect}`;
   ctx.columnsCache.delete(oldKey);
   ctx.columnsCache.delete(newKey);
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function dropView(ctx: EngineContext, viewName: string): void {
@@ -178,7 +183,7 @@ export function dropView(ctx: EngineContext, viewName: string): void {
   }
   ctx.masterRows.splice(idx, 1);
   ctx.columnsCache.delete(key);
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function rebuildTableSql(master: MasterRow, cols: ColumnInfo[]): void {
@@ -227,8 +232,11 @@ export function renameTable(ctx: EngineContext, oldName: string, newName: string
   ctx.constraintsCache.delete(oldKey);
   ctx.pkIndexCache.delete(oldKey);
   ctx.pkIndexCache.delete(newKey);
+  ctx.dirtyTables.delete(oldKey);
+  ctx.tablePageLayouts.delete(oldKey);
   ctx.schemaVersion++;
-  ctx.isDirty = true;
+  ctx.markTableDirty(newName);
+  ctx.markSchemaDirty();
 }
 
 export function renameColumn(
@@ -249,7 +257,7 @@ export function renameColumn(
   ctx.constraintsCache.delete(master.name.toLowerCase());
   ctx.pkIndexCache.delete(master.name.toLowerCase());
   ctx.schemaVersion++;
-  ctx.isDirty = true;
+  ctx.markTableDirty(master.name);
 }
 
 export function dropColumn(ctx: EngineContext, tableName: string, colName: string): void {
@@ -271,7 +279,7 @@ export function dropColumn(ctx: EngineContext, tableName: string, colName: strin
   ctx.constraintsCache.delete(master.name.toLowerCase());
   ctx.pkIndexCache.delete(master.name.toLowerCase());
   ctx.schemaVersion++;
-  ctx.isDirty = true;
+  ctx.markTableDirty(master.name);
 }
 
 export function executeCreateTable(
@@ -360,7 +368,7 @@ export function executeCreateView(
     sql: stmt.rawSql,
   });
   ctx.columnsCache.delete(stmt.view.toLowerCase());
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
   return {
     columns: [],
     values: [],
@@ -446,7 +454,7 @@ export function executeCreateIndex(ctx: EngineContext, stmt: CreateIndexStatemen
     sql: stmt.rawSql,
   });
   ctx.tableIndexMap = null;
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function executeDropIndex(ctx: EngineContext, stmt: DropIndexStatement): void {
@@ -459,7 +467,7 @@ export function executeDropIndex(ctx: EngineContext, stmt: DropIndexStatement): 
   }
   ctx.masterRows.splice(idx, 1);
   ctx.tableIndexMap = null;
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function executeCreateTrigger(ctx: EngineContext, stmt: CreateTriggerStatement): void {
@@ -482,7 +490,7 @@ export function executeCreateTrigger(ctx: EngineContext, stmt: CreateTriggerStat
     rootpage: 0,
     sql: stmt.rawSql,
   });
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }
 
 export function executeDropTrigger(ctx: EngineContext, stmt: DropTriggerStatement): void {
@@ -494,5 +502,5 @@ export function executeDropTrigger(ctx: EngineContext, stmt: DropTriggerStatemen
     return;
   }
   ctx.masterRows.splice(idx, 1);
-  ctx.isDirty = true;
+  ctx.markSchemaDirty();
 }

@@ -628,7 +628,7 @@ export class CustomSqliteStatement {
         plan.rowidIdx >= 0 && typeof row[plan.rowidIdx] === 'number'
           ? (row[plan.rowidIdx] as number)
           : plan.data.rows.length;
-      ctx.isDirty = true;
+      ctx.markTableDirty(plan.tblKey);
       return { changes: 1, lastInsertRowid: ctx.lastInsertRowid };
     }
     return this.db.run(this.sql, ...params);

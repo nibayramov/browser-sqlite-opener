@@ -7,10 +7,16 @@ import type {
   SchemaItem,
 } from '../core/types';
 import { parseSqliteHeader } from '../binary/header';
-import { countTableBTreeRows, readSqliteMaster } from '../binary/tableBTree';
+import { countTableBTreeRows, findTableRowidExtreme, readSqliteMaster } from '../binary/tableBTree';
 import { readTableRowsDirect } from '../binary/tableScanner';
 import type { MasterRow, SqliteHeader } from '../binary/types';
-import { serializeSqliteDatabase, type SerializableTable } from '../binary/writer';
+import {
+  serializeSqliteDatabase,
+  serializeSqliteDatabaseWithMetadata,
+  type CachedTableLayout,
+  type ReusableTableSource,
+  type SerializableTable,
+} from '../binary/writer';
 import type { RowScope, TableData } from '../core/types';
 import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
 import { parseCreateTableColumns, parseIndexLeadingColumn } from '../schema/ddlParser';
@@ -74,9 +80,12 @@ import { getViewColumnNames } from './viewPlanner';
 
 export class CustomSqliteDatabase implements EngineContext {
   rawBytes: Uint8Array;
-  readonly header: SqliteHeader;
+  header: SqliteHeader;
   masterRows: MasterRow[];
   private _isDirty = false;
+  dirtyTables = new Set<string>();
+  schemaDirty = false;
+  tablePageLayouts = new Map<string, CachedTableLayout>();
   cteStack: Map<string, { columns: string[]; rows: CellValue[][] }>[] = [];
   foreignKeysEnabled = false;
   userVersion = 0;
@@ -104,19 +113,39 @@ export class CustomSqliteDatabase implements EngineContext {
   set isDirty(value: boolean) {
     this._isDirty = value;
     if (value) {
-      this.viewCache.clear();
-      this.lazyViewCache.clear();
-      this.streamingJoinViewCache.clear();
-      this.tableRowCountCache.clear();
-      this.projectedTableCache.clear();
+      if (this.viewCache.size > 0) this.viewCache.clear();
+      if (this.lazyViewCache.size > 0) this.lazyViewCache.clear();
+      if (this.streamingJoinViewCache.size > 0) this.streamingJoinViewCache.clear();
+      if (this.tableRowCountCache.size > 0) this.tableRowCountCache.clear();
+      if (this.projectedTableCache.size > 0) this.projectedTableCache.clear();
       this.tableIndexMap = null;
     }
+  }
+
+  markTableDirty(tableName: string): void {
+    const key = tableName.toLowerCase();
+    this.dirtyTables.add(key);
+    this.tablePageLayouts.delete(key);
+    this._isDirty = true;
+    if (this.viewCache.size > 0) this.viewCache.clear();
+    if (this.lazyViewCache.size > 0) this.lazyViewCache.clear();
+    if (this.streamingJoinViewCache.size > 0) this.streamingJoinViewCache.clear();
+    if (this.tableRowCountCache.size > 0) this.tableRowCountCache.clear();
+    if (this.projectedTableCache.size > 0) this.projectedTableCache.clear();
+    this.tableIndexMap = null;
+  }
+
+  markSchemaDirty(): void {
+    this.schemaDirty = true;
+    this.isDirty = true;
   }
 
   constructor(bytes: Uint8Array) {
     this.rawBytes = bytes;
     this.header = parseSqliteHeader(bytes);
     this.masterRows = readSqliteMaster(bytes, this.header);
+    this.userVersion = this.header.userVersion;
+    this.applicationId = this.header.applicationId;
   }
 
   static createEmpty(): CustomSqliteDatabase {
@@ -495,7 +524,7 @@ export class CustomSqliteDatabase implements EngineContext {
     nextRow[colIndex] = newValue;
     data.rows[rowIndex] = nextRow;
     this.pkIndexCache.delete(tableName.toLowerCase());
-    this.isDirty = true;
+    this.markTableDirty(tableName);
   }
 
   insertRow(tableName: string, values: CellValue[]): void {
@@ -519,7 +548,7 @@ export class CustomSqliteDatabase implements EngineContext {
 
     data.rows.push(row);
     this.pkIndexCache.delete(tableName.toLowerCase());
-    this.isDirty = true;
+    this.markTableDirty(tableName);
   }
 
   deleteRow(tableName: string, rowIndex: number): void {
@@ -529,7 +558,7 @@ export class CustomSqliteDatabase implements EngineContext {
     }
     data.rows.splice(rowIndex, 1);
     this.pkIndexCache.delete(tableName.toLowerCase());
-    this.isDirty = true;
+    this.markTableDirty(tableName);
   }
 
   createTable(name: string, drafts: NewColumnDraft[]): void {
@@ -652,7 +681,7 @@ export class CustomSqliteDatabase implements EngineContext {
           results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
           break;
         case 'vacuum':
-          this.exportBytes();
+          this.exportBytes(true);
           results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
           break;
         case 'reindex':
@@ -670,26 +699,92 @@ export class CustomSqliteDatabase implements EngineContext {
   // Serialization, Prepared Statements & Lifecycle
   // --------------------------------------------------------------------------
 
-  exportBytes(): Uint8Array {
-    if (!this.isDirty) {
+  exportBytes(forceFullRebuild = false): Uint8Array {
+    if (!this.isDirty && !forceFullRebuild) {
       return this.rawBytes;
     }
 
+    const canReuseBinaryPages =
+      !forceFullRebuild &&
+      this.header.pageSize === 4096 &&
+      this.header.reservedSpace === 0 &&
+      this.header.textEncoding === 'UTF-8';
+
     const tables: SerializableTable[] = [];
+    const reusableTables: ReusableTableSource[] = [];
+    const rebuiltTableKeys = new Set<string>();
+    const tableNameByKey = new Map<string, string>();
     const views: MasterRow[] = [];
     const triggers: MasterRow[] = [];
+
+    let existingSeqMap: Map<string, number> | null = null;
+    const getExistingSeq = (tableName: string): number => {
+      if (existingSeqMap === null) {
+        existingSeqMap = new Map<string, number>();
+        const seqMaster = this.masterRows.find(
+          (r) => r.type === 'table' && r.name.toLowerCase() === 'sqlite_sequence' && r.rootpage >= 2
+        );
+        if (seqMaster) {
+          const seqRows = readTableRowsDirect(this.rawBytes, this.header, seqMaster.rootpage, 2, -1);
+          for (let i = 0; i < seqRows.length; i++) {
+            const nm = seqRows[i][0];
+            const sq = seqRows[i][1];
+            if (typeof nm === 'string' && typeof sq === 'number') {
+              existingSeqMap.set(nm.toLowerCase(), sq);
+            }
+          }
+        }
+      }
+      return existingSeqMap.get(tableName.toLowerCase()) ?? 0;
+    };
 
     for (const row of this.masterRows) {
       if (row.name.startsWith('sqlite_')) continue;
       if (row.type === 'table' && row.sql) {
-        const data = this.readTableData(row.name);
-        const cols = this.getTableColumns(row.name);
-        tables.push({
-          name: row.name,
-          sql: row.sql,
-          columns: cols,
-          rows: data.rows,
-        });
+        const key = row.name.toLowerCase();
+        tableNameByKey.set(key, row.name);
+        if (canReuseBinaryPages && !this.dirtyTables.has(key) && row.rootpage >= 2) {
+          const autoIndexEntries: { name: string; rootPage: number }[] = [];
+          for (let i = 0; i < this.masterRows.length; i++) {
+            const m = this.masterRows[i];
+            if (
+              m.type === 'index' &&
+              m.sql === null &&
+              m.rootpage >= 2 &&
+              m.tbl_name.toLowerCase() === key
+            ) {
+              autoIndexEntries.push({ name: m.name, rootPage: m.rootpage });
+            }
+          }
+
+          let autoIncSeq: number | undefined;
+          if (/\bAUTOINCREMENT\b/i.test(row.sql)) {
+            const tracked = this.autoIncSeq.get(key) ?? 0;
+            const fromSeqTable = getExistingSeq(row.name);
+            const extreme = findTableRowidExtreme(this.rawBytes, this.header, row.rootpage, true) ?? 0;
+            const seqVal = Math.max(tracked, fromSeqTable, extreme);
+            if (seqVal > 0) autoIncSeq = seqVal;
+          }
+
+          reusableTables.push({
+            name: row.name,
+            sql: row.sql,
+            rootPage: row.rootpage,
+            layout: this.tablePageLayouts.get(key),
+            autoIndexEntries,
+            autoIncSeq,
+          });
+        } else {
+          const data = this.readTableData(row.name);
+          const cols = this.getTableColumns(row.name);
+          tables.push({
+            name: row.name,
+            sql: row.sql,
+            columns: cols,
+            rows: data.rows,
+          });
+          rebuiltTableKeys.add(key);
+        }
       } else if (row.type === 'view') {
         views.push(row);
       } else if (row.type === 'trigger') {
@@ -697,10 +792,64 @@ export class CustomSqliteDatabase implements EngineContext {
       }
     }
 
-    const serialized = serializeSqliteDatabase({ tables, views, triggers });
-    this.rawBytes = serialized;
+    const res = serializeSqliteDatabaseWithMetadata({
+      tables,
+      reusableTables,
+      sourceBytes: canReuseBinaryPages ? this.rawBytes : undefined,
+      views,
+      triggers,
+      userVersion: this.userVersion,
+      applicationId: this.applicationId,
+    });
+
+    this.rawBytes = res.bytes;
+    this.header = parseSqliteHeader(res.bytes);
+    this.tablePageLayouts = res.tableLayouts;
+
+    // Sync masterRows rootpages so subsequent lazy reads and incremental exports stay consistent
+    if (rebuiltTableKeys.size > 0) {
+      this.masterRows = this.masterRows.filter(
+        (r) => !(r.type === 'index' && r.sql === null && rebuiltTableKeys.has(r.tbl_name.toLowerCase()))
+      );
+    }
+    const existingAutoIndexKeys = new Set<string>();
+    for (let i = 0; i < this.masterRows.length; i++) {
+      const r = this.masterRows[i];
+      if (r.type === 'table') {
+        const nextRoot = res.tableRootPages.get(r.name.toLowerCase());
+        if (nextRoot !== undefined) r.rootpage = nextRoot;
+      } else if (r.type === 'index' && r.sql === null) {
+        const aiKey = r.name.toLowerCase();
+        const nextRoot = res.autoIndexRootPages.get(aiKey);
+        if (nextRoot !== undefined) {
+          r.rootpage = nextRoot;
+          existingAutoIndexKeys.add(aiKey);
+        }
+      }
+    }
+    for (const [tblKey, tblLayout] of res.tableLayouts.entries()) {
+      const tblName = tableNameByKey.get(tblKey) ?? tblKey;
+      for (let i = 0; i < tblLayout.autoIndexLayouts.length; i++) {
+        const ai = tblLayout.autoIndexLayouts[i];
+        const aiKey = ai.name.toLowerCase();
+        if (!existingAutoIndexKeys.has(aiKey)) {
+          this.masterRows.push({
+            type: 'index',
+            name: ai.name,
+            tbl_name: tblName,
+            rootpage: ai.layout.rootPage,
+            sql: null,
+          });
+          existingAutoIndexKeys.add(aiKey);
+        }
+      }
+    }
+
+    this.tableIndexMap = null;
+    this.dirtyTables.clear();
+    this.schemaDirty = false;
     this.isDirty = false;
-    return serialized;
+    return res.bytes;
   }
 
   serialize(): Uint8Array {
