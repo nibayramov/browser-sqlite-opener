@@ -345,82 +345,225 @@ export function decodeRecordAtFiltered(
   return values;
 }
 
+export function varintByteLen(n: number): number {
+  if (n >= 0) {
+    if (n < 0x80) return 1;
+    if (n < 0x4000) return 2;
+    if (n < 0x200000) return 3;
+    if (n < 0x10000000) return 4;
+  }
+  return encodeVarint(n).byteLength;
+}
+
+export function writeVarintInto(buf: Uint8Array, offset: number, n: number): number {
+  if (n >= 0) {
+    if (n < 0x80) {
+      buf[offset] = n;
+      return offset + 1;
+    }
+    if (n < 0x4000) {
+      buf[offset] = 0x80 | (n >>> 7);
+      buf[offset + 1] = n & 0x7f;
+      return offset + 2;
+    }
+    if (n < 0x200000) {
+      buf[offset] = 0x80 | (n >>> 14);
+      buf[offset + 1] = 0x80 | ((n >>> 7) & 0x7f);
+      buf[offset + 2] = n & 0x7f;
+      return offset + 3;
+    }
+    if (n < 0x10000000) {
+      buf[offset] = 0x80 | (n >>> 21);
+      buf[offset + 1] = 0x80 | ((n >>> 14) & 0x7f);
+      buf[offset + 2] = 0x80 | ((n >>> 7) & 0x7f);
+      buf[offset + 3] = n & 0x7f;
+      return offset + 4;
+    }
+  }
+  const encoded = encodeVarint(n);
+  buf.set(encoded, offset);
+  return offset + encoded.byteLength;
+}
+
+let encSerialTypes = new Int32Array(256);
+let encBodyBuf = new Uint8Array(8192);
+let encBodyView = new DataView(encBodyBuf.buffer);
+let encOutBuf = new Uint8Array(8192);
+
+function ensureEncBodyCapacity(needed: number): void {
+  if (needed <= encBodyBuf.byteLength) return;
+  let nextSize = encBodyBuf.byteLength * 2;
+  while (nextSize < needed) nextSize *= 2;
+  const grown = new Uint8Array(nextSize);
+  grown.set(encBodyBuf);
+  encBodyBuf = grown;
+  encBodyView = new DataView(encBodyBuf.buffer);
+}
+
+function ensureEncOutCapacity(needed: number): void {
+  if (needed <= encOutBuf.byteLength) return;
+  let nextSize = encOutBuf.byteLength * 2;
+  while (nextSize < needed) nextSize *= 2;
+  encOutBuf = new Uint8Array(nextSize);
+}
+
+/**
+ * Encodes an array of CellValues into a reusable module-level scratch buffer.
+ * Callers must consume or copy `buf.subarray(0, len)` before the next call.
+ */
+export function encodeRecordIntoScratch(
+  values: CellValue[],
+  rowidAliasIdx = -1
+): { buf: Uint8Array; len: number } {
+  const n = values.length;
+  if (n > encSerialTypes.length) {
+    let nextSize = encSerialTypes.length * 2;
+    while (nextSize < n) nextSize *= 2;
+    encSerialTypes = new Int32Array(nextSize);
+  }
+
+  let stTotalLen = 0;
+  let bodyPos = 0;
+
+  for (let i = 0; i < n; i++) {
+    const val = values[i];
+    if (
+      val === null ||
+      val === undefined ||
+      (i === rowidAliasIdx && typeof val === 'number' && Number.isInteger(val))
+    ) {
+      encSerialTypes[i] = 0;
+      stTotalLen += 1;
+    } else if (typeof val === 'number') {
+      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        if (val === 0) {
+          encSerialTypes[i] = 8;
+          stTotalLen += 1;
+        } else if (val === 1) {
+          encSerialTypes[i] = 9;
+          stTotalLen += 1;
+        } else if (val >= -128 && val <= 127) {
+          encSerialTypes[i] = 1;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 1);
+          encBodyBuf[bodyPos++] = val & 0xff;
+        } else if (val >= -32768 && val <= 32767) {
+          encSerialTypes[i] = 2;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 2);
+          encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
+          encBodyBuf[bodyPos++] = val & 0xff;
+        } else if (val >= -8388608 && val <= 8388607) {
+          encSerialTypes[i] = 3;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 3);
+          encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
+          encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
+          encBodyBuf[bodyPos++] = val & 0xff;
+        } else if (val >= -2147483648 && val <= 2147483647) {
+          encSerialTypes[i] = 4;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 4);
+          encBodyBuf[bodyPos++] = (val >>> 24) & 0xff;
+          encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
+          encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
+          encBodyBuf[bodyPos++] = val & 0xff;
+        } else if (val >= -140737488355328 && val <= 140737488355327) {
+          encSerialTypes[i] = 5;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 6);
+          const bytes6 = writeSignedIntBE(BigInt(val), 6);
+          encBodyBuf.set(bytes6, bodyPos);
+          bodyPos += 6;
+        } else {
+          encSerialTypes[i] = 6;
+          stTotalLen += 1;
+          ensureEncBodyCapacity(bodyPos + 8);
+          encBodyView.setBigInt64(bodyPos, BigInt(val), false);
+          bodyPos += 8;
+        }
+      } else {
+        encSerialTypes[i] = 7;
+        stTotalLen += 1;
+        ensureEncBodyCapacity(bodyPos + 8);
+        encBodyView.setFloat64(bodyPos, val, false);
+        bodyPos += 8;
+      }
+    } else if (typeof val === 'string') {
+      const sLen = val.length;
+      if (sLen === 0) {
+        encSerialTypes[i] = 13;
+        stTotalLen += 1;
+      } else {
+        ensureEncBodyCapacity(bodyPos + sLen * 3);
+        const startPos = bodyPos;
+        let isAscii = true;
+        for (let j = 0; j < sLen; j++) {
+          const code = val.charCodeAt(j);
+          if (code >= 0x80) {
+            isAscii = false;
+            break;
+          }
+          encBodyBuf[bodyPos++] = code;
+        }
+        let byteLen: number;
+        if (isAscii) {
+          byteLen = sLen;
+        } else {
+          bodyPos = startPos;
+          const res = UTF8_ENCODER.encodeInto(val, encBodyBuf.subarray(startPos));
+          byteLen = res.written;
+          bodyPos = startPos + byteLen;
+        }
+        const st = 13 + byteLen * 2;
+        encSerialTypes[i] = st;
+        stTotalLen += varintByteLen(st);
+      }
+    } else if (val instanceof Uint8Array) {
+      const byteLen = val.byteLength;
+      ensureEncBodyCapacity(bodyPos + byteLen);
+      encBodyBuf.set(val, bodyPos);
+      bodyPos += byteLen;
+      const st = 12 + byteLen * 2;
+      encSerialTypes[i] = st;
+      stTotalLen += varintByteLen(st);
+    } else {
+      const encoded = UTF8_ENCODER.encode(String(val));
+      const byteLen = encoded.byteLength;
+      ensureEncBodyCapacity(bodyPos + byteLen);
+      encBodyBuf.set(encoded, bodyPos);
+      bodyPos += byteLen;
+      const st = 13 + byteLen * 2;
+      encSerialTypes[i] = st;
+      stTotalLen += varintByteLen(st);
+    }
+  }
+
+  let headerSize = stTotalLen + 1;
+  let hdrLenBytes = varintByteLen(headerSize);
+  while (hdrLenBytes + stTotalLen !== headerSize) {
+    headerSize = hdrLenBytes + stTotalLen;
+    hdrLenBytes = varintByteLen(headerSize);
+  }
+
+  const totalLen = headerSize + bodyPos;
+  ensureEncOutCapacity(totalLen);
+
+  let outPos = writeVarintInto(encOutBuf, 0, headerSize);
+  for (let i = 0; i < n; i++) {
+    outPos = writeVarintInto(encOutBuf, outPos, encSerialTypes[i]);
+  }
+  if (bodyPos > 0) {
+    encOutBuf.set(encBodyBuf.subarray(0, bodyPos), outPos);
+  }
+
+  return { buf: encOutBuf, len: totalLen };
+}
+
 /**
  * Encodes an array of CellValues into SQLite's binary record format.
  */
 export function encodeRecord(values: CellValue[]): Uint8Array {
-  const serialTypes: number[] = [];
-  const bodyChunks: Uint8Array[] = [];
-
-  for (const val of values) {
-    if (val === null || val === undefined) {
-      serialTypes.push(0);
-    } else if (val instanceof Uint8Array) {
-      serialTypes.push(12 + val.byteLength * 2);
-      bodyChunks.push(val);
-    } else if (typeof val === 'number') {
-      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
-        if (val === 0) {
-          serialTypes.push(8);
-        } else if (val === 1) {
-          serialTypes.push(9);
-        } else if (val >= -128 && val <= 127) {
-          serialTypes.push(1);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 1));
-        } else if (val >= -32768 && val <= 32767) {
-          serialTypes.push(2);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 2));
-        } else if (val >= -8388608 && val <= 8388607) {
-          serialTypes.push(3);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 3));
-        } else if (val >= -2147483648 && val <= 2147483647) {
-          serialTypes.push(4);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 4));
-        } else if (val >= -140737488355328 && val <= 140737488355327) {
-          serialTypes.push(5);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 6));
-        } else {
-          serialTypes.push(6);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 8));
-        }
-      } else {
-        serialTypes.push(7);
-        const buf = new ArrayBuffer(8);
-        new DataView(buf).setFloat64(0, val, false);
-        bodyChunks.push(new Uint8Array(buf));
-      }
-    } else {
-      const encoded = UTF8_ENCODER.encode(String(val));
-      serialTypes.push(13 + encoded.byteLength * 2);
-      bodyChunks.push(encoded);
-    }
-  }
-
-  const serialTypeBytes = serialTypes.map(encodeVarint);
-  const stTotalLen = serialTypeBytes.reduce((sum, b) => sum + b.byteLength, 0);
-
-  // Header size includes its own varint length
-  let headerSize = stTotalLen + 1;
-  while (encodeVarint(headerSize).byteLength + stTotalLen !== headerSize) {
-    headerSize = encodeVarint(headerSize).byteLength + stTotalLen;
-  }
-  const headerSizeBytes = encodeVarint(headerSize);
-  const bodyTotalLen = bodyChunks.reduce((sum, b) => sum + b.byteLength, 0);
-
-  const out = new Uint8Array(headerSize + bodyTotalLen);
-  let offset = 0;
-  out.set(headerSizeBytes, offset);
-  offset += headerSizeBytes.byteLength;
-
-  for (const st of serialTypeBytes) {
-    out.set(st, offset);
-    offset += st.byteLength;
-  }
-
-  for (const chunk of bodyChunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return out;
+  const { buf, len } = encodeRecordIntoScratch(values);
+  return buf.slice(0, len);
 }

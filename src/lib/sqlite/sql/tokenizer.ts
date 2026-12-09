@@ -12,37 +12,122 @@ export function tokenize(sql: string): Token[] {
   const n = sql.length;
 
   while (i < n) {
-    const ch = sql[i];
+    const c = sql.charCodeAt(i);
 
-    if (/\s/.test(ch)) {
+    // Whitespace: space (32), tab (9), LF (10), CR (13), FF (12), VT (11)
+    if (c <= 32 && (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)) {
+      i++;
+      continue;
+    }
+
+    // Punctuation: ( 40, ) 41, , 44, ; 59
+    if (c === 44) {
+      tokens.push({ type: 'punct', value: ',', upper: ',' });
+      i++;
+      continue;
+    }
+    if (c === 40) {
+      tokens.push({ type: 'punct', value: '(', upper: '(' });
+      i++;
+      continue;
+    }
+    if (c === 41) {
+      tokens.push({ type: 'punct', value: ')', upper: ')' });
+      i++;
+      continue;
+    }
+    if (c === 59) {
+      tokens.push({ type: 'punct', value: ';', upper: ';' });
+      i++;
+      continue;
+    }
+
+    // Single-quoted string literal (') = 39
+    if (c === 39) {
+      i++;
+      const start = i;
+      let hasEsc = false;
+      while (i < n) {
+        if (sql.charCodeAt(i) === 39) {
+          if (i + 1 < n && sql.charCodeAt(i + 1) === 39) {
+            hasEsc = true;
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        i++;
+      }
+      const raw = sql.slice(start, i);
+      const str = hasEsc ? raw.replace(/''/g, "'") : raw;
+      if (i < n) i++; // consume closing quote
+      tokens.push({ type: 'string', value: str, upper: str });
+      continue;
+    }
+
+    // Number: 0-9 (48-57) or . (46) followed by 0-9
+    if (
+      (c >= 48 && c <= 57) ||
+      (c === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+    ) {
+      const start = i;
+      while (i < n) {
+        const dc = sql.charCodeAt(i);
+        if ((dc >= 48 && dc <= 57) || dc === 46) i++;
+        else break;
+      }
+      if (i < n) {
+        const ec = sql.charCodeAt(i);
+        if (ec === 101 || ec === 69) {
+          // e or E
+          const nc = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
+          const ac = i + 2 < n ? sql.charCodeAt(i + 2) : 0;
+          if ((nc >= 48 && nc <= 57) || ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)) {
+            i++;
+            if (nc === 43 || nc === 45) i++;
+            while (i < n) {
+              const dc = sql.charCodeAt(i);
+              if (dc >= 48 && dc <= 57) i++;
+              else break;
+            }
+          }
+        }
+      }
+      const num = sql.slice(start, i);
+      tokens.push({ type: 'number', value: num, upper: num });
+      continue;
+    }
+
+    if (c === 46) {
+      tokens.push({ type: 'punct', value: '.', upper: '.' });
       i++;
       continue;
     }
 
     // Line comment --
-    if (ch === '-' && sql[i + 1] === '-') {
-      while (i < n && sql[i] !== '\n') i++;
+    if (c === 45 && i + 1 < n && sql.charCodeAt(i + 1) === 45) {
+      i += 2;
+      while (i < n && sql.charCodeAt(i) !== 10) i++;
       continue;
     }
 
     // Block comment /* ... */
-    if (ch === '/' && sql[i + 1] === '*') {
+    if (c === 47 && i + 1 < n && sql.charCodeAt(i + 1) === 42) {
       i += 2;
-      while (i < n && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
+      while (i < n && !(sql.charCodeAt(i) === 42 && i + 1 < n && sql.charCodeAt(i + 1) === 47)) i++;
       i += 2;
       continue;
     }
 
     // Hex BLOB literal: X'...' or x'...'
-    if ((ch === 'X' || ch === 'x') && sql[i + 1] === "'") {
+    if ((c === 88 || c === 120) && i + 1 < n && sql.charCodeAt(i + 1) === 39) {
       i += 2;
-      let hex = '';
-      while (i < n && sql[i] !== "'") {
-        hex += sql[i++];
-      }
-      if (sql[i] !== "'") {
+      const start = i;
+      while (i < n && sql.charCodeAt(i) !== 39) i++;
+      if (i >= n || sql.charCodeAt(i) !== 39) {
         throw new Error('Unterminated BLOB literal.');
       }
+      const hex = sql.slice(start, i);
       i++;
       if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
         throw new Error(`Invalid hex BLOB literal: X'${hex}'.`);
@@ -51,101 +136,92 @@ export function tokenize(sql: string): Token[] {
       continue;
     }
 
-    // Single-quoted string literal
-    if (ch === "'") {
+    // Word / identifier: A-Z (65-90), a-z (97-122), _ (95)
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95) {
+      const start = i;
       i++;
-      let str = '';
       while (i < n) {
-        if (sql[i] === "'" && sql[i + 1] === "'") {
-          str += "'";
-          i += 2;
-        } else if (sql[i] === "'") {
+        const wc = sql.charCodeAt(i);
+        if (
+          (wc >= 65 && wc <= 90) ||
+          (wc >= 97 && wc <= 122) ||
+          (wc >= 48 && wc <= 57) ||
+          wc === 95 ||
+          wc === 36
+        ) {
           i++;
-          break;
         } else {
-          str += sql[i++];
+          break;
         }
       }
-      tokens.push({ type: 'string', value: str, upper: str.toUpperCase() });
+      const word = sql.slice(start, i);
+      tokens.push({ type: 'word', value: word, upper: word.toUpperCase() });
       continue;
     }
 
     // Quoted identifier "...", `...`, [...]
-    if (ch === '"' || ch === '`' || ch === '[') {
-      const endCh = ch === '[' ? ']' : ch;
+    if (c === 34 || c === 96 || c === 91) {
+      const endCode = c === 91 ? 93 : c;
       i++;
-      let ident = '';
+      const start = i;
+      let hasEsc = false;
       while (i < n) {
-        if (ch === '"' && sql[i] === '"' && sql[i + 1] === '"') {
-          ident += '"';
+        const ic = sql.charCodeAt(i);
+        if (c === 34 && ic === 34 && i + 1 < n && sql.charCodeAt(i + 1) === 34) {
+          hasEsc = true;
           i += 2;
-        } else if (sql[i] === endCh) {
-          i++;
-          break;
-        } else {
-          ident += sql[i++];
+          continue;
         }
+        if (ic === endCode) break;
+        i++;
       }
+      const raw = sql.slice(start, i);
+      const ident = hasEsc ? raw.replace(/""/g, '"') : raw;
+      if (i < n) i++;
       tokens.push({ type: 'ident', value: ident, upper: ident.toUpperCase() });
       continue;
     }
 
-    // Number (including scientific notation like 1e3, 2.5e-2, 1E+5)
-    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(sql[i + 1] ?? ''))) {
-      let num = '';
-      while (i < n && /[0-9.]/.test(sql[i])) {
-        num += sql[i++];
-      }
-      if (i < n && (sql[i] === 'e' || sql[i] === 'E')) {
-        const nextCh = sql[i + 1] ?? '';
-        const afterSign = sql[i + 2] ?? '';
-        if (/[0-9]/.test(nextCh) || ((nextCh === '+' || nextCh === '-') && /[0-9]/.test(afterSign))) {
-          num += sql[i++];
-          if (sql[i] === '+' || sql[i] === '-') {
-            num += sql[i++];
-          }
-          while (i < n && /[0-9]/.test(sql[i])) {
-            num += sql[i++];
-          }
-        }
-      }
-      tokens.push({ type: 'number', value: num, upper: num });
-      continue;
-    }
-
-    // Two-character operators
-    const two = sql.slice(i, i + 2);
-    if (['!=', '<>', '<=', '>=', '||', '<<', '>>'].includes(two)) {
+    // Operators (two-char and single-char)
+    const c2 = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
+    if (
+      (c === 33 && c2 === 61) || // !=
+      (c === 60 && (c2 === 62 || c2 === 61 || c2 === 60)) || // <>, <=, <<
+      (c === 62 && (c2 === 61 || c2 === 62)) || // >=, >>
+      (c === 124 && c2 === 124) // ||
+    ) {
+      const two = sql.slice(i, i + 2);
       tokens.push({ type: 'op', value: two, upper: two });
       i += 2;
       continue;
     }
 
-    // Single-character operators
-    if ('=<>+-*/%&|~'.includes(ch)) {
+    if (
+      c === 61 || // =
+      c === 60 || // <
+      c === 62 || // >
+      c === 43 || // +
+      c === 45 || // -
+      c === 42 || // *
+      c === 47 || // /
+      c === 37 || // %
+      c === 38 || // &
+      c === 124 || // |
+      c === 126 // ~
+    ) {
+      const ch = sql[i];
       tokens.push({ type: 'op', value: ch, upper: ch });
       i++;
       continue;
     }
 
-    // Punctuation
-    if ('(),.;'.includes(ch)) {
-      tokens.push({ type: 'punct', value: ch, upper: ch });
+    // Unicode whitespace fallback
+    if (/\s/.test(sql[i])) {
       i++;
       continue;
     }
 
-    // Word / identifier
-    if (/[A-Za-z_]/.test(ch)) {
-      let word = '';
-      while (i < n && /[A-Za-z0-9_$]/.test(sql[i])) {
-        word += sql[i++];
-      }
-      tokens.push({ type: 'word', value: word, upper: word.toUpperCase() });
-      continue;
-    }
-
-    throw new Error(`Unexpected character "${ch}" in SQL.`);
+    throw new Error(`Unexpected character "${sql[i]}" in SQL.`);
   }
 
   tokens.push({ type: 'eof', value: '', upper: '' });
@@ -156,70 +232,72 @@ export function tokenize(sql: string): Token[] {
  * Splits a multi-statement SQL string by top-level semicolons (respecting quotes and comments).
  */
 export function splitSqlStatements(sql: string): string[] {
+  // Fast path: if there is no semicolon at all, return trimmed single statement immediately
+  if (sql.indexOf(';') === -1) {
+    const trimmed = sql.trim();
+    return trimmed ? [trimmed] : [];
+  }
+
   const parts: string[] = [];
-  let current = '';
+  let start = 0;
   let inSingle = false;
   let inDouble = false;
   let inLineComment = false;
   let inBlockComment = false;
+  const n = sql.length;
 
-  for (let i = 0; i < sql.length; i++) {
-    const ch = sql[i];
-    const next = sql[i + 1];
+  for (let i = 0; i < n; i++) {
+    const c = sql.charCodeAt(i);
 
     if (inLineComment) {
-      current += ch;
-      if (ch === '\n') inLineComment = false;
+      if (c === 10) inLineComment = false;
       continue;
     }
     if (inBlockComment) {
-      current += ch;
-      if (ch === '*' && next === '/') {
-        current += next;
+      if (c === 42 && i + 1 < n && sql.charCodeAt(i + 1) === 47) {
         i++;
         inBlockComment = false;
       }
       continue;
     }
-    if (!inSingle && !inDouble && ch === '-' && next === '-') {
-      inLineComment = true;
-      current += ch;
-      continue;
+    if (!inSingle && !inDouble) {
+      if (c === 45 && i + 1 < n && sql.charCodeAt(i + 1) === 45) {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (c === 47 && i + 1 < n && sql.charCodeAt(i + 1) === 42) {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
     }
-    if (!inSingle && !inDouble && ch === '/' && next === '*') {
-      inBlockComment = true;
-      current += ch;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
+    if (c === 39 && !inDouble) {
       inSingle = !inSingle;
-      current += ch;
       continue;
     }
-    if (ch === '"' && !inSingle) {
+    if (c === 34 && !inSingle) {
       inDouble = !inDouble;
-      current += ch;
       continue;
     }
-    if (ch === ';' && !inSingle && !inDouble) {
-      // Do not split on semicolons inside CREATE TRIGGER ... BEGIN ... END
-      const trimmedCur = current.trim();
+    if (c === 59 && !inSingle && !inDouble) {
+      const trimmedCur = sql.slice(start, i).trim();
       if (/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(trimmedCur)) {
         const cleanedNoStrings = trimmedCur.replace(/'(?:''|[^'])*'/g, "''").replace(/"(?:""|[^"])*"/g, '""');
         const hasBegin = /\bBEGIN\b/i.test(cleanedNoStrings);
         const endsWithEnd = /\bEND\s*$/i.test(cleanedNoStrings);
         if (hasBegin && !endsWithEnd) {
-          current += ch;
           continue;
         }
       }
       if (trimmedCur) parts.push(trimmedCur);
-      current = '';
-      continue;
+      start = i + 1;
     }
-    current += ch;
   }
 
-  if (current.trim()) parts.push(current.trim());
+  if (start < n) {
+    const tail = sql.slice(start).trim();
+    if (tail) parts.push(tail);
+  }
   return parts;
 }

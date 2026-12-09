@@ -91,7 +91,10 @@ export function evaluateWindowNodes(
 ): CellValue[][] {
   const numRows = rows.length;
   const numWins = winNodes.length;
-  const out: CellValue[][] = Array.from({ length: numRows }, () => new Array<CellValue>(numWins).fill(null));
+  const out: CellValue[][] = new Array(numRows);
+  for (let r = 0; r < numRows; r++) {
+    out[r] = new Array<CellValue>(numWins).fill(null);
+  }
   if (numRows === 0 || numWins === 0) return out;
 
   for (let wIdx = 0; wIdx < numWins; wIdx++) {
@@ -116,25 +119,45 @@ export function evaluateWindowNodes(
       collation: (ord.collation ?? (ord.nocase ? 'NOCASE' : getExprCollation(ord.expr, sources) ?? 'BINARY')) as CollationName,
     }));
 
-    // Group row indices into partitions
-    const partitions = new Map<string, number[]>();
-    for (let r = 0; r < numRows; r++) {
-      let key = '';
-      if (partFns.length > 0) {
+    // Group row indices into partitions (fast zero-string-alloc path for 0 or 1 partition column)
+    let partitionList: number[][];
+    if (partFns.length === 0) {
+      const all = new Array<number>(numRows);
+      for (let r = 0; r < numRows; r++) all[r] = r;
+      partitionList = [all];
+    } else if (partFns.length === 1) {
+      const pFn = partFns[0];
+      const map = new Map<CellValue, number[]>();
+      for (let r = 0; r < numRows; r++) {
         const entry = rows[r];
-        key = partFns
-          .map((fn) => {
-            const v = fn(entry.tuple, undefined, entry.aggVals);
-            return v === null ? 'N' : v instanceof Uint8Array ? 'B:' + bytesToHex(v) : typeof v + ':' + String(v);
-          })
-          .join('\0');
+        const v = pFn(entry.tuple, undefined, entry.aggVals);
+        const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+        let bucket = map.get(key);
+        if (!bucket) {
+          bucket = [];
+          map.set(key, bucket);
+        }
+        bucket.push(r);
       }
-      let bucket = partitions.get(key);
-      if (!bucket) {
-        bucket = [];
-        partitions.set(key, bucket);
+      partitionList = Array.from(map.values());
+    } else {
+      const partitions = new Map<string, number[]>();
+      for (let r = 0; r < numRows; r++) {
+        const entry = rows[r];
+        let key = '';
+        for (let i = 0; i < partFns.length; i++) {
+          const v = partFns[i](entry.tuple, undefined, entry.aggVals);
+          const seg = v === null ? 'N' : v instanceof Uint8Array ? 'B:' + bytesToHex(v) : typeof v + ':' + String(v);
+          key = i === 0 ? seg : key + '\0' + seg;
+        }
+        let bucket = partitions.get(key);
+        if (!bucket) {
+          bucket = [];
+          partitions.set(key, bucket);
+        }
+        bucket.push(r);
       }
-      bucket.push(r);
+      partitionList = Array.from(partitions.values());
     }
 
     const arg0Fn =
@@ -158,34 +181,105 @@ export function evaluateWindowNodes(
         ? { mode: 'RANGE' as const, start: { type: 'UNBOUNDED_PRECEDING' as const }, end: { type: 'CURRENT_ROW' as const } }
         : { mode: 'ROWS' as const, start: { type: 'UNBOUNDED_PRECEDING' as const }, end: { type: 'UNBOUNDED_FOLLOWING' as const } });
 
-    for (const partIndices of partitions.values()) {
-      const partLen = partIndices.length;
-      const ordKeys: CellValue[][] = new Array(partLen);
-      if (hasOrderBy) {
-        const withKeys = partIndices.map((rowIdx) => {
-          const entry = rows[rowIdx];
-          return {
-            rowIdx,
-            keys: ordSpecs.map((o) => o.fn(entry.tuple, undefined, entry.aggVals)),
-          };
-        });
-        withKeys.sort((a, b) => {
-          for (let i = 0; i < ordSpecs.length; i++) {
-            const cmp = compareValues(a.keys[i], b.keys[i], ordSpecs[i].collation);
-            if (cmp !== 0) return ordSpecs[i].direction === 'DESC' ? -cmp : cmp;
-          }
-          return a.rowIdx - b.rowIdx;
-        });
-        for (let p = 0; p < partLen; p++) {
-          partIndices[p] = withKeys[p].rowIdx;
-          ordKeys[p] = withKeys[p].keys;
+    const isUnboundedPrecedingToCurrent =
+      effectiveFrame.start.type === 'UNBOUNDED_PRECEDING' &&
+      effectiveFrame.end.type === 'CURRENT_ROW';
+    const isRunningPrefixAgg =
+      isUnboundedPrecedingToCurrent &&
+      (fnName === 'SUM' || fnName === 'AVG' || fnName === 'COUNT' || fnName === 'TOTAL');
+
+    // Precompute order keys flat across all rows once to avoid per-partition object allocation
+    let flatKey0: CellValue[] | null = null;
+    let flatKey1: CellValue[] | null = null;
+    if (hasOrderBy && ordSpecs.length <= 2) {
+      flatKey0 = new Array<CellValue>(numRows);
+      const o0 = ordSpecs[0].fn;
+      for (let r = 0; r < numRows; r++) {
+        flatKey0[r] = o0(rows[r].tuple, undefined, rows[r].aggVals);
+      }
+      if (ordSpecs.length === 2) {
+        flatKey1 = new Array<CellValue>(numRows);
+        const o1 = ordSpecs[1].fn;
+        for (let r = 0; r < numRows; r++) {
+          flatKey1[r] = o1(rows[r].tuple, undefined, rows[r].aggVals);
         }
+      }
+    }
+
+    const dir0 = ordSpecs[0]?.direction === 'DESC' ? -1 : 1;
+    const col0 = ordSpecs[0]?.collation ?? 'BINARY';
+    const dir1 = ordSpecs[1]?.direction === 'DESC' ? -1 : 1;
+    const col1 = ordSpecs[1]?.collation ?? 'BINARY';
+
+    for (let pi = 0; pi < partitionList.length; pi++) {
+      const partIndices = partitionList[pi];
+      const partLen = partIndices.length;
+      let ordKeys: CellValue[][] | null = null;
+
+      if (hasOrderBy && partLen > 1) {
+        if (ordSpecs.length === 1 && flatKey0) {
+          const k0 = flatKey0;
+          partIndices.sort((ra, rb) => {
+            const cmp = compareValues(k0[ra], k0[rb], col0);
+            return cmp !== 0 ? cmp * dir0 : ra - rb;
+          });
+        } else if (ordSpecs.length === 2 && flatKey0 && flatKey1) {
+          const k0 = flatKey0;
+          const k1 = flatKey1;
+          partIndices.sort((ra, rb) => {
+            const c0 = compareValues(k0[ra], k0[rb], col0);
+            if (c0 !== 0) return c0 * dir0;
+            const c1 = compareValues(k1[ra], k1[rb], col1);
+            return c1 !== 0 ? c1 * dir1 : ra - rb;
+          });
+        } else {
+          ordKeys = new Array(partLen);
+          const withKeys = partIndices.map((rowIdx) => {
+            const entry = rows[rowIdx];
+            return {
+              rowIdx,
+              keys: ordSpecs.map((o) => o.fn(entry.tuple, undefined, entry.aggVals)),
+            };
+          });
+          withKeys.sort((a, b) => {
+            for (let i = 0; i < ordSpecs.length; i++) {
+              const cmp = compareValues(a.keys[i], b.keys[i], ordSpecs[i].collation);
+              if (cmp !== 0) return ordSpecs[i].direction === 'DESC' ? -cmp : cmp;
+            }
+            return a.rowIdx - b.rowIdx;
+          });
+          for (let p = 0; p < partLen; p++) {
+            partIndices[p] = withKeys[p].rowIdx;
+            ordKeys[p] = withKeys[p].keys;
+          }
+        }
+      } else if (hasOrderBy && ordSpecs.length > 2) {
+        ordKeys = [ordSpecs.map((o) => o.fn(rows[partIndices[0]].tuple, undefined, rows[partIndices[0]].aggVals))];
+      }
+
+      // Ultra-fast path for ROW_NUMBER()
+      if (fnName === 'ROW_NUMBER') {
+        for (let p = 0; p < partLen; p++) {
+          out[partIndices[p]][wIdx] = p + 1;
+        }
+        continue;
       }
 
       const keysEqual = (p1: number, p2: number): boolean => {
         if (!hasOrderBy) return true;
-        const k1 = ordKeys[p1];
-        const k2 = ordKeys[p2];
+        if (ordSpecs.length === 1 && flatKey0) {
+          return compareValues(flatKey0[partIndices[p1]], flatKey0[partIndices[p2]], col0) === 0;
+        }
+        if (ordSpecs.length === 2 && flatKey0 && flatKey1) {
+          const r1 = partIndices[p1];
+          const r2 = partIndices[p2];
+          return (
+            compareValues(flatKey0[r1], flatKey0[r2], col0) === 0 &&
+            compareValues(flatKey1[r1], flatKey1[r2], col1) === 0
+          );
+        }
+        const k1 = ordKeys![p1];
+        const k2 = ordKeys![p2];
         for (let i = 0; i < ordSpecs.length; i++) {
           if (compareValues(k1[i], k2[i], ordSpecs[i].collation) !== 0) return false;
         }
@@ -193,8 +287,71 @@ export function evaluateWindowNodes(
       };
 
       const arg0Vals: CellValue[] | null = arg0Fn
-        ? partIndices.map((rIdx) => arg0Fn(rows[rIdx].tuple, undefined, rows[rIdx].aggVals))
+        ? new Array<CellValue>(partLen)
         : null;
+      if (arg0Vals && arg0Fn) {
+        for (let p = 0; p < partLen; p++) {
+          const rIdx = partIndices[p];
+          arg0Vals[p] = arg0Fn(rows[rIdx].tuple, undefined, rows[rIdx].aggVals);
+        }
+      }
+
+      // O(P) running prefix-sum fast path for UNBOUNDED PRECEDING TO CURRENT ROW
+      if (isRunningPrefixAgg) {
+        let sum = 0;
+        let cnt = 0;
+        if (effectiveFrame.mode === 'ROWS' || !hasOrderBy) {
+          for (let p = 0; p < partLen; p++) {
+            if (!arg0Vals) {
+              cnt++;
+            } else {
+              const v = arg0Vals[p];
+              if (v !== null) {
+                sum += Number(v);
+                cnt++;
+              }
+            }
+            const rowIdx = partIndices[p];
+            if (fnName === 'COUNT') out[rowIdx][wIdx] = cnt;
+            else if (fnName === 'TOTAL') out[rowIdx][wIdx] = cnt > 0 ? sum : 0;
+            else if (cnt === 0) out[rowIdx][wIdx] = null;
+            else out[rowIdx][wIdx] = fnName === 'SUM' ? sum : sum / cnt;
+          }
+        } else {
+          // RANGE mode: advance through peer groups in O(P) total
+          let p = 0;
+          while (p < partLen) {
+            let groupEnd = p;
+            while (groupEnd + 1 < partLen && keysEqual(p, groupEnd + 1)) groupEnd++;
+            for (let k = p; k <= groupEnd; k++) {
+              if (!arg0Vals) {
+                cnt++;
+              } else {
+                const v = arg0Vals[k];
+                if (v !== null) {
+                  sum += Number(v);
+                  cnt++;
+                }
+              }
+            }
+            const res: CellValue =
+              fnName === 'COUNT'
+                ? cnt
+                : fnName === 'TOTAL'
+                  ? cnt > 0 ? sum : 0
+                  : cnt === 0
+                    ? null
+                    : fnName === 'SUM'
+                      ? sum
+                      : sum / cnt;
+            for (let k = p; k <= groupEnd; k++) {
+              out[partIndices[k]][wIdx] = res;
+            }
+            p = groupEnd + 1;
+          }
+        }
+        continue;
+      }
 
       let currentRank = 1;
       let currentDenseRank = 1;
@@ -206,10 +363,6 @@ export function evaluateWindowNodes(
           currentDenseRank++;
         }
 
-        if (fnName === 'ROW_NUMBER') {
-          out[rowIdx][wIdx] = p + 1;
-          continue;
-        }
         if (fnName === 'RANK') {
           out[rowIdx][wIdx] = currentRank;
           continue;

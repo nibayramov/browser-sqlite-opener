@@ -462,10 +462,63 @@ export function compileTupleExpr(
         };
       }
       if (op === 'LIKE' || op === 'NOT LIKE') {
+        const negated = op === 'NOT LIKE';
+        if (!expr.escape && isConstantExpr(expr.right)) {
+          const patVal = evalExpr(expr.right, {}, undefined, execSubquery);
+          if (patVal === null) return () => null;
+          const pat = String(patVal);
+          const hasUnderscore = pat.indexOf('_') !== -1;
+          if (!hasUnderscore) {
+            // Ultra-fast paths for %needle%, prefix%, %suffix, and exact literal
+            if (pat === '%' || pat === '%%') {
+              return (t, o, a) => {
+                const l = leftFn(t, o, a);
+                if (l === null) return null;
+                return negated ? 0 : 1;
+              };
+            }
+            if (pat.startsWith('%') && pat.endsWith('%') && pat.length >= 2) {
+              const inner = pat.slice(1, -1);
+              if (inner.indexOf('%') === -1) {
+                const needle = inner.toLowerCase();
+                return (t, o, a) => {
+                  const l = leftFn(t, o, a);
+                  if (l === null) return null;
+                  const matched = String(l).toLowerCase().indexOf(needle) !== -1;
+                  return (negated ? !matched : matched) ? 1 : 0;
+                };
+              }
+            } else if (pat.endsWith('%') && pat.indexOf('%') === pat.length - 1) {
+              const prefix = pat.slice(0, -1).toLowerCase();
+              return (t, o, a) => {
+                const l = leftFn(t, o, a);
+                if (l === null) return null;
+                const matched = String(l).toLowerCase().startsWith(prefix);
+                return (negated ? !matched : matched) ? 1 : 0;
+              };
+            } else if (pat.startsWith('%') && pat.indexOf('%', 1) === -1) {
+              const suffix = pat.slice(1).toLowerCase();
+              return (t, o, a) => {
+                const l = leftFn(t, o, a);
+                if (l === null) return null;
+                const matched = String(l).toLowerCase().endsWith(suffix);
+                return (negated ? !matched : matched) ? 1 : 0;
+              };
+            }
+          }
+          // Precompile RegExp once for any other constant LIKE pattern
+          const escaped = pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp('^' + escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.') + '$', 'i');
+          return (t, o, a) => {
+            const l = leftFn(t, o, a);
+            if (l === null) return null;
+            const matched = re.test(String(l));
+            return (negated ? !matched : matched) ? 1 : 0;
+          };
+        }
         const escapeFn = expr.escape
           ? compileTupleExpr(expr.escape, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
           : null;
-        const negated = op === 'NOT LIKE';
         return (t, o, a) => {
           const l = leftFn(t, o, a);
           const r = rightFn(t, o, a);
