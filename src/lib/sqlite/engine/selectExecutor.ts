@@ -256,8 +256,16 @@ export function executeSelectCore(
   externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
   outerScope?: RowScope
 ): QueryResult {
+  const resolveSourceCols = (name: string): string[] => {
+    try {
+      return ctx.getSourceColumnNames(name);
+    } catch {
+      return [];
+    }
+  };
   const execSubqueryTop: SubqueryExecutor = (q, nextOuterScope) =>
     executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
+  execSubqueryTop.resolveSourceCols = resolveSourceCols;
 
   // Standalone VALUES (...), (...)
   if (stmt.valuesRows) {
@@ -405,7 +413,7 @@ export function executeSelectCore(
                   singleSrc,
                   undefined,
                   undefined,
-                  (q, nextOuterScope) => executeSelect(ctx, q, start, nextOuterScope ?? outerScope),
+                  execSubqueryTop,
                   outerScope
                 );
                 const neededCols = new Set<number>([sortColIdx]);
@@ -629,6 +637,7 @@ export function executeSelectCore(
 
   const execSubquery: SubqueryExecutor = (q, nextOuterScope) =>
     executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
+  execSubquery.resolveSourceCols = resolveSourceCols;
   const { sources, expandedItems, needsAggregation, tuples, singleTableRows, streamSingleTable } =
     ctx.prepareSelectTuples(stmt, execSubquery, externalKeyFilters, undefined, outerScope);
 

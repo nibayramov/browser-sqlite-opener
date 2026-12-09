@@ -22,6 +22,8 @@ export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): voi
   ctx.autoIncSeq = new Map(snap.autoIncSeq);
   ctx.columnsCache.clear();
   ctx.constraintsCache.clear();
+  ctx.pkIndexCache.clear();
+  ctx.schemaVersion++;
   ctx.isDirty = true;
 }
 

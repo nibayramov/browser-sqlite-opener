@@ -18,6 +18,7 @@ import {
   splitAndConjuncts,
   type SubqueryExecutor,
 } from '../eval/expressions';
+import { getOrBuildPkIndex } from './constraintsEnforcer';
 import { executeJoins, type LoadedSourceRows } from './joinExecutor';
 import type { EngineContext, ExternalKeyFilter, PreparedSelectTuples } from './types';
 import { readViewFiltered } from './viewPlanner';
@@ -171,7 +172,7 @@ export function prepareSelectTuples(
   const residualWhere: Expr[] = [];
   if (stmt.where) {
     for (const conjunct of splitAndConjuncts(stmt.where)) {
-      const refs = collectExprSources(conjunct, sources);
+      const refs = collectExprSources(conjunct, sources, new Set<number>(), execSubquery.resolveSourceCols);
       if (refs.size === 1) {
         const [srcIdx] = refs;
         if (srcIdx >= 0 && tableRefs[srcIdx]?.isInner) {
@@ -774,6 +775,35 @@ export function prepareSelectTuples(
               }
             }
           }
+        }
+      }
+    }
+
+    if (rawRows === null && ctx.tableCache.has(srcKey)) {
+      const litFlt = extractLiteralFilter(srcIdx, exprs);
+      if (litFlt && litFlt.lookupSet.size > 0 && litFlt.lookupSet.size <= 64) {
+        const cachedData = ctx.tableCache.get(srcKey)!;
+        const cols = ctx.getTableColumns(srcName);
+        const pkIdx = getOrBuildPkIndex(ctx, srcName, cols, cachedData);
+        if (pkIdx && pkIdx.colIdx === litFlt.colIdx) {
+          const found: CellValue[][] = [];
+          if (litFlt.lookupSet.size === 1) {
+            for (const keyVal of litFlt.lookupSet) {
+              const ri = pkIdx.map.get(keyVal === 0 ? 0 : keyVal);
+              if (ri !== undefined) found.push(cachedData.rows[ri]);
+            }
+          } else {
+            const seen = new Set<number>();
+            for (const keyVal of litFlt.lookupSet) {
+              const ri = pkIdx.map.get(keyVal === 0 ? 0 : keyVal);
+              if (ri !== undefined && !seen.has(ri)) {
+                seen.add(ri);
+                found.push(cachedData.rows[ri]);
+              }
+            }
+          }
+          rawRows = found;
+          totalSourceRows = cachedData.rows.length;
         }
       }
     }

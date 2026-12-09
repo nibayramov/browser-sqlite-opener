@@ -5,7 +5,7 @@ import { parseTableConstraints, type TableConstraints } from '../schema/constrai
 import { parseIndexSql } from '../schema/ddlParser';
 import { parseSqlExpr } from '../sql/parser';
 import { evalExpr, parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions';
-import type { EngineContext } from './types';
+import type { EngineContext, PkIndexEntry } from './types';
 
 export function getTableConstraints(ctx: EngineContext, tableName: string): TableConstraints {
   const key = tableName.toLowerCase();
@@ -45,15 +45,92 @@ export function computeGeneratedColumns(
   }
 }
 
+export function getOrBuildPkIndex(
+  ctx: EngineContext,
+  tableName: string,
+  cols: ColumnInfo[],
+  data: TableData
+): PkIndexEntry | null {
+  const key = tableName.toLowerCase();
+  const cached = ctx.pkIndexCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const constraints = getTableConstraints(ctx, tableName);
+  if (constraints.primaryKey.length !== 1) {
+    ctx.pkIndexCache.set(key, null);
+    return null;
+  }
+  const pkName = constraints.primaryKey[0].toLowerCase();
+  const colIdx = cols.findIndex((c) => c.name.toLowerCase() === pkName);
+  if (colIdx < 0) {
+    ctx.pkIndexCache.set(key, null);
+    return null;
+  }
+  const collation = cols[colIdx].collation ?? 'BINARY';
+  if (collation !== 'BINARY') {
+    ctx.pkIndexCache.set(key, null);
+    return null;
+  }
+  const map = new Map<CellValue, number>();
+  const rows = data.rows;
+  for (let i = 0; i < rows.length; i++) {
+    const v = rows[i][colIdx];
+    if (v !== null && v !== undefined) {
+      map.set(v === 0 ? 0 : v, i);
+    }
+  }
+  const entry: PkIndexEntry = { colIdx, collation, map };
+  ctx.pkIndexCache.set(key, entry);
+  return entry;
+}
+
 export function findUniqueOrPkConflict(
   ctx: EngineContext,
   tableName: string,
   cols: ColumnInfo[],
   data: TableData,
   row: CellValue[],
-  ignoreRowIndices?: Set<number>
+  ignoreRowIndices?: Set<number>,
+  modifiedColIndices?: Set<number>
 ): { kind: 'pk' | 'unique'; columns: string[]; conflictRowIdx: number } | null {
   const constraints = getTableConstraints(ctx, tableName);
+
+  // Fast O(1) path for single-column BINARY primary keys
+  let checkedFastPk = false;
+  if (constraints.primaryKey.length === 1) {
+    const pkIdx = getOrBuildPkIndex(ctx, tableName, cols, data);
+    if (pkIdx) {
+      checkedFastPk = true;
+      if (!modifiedColIndices || modifiedColIndices.has(pkIdx.colIdx)) {
+        const v = row[pkIdx.colIdx];
+        if (v !== null && v !== undefined) {
+          const hit = pkIdx.map.get(v === 0 ? 0 : v);
+          if (hit !== undefined && (!ignoreRowIndices || !ignoreRowIndices.has(hit))) {
+            return { kind: 'pk', columns: constraints.primaryKey, conflictRowIdx: hit };
+          }
+        }
+      }
+    }
+  }
+
+  // Fast exit if no composite PK, no unique groups, and no unique indexes
+  const tblLower = tableName.toLowerCase();
+  let hasUniqueIndex = false;
+  for (let i = 0; i < ctx.masterRows.length; i++) {
+    const m = ctx.masterRows[i];
+    if (m.type === 'index' && m.tbl_name.toLowerCase() === tblLower && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
+      hasUniqueIndex = true;
+      break;
+    }
+  }
+  if (
+    (checkedFastPk || constraints.primaryKey.length === 0) &&
+    constraints.uniqueGroups.length === 0 &&
+    !hasUniqueIndex
+  ) {
+    return null;
+  }
+
   const colIndexByLower = new Map<string, number>();
   cols.forEach((c, i) => colIndexByLower.set(c.name.toLowerCase(), i));
 
@@ -63,13 +140,16 @@ export function findUniqueOrPkConflict(
   ): { kind: 'pk' | 'unique'; columns: string[]; conflictRowIdx: number } | null => {
     if (groupCols.length === 0) return null;
     const idxs: number[] = [];
+    let anyModified = !modifiedColIndices;
     for (const cn of groupCols) {
       const idx = colIndexByLower.get(cn.toLowerCase());
       if (idx === undefined) return null;
+      if (modifiedColIndices && modifiedColIndices.has(idx)) anyModified = true;
       // In SQLite, NULL values in UNIQUE/PK never conflict with other NULLs
       if (row[idx] === null || row[idx] === undefined) return null;
       idxs.push(idx);
     }
+    if (!anyModified) return null;
     for (let ri = 0; ri < data.rows.length; ri++) {
       if (ignoreRowIndices && ignoreRowIndices.has(ri)) continue;
       const existing = data.rows[ri];
@@ -94,7 +174,7 @@ export function findUniqueOrPkConflict(
     return null;
   };
 
-  if (constraints.primaryKey.length > 0) {
+  if (!checkedFastPk && constraints.primaryKey.length > 0) {
     const pkHit = checkGroup('pk', constraints.primaryKey);
     if (pkHit) return pkHit;
   }
@@ -102,14 +182,14 @@ export function findUniqueOrPkConflict(
     const uHit = checkGroup('unique', uGroup);
     if (uHit) return uHit;
   }
-  // Also check CREATE UNIQUE INDEX on this table
-  const tblLower = tableName.toLowerCase();
-  for (const m of ctx.masterRows) {
-    if (m.type === 'index' && m.tbl_name.toLowerCase() === tblLower && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
-      const parsed = parseIndexSql(m.sql);
-      if (parsed.columns.length > 0) {
-        const uHit = checkGroup('unique', parsed.columns);
-        if (uHit) return uHit;
+  if (hasUniqueIndex) {
+    for (const m of ctx.masterRows) {
+      if (m.type === 'index' && m.tbl_name.toLowerCase() === tblLower && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
+        const parsed = parseIndexSql(m.sql);
+        if (parsed.columns.length > 0) {
+          const uHit = checkGroup('unique', parsed.columns);
+          if (uHit) return uHit;
+        }
       }
     }
   }

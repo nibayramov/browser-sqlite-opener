@@ -95,6 +95,8 @@ export function dropTable(ctx: EngineContext, tableName: string): void {
   }
   ctx.masterRows.splice(idx, 1);
   ctx.tableCache.delete(key);
+  ctx.pkIndexCache.delete(key);
+  ctx.schemaVersion++;
   ctx.columnsCache.delete(key);
   ctx.isDirty = true;
 }
@@ -221,6 +223,9 @@ export function renameTable(ctx: EngineContext, oldName: string, newName: string
   ctx.columnsCache.delete(oldKey);
   ctx.columnsCache.set(newKey, cols);
   ctx.constraintsCache.delete(oldKey);
+  ctx.pkIndexCache.delete(oldKey);
+  ctx.pkIndexCache.delete(newKey);
+  ctx.schemaVersion++;
   ctx.isDirty = true;
 }
 
@@ -240,6 +245,8 @@ export function renameColumn(
   data.columns[colIdx] = newCol;
   rebuildTableSql(master, cols);
   ctx.constraintsCache.delete(master.name.toLowerCase());
+  ctx.pkIndexCache.delete(master.name.toLowerCase());
+  ctx.schemaVersion++;
   ctx.isDirty = true;
 }
 
@@ -258,6 +265,8 @@ export function dropColumn(ctx: EngineContext, tableName: string, colName: strin
   }
   rebuildTableSql(master, cols);
   ctx.constraintsCache.delete(master.name.toLowerCase());
+  ctx.pkIndexCache.delete(master.name.toLowerCase());
+  ctx.schemaVersion++;
   ctx.isDirty = true;
 }
 

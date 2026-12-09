@@ -65,6 +65,7 @@ import type {
   EngineContext,
   ExternalKeyFilter,
   LazyViewPlan,
+  PkIndexEntry,
   PreparedSelectTuples,
   SavepointEntry,
   StreamingJoinViewPlan,
@@ -94,6 +95,8 @@ export class CustomSqliteDatabase implements EngineContext {
   columnsCache = new Map<string, ColumnInfo[]>();
   tableRowCountCache = new Map<string, number>();
   tableIndexMap: Map<string, Map<string, number>> | null = null;
+  pkIndexCache = new Map<string, PkIndexEntry | null>();
+  schemaVersion = 0;
 
   get isDirty(): boolean {
     return this._isDirty;
@@ -489,6 +492,7 @@ export class CustomSqliteDatabase implements EngineContext {
       throw new Error(`Column index ${colIndex} out of range.`);
     }
     data.rows[rowIndex][colIndex] = newValue;
+    this.pkIndexCache.delete(tableName.toLowerCase());
     this.isDirty = true;
   }
 
@@ -512,6 +516,7 @@ export class CustomSqliteDatabase implements EngineContext {
     }
 
     data.rows.push(row);
+    this.pkIndexCache.delete(tableName.toLowerCase());
     this.isDirty = true;
   }
 
@@ -521,6 +526,7 @@ export class CustomSqliteDatabase implements EngineContext {
       throw new Error(`Row index ${rowIndex} out of range.`);
     }
     data.rows.splice(rowIndex, 1);
+    this.pkIndexCache.delete(tableName.toLowerCase());
     this.isDirty = true;
   }
 
@@ -758,5 +764,7 @@ export class CustomSqliteDatabase implements EngineContext {
     this.constraintsCache.clear();
     this.tableRowCountCache.clear();
     this.tableIndexMap = null;
+    this.pkIndexCache.clear();
+    this.schemaVersion++;
   }
 }

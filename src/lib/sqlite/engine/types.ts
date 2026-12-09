@@ -5,6 +5,12 @@ import type { CompiledExprFn, CompiledSource, RowScope, RowTuple, TableData } fr
 import type { Expr, SelectStatement } from '../sql/ast';
 import type { SubqueryExecutor } from '../eval/expressions';
 
+export interface PkIndexEntry {
+  colIdx: number;
+  collation: CollationName;
+  map: Map<CellValue, number>;
+}
+
 export interface DatabaseSnapshot {
   masterRows: MasterRow[];
   tableCache: Map<string, TableData>;
@@ -93,6 +99,8 @@ export interface EngineContext {
   columnsCache: Map<string, ColumnInfo[]>;
   tableRowCountCache: Map<string, number>;
   tableIndexMap: Map<string, Map<string, number>> | null;
+  pkIndexCache: Map<string, PkIndexEntry | null>;
+  schemaVersion: number;
 
   getTableColumns(name: string): ColumnInfo[];
   getSourceColumnNames(name: string): string[];

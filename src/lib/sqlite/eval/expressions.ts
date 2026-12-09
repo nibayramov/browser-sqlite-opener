@@ -22,7 +22,9 @@ export function isAggregateFunc(expr: { name: string; args: Expr[]; over?: Windo
   return AGG_FUNCS.has(expr.name);
 }
 
-export type SubqueryExecutor = (query: SelectStatement, outerScope?: RowScope) => QueryResult;
+export type SubqueryExecutor = ((query: SelectStatement, outerScope?: RowScope) => QueryResult) & {
+  resolveSourceCols?: (tableName: string) => string[];
+};
 
 export function hasAggregate(expr: Expr): boolean {
   switch (expr.kind) {
@@ -569,60 +571,83 @@ export function buildRowScope(
 export function subqueryNeedsOuter(
   stmt: SelectStatement,
   outerSources: CompiledSource[],
-  hasOuterScope: boolean
+  hasOuterScope: boolean,
+  resolveSourceCols?: (tableName: string) => string[]
 ): boolean {
   if (hasOuterScope) return true;
   if (outerSources.length === 0) return false;
 
-  const innerAliases = new Set<string>();
-  if (stmt.from) {
-    innerAliases.add((stmt.from.alias ?? stmt.from.name).toLowerCase());
-    innerAliases.add(stmt.from.name.toLowerCase());
-  }
-  for (const j of stmt.joins) {
-    innerAliases.add((j.table.alias ?? j.table.name).toLowerCase());
-    innerAliases.add(j.table.name.toLowerCase());
-  }
+  const collectInnerScope = (s: SelectStatement): { aliases: Set<string>; cols: Set<string> } => {
+    const aliases = new Set<string>();
+    const cols = new Set<string>();
+    const addTableRef = (ref: SelectStatement['from']) => {
+      if (!ref) return;
+      aliases.add((ref.alias ?? ref.name).toLowerCase());
+      aliases.add(ref.name.toLowerCase());
+      if (ref.columnAliases) {
+        for (const c of ref.columnAliases) cols.add(c.toLowerCase());
+      }
+      if (!ref.subquery && resolveSourceCols) {
+        for (const c of resolveSourceCols(ref.name)) cols.add(c.toLowerCase());
+      } else if (ref.subquery) {
+        for (const it of ref.subquery.items) {
+          if (it.alias) cols.add(it.alias.toLowerCase());
+          else if (it.expr.kind === 'column') cols.add(it.expr.name.toLowerCase());
+        }
+      }
+    };
+    addTableRef(s.from);
+    for (const j of s.joins) addTableRef(j.table);
+    return { aliases, cols };
+  };
 
-  const checkExpr = (e: Expr): boolean => {
+  const checkExpr = (e: Expr, innerAliases: Set<string>, innerCols: Set<string>): boolean => {
     switch (e.kind) {
       case 'column': {
         if (e.table) {
           return !innerAliases.has(e.table.toLowerCase());
         }
         const colLower = e.name.toLowerCase();
+        if (innerCols.has(colLower)) return false;
         return outerSources.some((s) => s.colMap.has(colLower));
       }
       case 'unary':
       case 'isNull':
       case 'cast':
-        return checkExpr(e.expr);
+        return checkExpr(e.expr, innerAliases, innerCols);
       case 'binary':
-        return checkExpr(e.left) || checkExpr(e.right);
+        return checkExpr(e.left, innerAliases, innerCols) || checkExpr(e.right, innerAliases, innerCols);
       case 'between':
-        return checkExpr(e.expr) || checkExpr(e.low) || checkExpr(e.high);
+        return (
+          checkExpr(e.expr, innerAliases, innerCols) ||
+          checkExpr(e.low, innerAliases, innerCols) ||
+          checkExpr(e.high, innerAliases, innerCols)
+        );
       case 'inList':
-        return checkExpr(e.expr) || e.list.some(checkExpr);
+        return checkExpr(e.expr, innerAliases, innerCols) || e.list.some((it) => checkExpr(it, innerAliases, innerCols));
       case 'inSubquery':
-        return checkExpr(e.expr) || checkStmt(e.query);
+        return checkExpr(e.expr, innerAliases, innerCols) || checkStmt(e.query);
       case 'subquery':
       case 'exists':
         return checkStmt(e.query);
       case 'case':
         return (
-          (e.baseExpr ? checkExpr(e.baseExpr) : false) ||
-          e.whens.some((w) => checkExpr(w.cond) || checkExpr(w.then)) ||
-          (e.elseExpr ? checkExpr(e.elseExpr) : false)
+          (e.baseExpr ? checkExpr(e.baseExpr, innerAliases, innerCols) : false) ||
+          e.whens.some((w) => checkExpr(w.cond, innerAliases, innerCols) || checkExpr(w.then, innerAliases, innerCols)) ||
+          (e.elseExpr ? checkExpr(e.elseExpr, innerAliases, innerCols) : false)
         );
       case 'rowValue':
-        return e.items.some(checkExpr);
+        return e.items.some((it) => checkExpr(it, innerAliases, innerCols));
       case 'collate':
-        return checkExpr(e.expr);
+        return checkExpr(e.expr, innerAliases, innerCols);
       case 'func':
         return (
-          e.args.some(checkExpr) ||
-          (e.filter ? checkExpr(e.filter) : false) ||
-          (e.over ? e.over.partitionBy.some(checkExpr) || e.over.orderBy.some((o) => checkExpr(o.expr)) : false)
+          e.args.some((a) => checkExpr(a, innerAliases, innerCols)) ||
+          (e.filter ? checkExpr(e.filter, innerAliases, innerCols) : false) ||
+          (e.over
+            ? e.over.partitionBy.some((p) => checkExpr(p, innerAliases, innerCols)) ||
+              e.over.orderBy.some((o) => checkExpr(o.expr, innerAliases, innerCols))
+            : false)
         );
       default:
         return false;
@@ -630,13 +655,19 @@ export function subqueryNeedsOuter(
   };
 
   const checkStmt = (s: SelectStatement): boolean => {
+    const { aliases, cols } = collectInnerScope(s);
     if (s.from?.subquery && checkStmt(s.from.subquery)) return true;
-    if (s.items.some((it) => checkExpr(it.expr))) return true;
-    if (s.joins.some((j) => (j.table.subquery ? checkStmt(j.table.subquery) : false) || (j.on ? checkExpr(j.on) : false))) return true;
-    if (s.where && checkExpr(s.where)) return true;
-    if (s.groupBy.some(checkExpr)) return true;
-    if (s.having && checkExpr(s.having)) return true;
-    if (s.orderBy.some((o) => checkExpr(o.expr))) return true;
+    if (s.items.some((it) => checkExpr(it.expr, aliases, cols))) return true;
+    if (
+      s.joins.some(
+        (j) => (j.table.subquery ? checkStmt(j.table.subquery) : false) || (j.on ? checkExpr(j.on, aliases, cols) : false)
+      )
+    )
+      return true;
+    if (s.where && checkExpr(s.where, aliases, cols)) return true;
+    if (s.groupBy.some((g) => checkExpr(g, aliases, cols))) return true;
+    if (s.having && checkExpr(s.having, aliases, cols)) return true;
+    if (s.orderBy.some((o) => checkExpr(o.expr, aliases, cols))) return true;
     if (s.unions?.some((u) => checkStmt(u.query))) return true;
     if (s.compounds?.some((c) => checkStmt(c.query))) return true;
     if (s.ctes?.defs.some((d) => checkStmt(d.query))) return true;
@@ -737,7 +768,12 @@ export function collectSubqueryCols(
   walkStmt(stmt);
 }
 
-export function collectExprSources(expr: Expr, sources: CompiledSource[], out = new Set<number>()): Set<number> {
+export function collectExprSources(
+  expr: Expr,
+  sources: CompiledSource[],
+  out = new Set<number>(),
+  resolveSourceCols?: (tableName: string) => string[]
+): Set<number> {
   switch (expr.kind) {
     case 'column': {
       const ref = resolveColumnRef(expr.table, expr.name, sources);
@@ -748,15 +784,15 @@ export function collectExprSources(expr: Expr, sources: CompiledSource[], out = 
     case 'unary':
     case 'isNull':
     case 'cast':
-      collectExprSources(expr.expr, sources, out);
+      collectExprSources(expr.expr, sources, out, resolveSourceCols);
       break;
     case 'inSubquery':
-      collectExprSources(expr.expr, sources, out);
-      if (subqueryNeedsOuter(expr.query, sources, false)) out.add(-1);
+      collectExprSources(expr.expr, sources, out, resolveSourceCols);
+      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols)) out.add(-1);
       break;
     case 'subquery':
     case 'exists':
-      if (subqueryNeedsOuter(expr.query, sources, false)) out.add(-1);
+      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols)) out.add(-1);
       break;
     case 'binary':
       collectExprSources(expr.left, sources, out);

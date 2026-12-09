@@ -157,7 +157,7 @@ export function compileTupleExpr(
 
     case 'subquery': {
       if (!execSubquery) return () => null;
-      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope, execSubquery.resolveSourceCols)) {
         const q = expr.query;
         return (t) => {
           const scope = buildRowScope(sources, t, outerScope);
@@ -172,7 +172,7 @@ export function compileTupleExpr(
 
     case 'exists': {
       if (!execSubquery) return () => 0;
-      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope, execSubquery.resolveSourceCols)) {
         const q = expr.query;
         return (t) => {
           const scope = buildRowScope(sources, t, outerScope);
@@ -193,7 +193,7 @@ export function compileTupleExpr(
           compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
         );
         const lhsCollations = expr.expr.items.map((it) => getExprCollation(it, sources) ?? 'BINARY');
-        if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+        if (subqueryNeedsOuter(expr.query, sources, !!outerScope, execSubquery.resolveSourceCols)) {
           const q = expr.query;
           return (t, o, a) => {
             const scope = buildRowScope(sources, t, outerScope);
@@ -226,7 +226,7 @@ export function compileTupleExpr(
       }
       const valFn = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
       const valCollation = getExprCollation(expr.expr, sources) ?? 'BINARY';
-      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope, execSubquery.resolveSourceCols)) {
         const q = expr.query;
         return (t, o, a) => {
           const scope = buildRowScope(sources, t, outerScope);
@@ -416,7 +416,7 @@ export function compileTupleExpr(
           if (side.kind === 'subquery' && execSubquery) {
             const q = side.query;
             const width = expr.left.kind === 'rowValue' ? expr.left.items.length : (expr.right.kind === 'rowValue' ? expr.right.items.length : 1);
-            if (subqueryNeedsOuter(q, sources, !!outerScope)) {
+            if (subqueryNeedsOuter(q, sources, !!outerScope, execSubquery.resolveSourceCols)) {
               return (t) => {
                 const scope = buildRowScope(sources, t, outerScope);
                 const res = execSubquery(q, scope);
@@ -747,6 +747,49 @@ export function compileTupleExpr(
       const argFns = expr.args.map((arg) =>
         compileTupleExpr(arg, sources, outputAliases, aggSlotMap, execSubquery, outerScope, winSlotMap)
       );
+      if (fn === 'ROUND' && argFns.length === 2 && expr.args[1].kind === 'literal' && typeof expr.args[1].value === 'number') {
+        const digits = Math.max(0, Math.min(15, Math.trunc(expr.args[1].value)));
+        const factor = Math.pow(10, digits);
+        const a0 = argFns[0];
+        return (t, o, a, w) => {
+          const v = a0(t, o, a, w);
+          if (v === null) return null;
+          const n = Number(v);
+          if (Number.isNaN(n)) return 0;
+          const scaled = n * factor;
+          const rounded = scaled >= 0 ? Math.floor(scaled + 0.5) : Math.ceil(scaled - 0.5);
+          return rounded === 0 ? 0 : rounded / factor;
+        };
+      }
+      if (argFns.length === 1) {
+        const a0 = argFns[0];
+        if (fn === 'UPPER') {
+          return (t, o, a, w) => {
+            const v = a0(t, o, a, w);
+            return v === null ? null : String(v).toUpperCase();
+          };
+        }
+        if (fn === 'LOWER') {
+          return (t, o, a, w) => {
+            const v = a0(t, o, a, w);
+            return v === null ? null : String(v).toLowerCase();
+          };
+        }
+        if (fn === 'LENGTH') {
+          return (t, o, a, w) => {
+            const v = a0(t, o, a, w);
+            if (v === null) return null;
+            if (v instanceof Uint8Array) return v.byteLength;
+            return String(v).length;
+          };
+        }
+        if (fn === 'ABS') {
+          return (t, o, a, w) => {
+            const v = a0(t, o, a, w);
+            return v === null ? null : Math.abs(Number(v));
+          };
+        }
+      }
       return (t, o, a, w) => evalScalarFunc(fn, argFns.map((f) => f(t, o, a, w)));
     }
   }
