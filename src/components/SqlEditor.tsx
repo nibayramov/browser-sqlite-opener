@@ -1,7 +1,15 @@
 import { AlertCircle, Clock, Play, Sparkles } from 'lucide-react';
 import type { QueryResult } from '../lib/sqlite/core/types';
-import type { QueryHistoryEntry } from '../types/sqlite';
 import { DataGrid } from './DataGrid';
+
+export interface QueryHistoryEntry {
+  id: string;
+  sql: string;
+  timestamp: number;
+  durationMs: number;
+  rowCount: number;
+  error?: string;
+}
 
 interface SqlEditorProps {
   sql: string;

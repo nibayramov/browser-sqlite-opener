@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { DataGrid } from './components/DataGrid';
 import { Sidebar } from './components/Sidebar';
-import { SqlEditor } from './components/SqlEditor';
+import { SqlEditor, type QueryHistoryEntry } from './components/SqlEditor';
 import { AddColumnModal, AddRowModal, CreateTableModal, ViewModal } from './components/TableModals';
 import { exportDatabaseBytes } from './lib/exportUtils';
 import {
@@ -28,7 +28,6 @@ import type {
   QueryResult,
   SchemaItem,
 } from './lib/sqlite/core/types';
-import type { QueryHistoryEntry } from './types/sqlite';
 
 type ActiveTab = 'browse' | 'sql';
 
