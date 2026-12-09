@@ -1,6 +1,7 @@
 import type { CellValue, ColumnInfo } from '../core/types';
 import { compareSqliteStorageOrder, getColumnAffinity, UTF8_ENCODER } from '../core/values';
-import { getRowidAliasIndex, parseTableConstraints } from '../schema/constraints';
+import { getRowidAliasIndex } from '../schema/constraints';
+import { splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
 import {
   COL_HINT_ANY,
   COL_HINT_BLOB,
@@ -1010,21 +1011,114 @@ function writeIndexInteriorPage(
   writeUint32BE(page, 8, rightMostChild);
 }
 
+interface AutoIndexColSpec {
+  colIdx: number;
+  desc: boolean;
+}
+
 /**
- * Finds column indices declared with single-column UNIQUE constraints in a CREATE TABLE statement.
+ * Extracts all autoindex column groups (non-rowid-alias PRIMARY KEY and UNIQUE constraints,
+ * single- or multi-column) in exact SQL declaration order, matching SQLite's
+ * `sqlite_autoindex_<table>_<n>` generation and deduplication rules.
  */
-function findUniqueColumnIndices(createSql: string, columns: ColumnInfo[]): number[] {
-  const { uniqueGroups } = parseTableConstraints(createSql);
-  const uniqueIndices: number[] = [];
-  for (const group of uniqueGroups) {
-    if (group.length !== 1) continue;
-    const targetLower = group[0].toLowerCase();
-    const col = columns.find((c) => c.name.toLowerCase() === targetLower);
-    if (col && !uniqueIndices.includes(col.cid)) {
-      uniqueIndices.push(col.cid);
+function findAutoIndexColumnGroups(
+  createSql: string,
+  columns: ColumnInfo[],
+  rowidAliasIdx: number
+): AutoIndexColSpec[][] {
+  const cleaned = createSql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const openIdx = cleaned.indexOf('(');
+  const closeIdx = cleaned.lastIndexOf(')');
+  if (openIdx === -1 || closeIdx === -1 || closeIdx <= openIdx) return [];
+
+  const colByLower = new Map<string, number>();
+  for (let i = 0; i < columns.length; i++) {
+    colByLower.set(columns[i].name.toLowerCase(), columns[i].cid);
+  }
+
+  const groups: AutoIndexColSpec[][] = [];
+  const seenSignatures = new Set<string>();
+
+  const addGroup = (specs: AutoIndexColSpec[]): void => {
+    if (specs.length === 0) return;
+    const sig = specs.map((s) => `${s.colIdx}:${s.desc ? 'D' : 'A'}`).join(',');
+    if (seenSignatures.has(sig)) return;
+    seenSignatures.add(sig);
+    groups.push(specs);
+  };
+
+  const parseIndexedColList = (raw: string): AutoIndexColSpec[] => {
+    const specs: AutoIndexColSpec[] = [];
+    const items = splitTopLevelCommas(raw);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i].trim();
+      if (!item) continue;
+      const m = item.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)([\s\S]*)$/);
+      if (!m) continue;
+      const colIdx = colByLower.get(unquoteIdent(m[1]).toLowerCase());
+      if (colIdx === undefined) continue;
+      const desc = /\bDESC\b/i.test(m[2] ?? '');
+      specs.push({ colIdx, desc });
+    }
+    return specs;
+  };
+
+  const parts = splitTopLevelCommas(cleaned.slice(openIdx + 1, closeIdx));
+  for (let p = 0; p < parts.length; p++) {
+    let part = parts[p].trim();
+    if (!part) continue;
+    const upper = part.toUpperCase();
+    const isTableConstraint =
+      upper.startsWith('PRIMARY KEY') ||
+      upper.startsWith('CONSTRAINT') ||
+      upper.startsWith('FOREIGN KEY') ||
+      upper.startsWith('UNIQUE') ||
+      upper.startsWith('CHECK');
+
+    if (isTableConstraint) {
+      part = part
+        .replace(/^CONSTRAINT\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+/i, '')
+        .trim();
+      const u = part.toUpperCase();
+      if (u.startsWith('PRIMARY KEY')) {
+        const m = part.match(/PRIMARY\s+KEY\s*\(([^)]+)\)/i);
+        if (m) {
+          const specs = parseIndexedColList(m[1]);
+          if (specs.length === 1 && specs[0].colIdx === rowidAliasIdx && !specs[0].desc) {
+            continue;
+          }
+          addGroup(specs);
+        }
+      } else if (u.startsWith('UNIQUE')) {
+        const m = part.match(/UNIQUE\s*\(([^)]+)\)/i);
+        if (m) {
+          addGroup(parseIndexedColList(m[1]));
+        }
+      }
+      continue;
+    }
+
+    const nameMatch = part.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*([\s\S]*)$/);
+    if (!nameMatch) continue;
+    const colIdx = colByLower.get(unquoteIdent(nameMatch[1]).toLowerCase());
+    if (colIdx === undefined) continue;
+    const rest = (nameMatch[2] ?? '').trim();
+
+    const pkMatch = rest.match(/\bPRIMARY\s+KEY(?:\s+(ASC|DESC))?\b/i);
+    if (pkMatch) {
+      const desc = (pkMatch[1] ?? '').toUpperCase() === 'DESC';
+      if (colIdx !== rowidAliasIdx || desc) {
+        addGroup([{ colIdx, desc }]);
+      }
+    }
+    if (/\bUNIQUE\b/i.test(rest)) {
+      addGroup([{ colIdx, desc: false }]);
     }
   }
-  return uniqueIndices;
+
+  return groups;
 }
 
 /**
@@ -1041,7 +1135,14 @@ export function serializeSqliteDatabaseWithMetadata(
   const tableAliasIndices = new Int32Array(input.tables.length);
   for (let t = 0; t < input.tables.length; t++) {
     const tbl = input.tables[t];
-    const aliasIdx = getRowidAliasIndex(tbl.columns);
+    let aliasIdx = getRowidAliasIndex(tbl.columns);
+    if (
+      aliasIdx >= 0 &&
+      (/\bPRIMARY\s+KEY\s+DESC\b/i.test(tbl.sql) ||
+        /\bPRIMARY\s+KEY\s*\([^)]*\bDESC\b[^)]*\)/i.test(tbl.sql))
+    ) {
+      aliasIdx = -1;
+    }
     tableAliasIndices[t] = aliasIdx;
     const rc = tbl.rows.length;
     if (rc === 0) {
@@ -1198,35 +1299,82 @@ export function serializeSqliteDatabaseWithMetadata(
       sequenceRows.push({ name: table.name, seq: streamed.maxRowid });
     }
 
-    // Build sqlite_autoindex_<table>_<n> for inline UNIQUE columns
-    const uniqueColIndices = findUniqueColumnIndices(table.sql, table.columns);
+    // Build sqlite_autoindex_<table>_<n> for non-rowid-alias PRIMARY KEY and UNIQUE constraints
+    const autoIndexGroups = findAutoIndexColumnGroups(table.sql, table.columns, rowidAliasIdx);
     const autoIndexLayouts: { name: string; layout: CachedBTreeLayout }[] = [];
 
-    uniqueColIndices.forEach((colIdx, idxNum) => {
+    for (let idxNum = 0; idxNum < autoIndexGroups.length; idxNum++) {
+      const group = autoIndexGroups[idxNum];
+      const kLen = group.length;
       const idxMinPage = allocator.pageCount + 1;
-      const entries = new Array<{ key: CellValue; rowid: number }>(rowCount);
+
+      // Map position p (0..rowCount-1) -> source row index and its SQLite rowid
+      const idxOrder = new Int32Array(rowCount);
       for (let i = 0; i < rowCount; i++) {
-        const srcIdx = order ? order[i] : i;
-        const rid =
-          rowids !== null
-            ? rowids[srcIdx]
-            : rowidAliasIdx >= 0
-              ? (rows[srcIdx][rowidAliasIdx] as number)
-              : srcIdx + 1;
-        entries[i] = { key: rows[srcIdx][colIdx], rowid: rid };
+        idxOrder[i] = i;
       }
-      entries.sort((a, b) => {
-        const cmp = compareSqliteStorageOrder(a.key, b.key);
-        return cmp !== 0 ? cmp : a.rowid - b.rowid;
-      });
+
+      const getRowidAt = (pos: number): number => {
+        const srcIdx = order ? order[pos] : pos;
+        return rowids !== null
+          ? rowids[srcIdx]
+          : rowidAliasIdx >= 0
+            ? (rows[srcIdx][rowidAliasIdx] as number)
+            : pos + 1;
+      };
+
+      const comparePositions = (pa: number, pb: number): number => {
+        const ra = rows[order ? order[pa] : pa];
+        const rb = rows[order ? order[pb] : pb];
+        for (let g = 0; g < kLen; g++) {
+          const spec = group[g];
+          const cmp = compareSqliteStorageOrder(ra[spec.colIdx], rb[spec.colIdx]);
+          if (cmp !== 0) return spec.desc ? -cmp : cmp;
+        }
+        return getRowidAt(pa) - getRowidAt(pb);
+      };
+
+      // O(N) pre-check: skip O(N log N) sort when rows are already in index key order
+      if (rowCount > 1) {
+        let sorted = true;
+        for (let i = 1; i < rowCount; i++) {
+          if (comparePositions(i - 1, i) > 0) {
+            sorted = false;
+            break;
+          }
+        }
+        if (!sorted) {
+          idxOrder.sort(comparePositions);
+        }
+      }
 
       let idxHasOverflow = false;
       const indexCells = new Array<Uint8Array>(rowCount);
+      const keyTuple = new Array<CellValue>(kLen + 1);
+
       for (let i = 0; i < rowCount; i++) {
-        const rec = encodeRecord([entries[i].key, entries[i].rowid]);
-        const built = allocator.buildIndexCell(rec);
-        if (built.hasOverflow) idxHasOverflow = true;
-        indexCells[i] = built.cellBytes;
+        const pos = idxOrder[i];
+        const srcIdx = order ? order[pos] : pos;
+        const r = rows[srcIdx];
+        for (let g = 0; g < kLen; g++) {
+          keyTuple[g] = r[group[g].colIdx];
+        }
+        keyTuple[kLen] = getRowidAt(pos);
+
+        const recLen = prepareEncodedRecord(keyTuple, -1);
+        if (recLen <= INDEX_MAX_LOCAL) {
+          const pLen = recLen < 0x80 ? 1 : varintByteLen(recLen);
+          const cellBytes = new Uint8Array(pLen + recLen);
+          const off = writeVarintInto(cellBytes, 0, recLen);
+          writePreparedRecordInto(cellBytes, off);
+          indexCells[i] = cellBytes;
+        } else {
+          const rec = new Uint8Array(recLen);
+          writePreparedRecordInto(rec, 0);
+          const built = allocator.buildIndexCell(rec);
+          if (built.hasOverflow) idxHasOverflow = true;
+          indexCells[i] = built.cellBytes;
+        }
       }
 
       const idxLayout = allocator.buildIndexBTree(indexCells, idxMinPage, idxHasOverflow);
@@ -1234,7 +1382,7 @@ export function serializeSqliteDatabaseWithMetadata(
       masterEntries.push(['index', idxName, table.name, idxLayout.rootPage, null]);
       autoIndexRootPages.set(idxName.toLowerCase(), idxLayout.rootPage);
       autoIndexLayouts.push({ name: idxName, layout: idxLayout });
-    });
+    }
 
     tableLayouts.set(key, {
       ...streamed.layout,

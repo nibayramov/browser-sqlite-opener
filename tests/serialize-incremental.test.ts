@@ -304,4 +304,60 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       ]);
     });
   });
+
+  test('composite PRIMARY KEY, non-INTEGER PK, multi-column UNIQUE, and PK DESC emit valid autoindexes', () => {
+    const db = CustomSqliteDatabase.createEmpty();
+    db.exec(`
+      CREATE TABLE comp_pk (
+        order_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        qty INTEGER NOT NULL,
+        PRIMARY KEY (order_id, product_id)
+      );
+      CREATE TABLE text_pk (
+        code TEXT PRIMARY KEY,
+        email TEXT UNIQUE,
+        tag TEXT
+      );
+      CREATE TABLE multi_uniq (
+        id INTEGER PRIMARY KEY,
+        a TEXT,
+        b INTEGER,
+        UNIQUE (a, b)
+      );
+      CREATE TABLE desc_pk (
+        id INTEGER PRIMARY KEY DESC,
+        val TEXT
+      );
+      CREATE TABLE sibling (id INTEGER PRIMARY KEY, v TEXT);
+
+      INSERT INTO comp_pk VALUES (10, 2, 5), (10, 1, 3), (20, 1, 7);
+      INSERT INTO text_pk VALUES ('C1', 'a@x.com', 't1'), ('C2', 'b@x.com', 't2');
+      INSERT INTO multi_uniq VALUES (1, 'k', 2), (2, 'k', 1);
+      INSERT INTO desc_pk VALUES (1, 'first'), (2, 'second');
+      INSERT INTO sibling VALUES (1, 's1');
+    `);
+
+    const b1 = db.serialize();
+    verifyWithNative(b1, (nativeDb) => {
+      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 1').get()).toEqual({ qty: 3 });
+      expect(nativeDb.query("SELECT tag FROM text_pk WHERE code = 'C2'").get()).toEqual({ tag: 't2' });
+      expect(nativeDb.query("SELECT id FROM multi_uniq WHERE a = 'k' AND b = 1").get()).toEqual({ id: 2 });
+      expect(nativeDb.query('SELECT val FROM desc_pk WHERE id = 2').get()).toEqual({ val: 'second' });
+    });
+
+    // Mutate only comp_pk, then mutate only sibling to verify both rebuild and contiguous reuse
+    db.exec('UPDATE comp_pk SET qty = 99 WHERE order_id = 10 AND product_id = 2');
+    const b2 = db.serialize();
+    verifyWithNative(b2, (nativeDb) => {
+      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2').get()).toEqual({ qty: 99 });
+    });
+
+    db.exec("UPDATE sibling SET v = 's2' WHERE id = 1");
+    const b3 = db.serialize();
+    verifyWithNative(b3, (nativeDb) => {
+      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2').get()).toEqual({ qty: 99 });
+      expect(nativeDb.query('SELECT v FROM sibling WHERE id = 1').get()).toEqual({ v: 's2' });
+    });
+  });
 });
