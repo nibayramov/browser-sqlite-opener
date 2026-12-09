@@ -80,7 +80,7 @@ import type {
   SavepointEntry,
   StreamingJoinViewPlan,
 } from './types';
-import { getViewColumnNames } from './viewPlanner';
+import { getViewColumnInfos, getViewColumnNames } from './viewPlanner';
 
 export class CustomSqliteDatabase implements EngineContext {
   rawBytes: Uint8Array;
@@ -522,15 +522,7 @@ export class CustomSqliteDatabase implements EngineContext {
     if (!master) return [];
 
     if (master.type === 'view') {
-      const colNames = getViewColumnNames(this, master.name, master.sql);
-      const cols: ColumnInfo[] = colNames.map((c, cid) => ({
-        cid,
-        name: c,
-        type: 'ANY',
-        notnull: false,
-        dflt_value: null,
-        pk: false,
-      }));
+      const cols = getViewColumnInfos(this, master.name, master.sql);
       this.columnsCache.set(key, cols);
       return cols;
     }

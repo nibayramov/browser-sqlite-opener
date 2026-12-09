@@ -1,4 +1,4 @@
-import type { CellValue } from '../core/types';
+import type { CellValue, ColumnInfo } from '../core/types';
 import type { MasterRow } from '../binary/types';
 import type { CompiledExprFn, CompiledSource, RowTuple } from '../core/types';
 import { isTruthy } from '../core/values';
@@ -73,6 +73,108 @@ export function getViewColumnNames(
   } catch {
     return ctx.readTableData(viewName).columns;
   }
+}
+
+/**
+ * Extracts a view's output column metadata (including declared types traced back
+ * to underlying table/view columns, matching SQLite's PRAGMA table_info for views).
+ */
+export function getViewColumnInfos(
+  ctx: EngineContext,
+  viewName: string,
+  sql: string | null,
+  visited: Set<string> = new Set()
+): ColumnInfo[] {
+  const key = viewName.toLowerCase();
+  if (visited.has(key)) return [];
+  visited.add(key);
+
+  const normalizeType = (t: string | undefined): string => {
+    if (!t || t.toUpperCase() === 'ANY') return '';
+    return t;
+  };
+
+  if (sql) {
+    const asMatch = sql.match(/\bAS\s+([\s\S]+)$/i);
+    if (asMatch) {
+      try {
+        const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
+        const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
+        if (stmt && stmt.kind === 'select') {
+          const sources: { alias: string; tableName: string; cols: ColumnInfo[] }[] = [];
+          const addSrc = (ref: NonNullable<typeof stmt.from>) => {
+            const alias = (ref.alias ?? ref.name).toLowerCase();
+            const tblLower = ref.name.toLowerCase();
+            const cols = visited.has(tblLower) ? [] : ctx.getTableColumns(ref.name);
+            sources.push({ alias, tableName: tblLower, cols });
+          };
+          if (stmt.from) {
+            addSrc(stmt.from);
+            for (const join of stmt.joins) addSrc(join.table);
+          }
+
+          const out: ColumnInfo[] = [];
+          for (let i = 0; i < stmt.items.length; i++) {
+            const item = stmt.items[i];
+            if (item.expr.kind === 'star') {
+              const targetAlias = item.expr.table?.toLowerCase();
+              const matching = targetAlias
+                ? sources.filter((s) => s.alias === targetAlias || s.tableName === targetAlias)
+                : sources;
+              for (const src of matching) {
+                for (const col of src.cols) {
+                  out.push({
+                    cid: out.length,
+                    name: col.name,
+                    type: normalizeType(col.type),
+                    notnull: false,
+                    dflt_value: null,
+                    pk: false,
+                  });
+                }
+              }
+            } else {
+              const label = item.alias ?? defaultColumnLabel(item.expr, i);
+              let resolvedType = '';
+              if (item.expr.kind === 'column') {
+                const colLower = item.expr.name.toLowerCase();
+                const tblFilter = item.expr.table?.toLowerCase();
+                for (const src of sources) {
+                  if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+                  const hit = src.cols.find((c) => c.name.toLowerCase() === colLower);
+                  if (hit) {
+                    resolvedType = normalizeType(hit.type);
+                    break;
+                  }
+                }
+              }
+              out.push({
+                cid: out.length,
+                name: label,
+                type: resolvedType,
+                notnull: false,
+                dflt_value: null,
+                pk: false,
+              });
+            }
+          }
+          return out;
+        }
+      } catch {
+        // Fall through to column names fallback
+      }
+    }
+  }
+
+  const colNames = getViewColumnNames(ctx, viewName, sql);
+  return colNames.map((name, cid) => ({
+    cid,
+    name,
+    type: '',
+    notnull: false,
+    dflt_value: null,
+    pk: false,
+  }));
 }
 
 /**
