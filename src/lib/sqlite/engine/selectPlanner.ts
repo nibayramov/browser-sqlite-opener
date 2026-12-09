@@ -194,27 +194,52 @@ export function prepareSelectTuples(
     return ctx.masterRows.some((r) => r.type === 'view' && r.name.toLowerCase() === nameLower);
   };
   const deferredViewPredicates: [number, Expr[]][] = [];
+  const predicateCost = (e: Expr): number => {
+    if (e.kind === 'isNull') return 0;
+    if (e.kind === 'binary') {
+      if (e.op === '=' || e.op === 'IS') return 0;
+      if (e.op === '!=' || e.op === '<>' || e.op === '<' || e.op === '<=' || e.op === '>' || e.op === '>=') return 1;
+      if (e.op === 'LIKE' || e.op === 'NOT LIKE' || e.op === 'GLOB' || e.op === 'NOT GLOB' || e.op === 'REGEXP' || e.op === 'NOT REGEXP') return 3;
+      return 2;
+    }
+    if (e.kind === 'between' || e.kind === 'inList') return 1;
+    if (e.kind === 'inSubquery' || e.kind === 'exists' || e.kind === 'subquery') return 4;
+    return 2;
+  };
   const applySingleSourcePredicates = (
     srcIdx: number,
     rawRows: CellValue[][],
     exprs: Expr[]
   ): CellValue[][] => {
     const singleSrc = [sources[srcIdx]];
-    const predFns = exprs.map((e) =>
+    const orderedExprs =
+      exprs.length > 1 ? exprs.slice().sort((a, b) => predicateCost(a) - predicateCost(b)) : exprs;
+    const predFns = orderedExprs.map((e) =>
       compileTupleExpr(e, singleSrc, undefined, undefined, execSubquery, outerScope)
     );
     const filtered: CellValue[][] = [];
     const tmpTuple: RowTuple = [null];
+    if (predFns.length === 1) {
+      const p0 = predFns[0];
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i];
+        tmpTuple[0] = r;
+        if (isTruthy(p0(tmpTuple))) filtered.push(r);
+      }
+      return filtered;
+    }
+    const pLen = predFns.length;
     for (let i = 0; i < rawRows.length; i++) {
-      tmpTuple[0] = rawRows[i];
+      const r = rawRows[i];
+      tmpTuple[0] = r;
       let pass = true;
-      for (let p = 0; p < predFns.length; p++) {
+      for (let p = 0; p < pLen; p++) {
         if (!isTruthy(predFns[p](tmpTuple))) {
           pass = false;
           break;
         }
       }
-      if (pass) filtered.push(rawRows[i]);
+      if (pass) filtered.push(r);
     }
     return filtered;
   };
@@ -388,10 +413,62 @@ export function prepareSelectTuples(
     return null;
   };
 
-  // Fused B-Tree Scan -> Single-Table GROUP BY / Aggregate / DISTINCT
+  // Fused B-Tree Scan or Cached Table Stream -> Single-Table GROUP BY / Aggregate / DISTINCT
   if (stmt.from && stmt.joins.length === 0 && (needsAggregation || stmt.distinct) && !prefilteredRows.has(0)) {
     const baseName = tableRefs[0].name;
     const baseKey = baseName.toLowerCase();
+    const neededSet = neededColsBySource.get(0) ?? new Set<number>();
+
+    // Cached table / projected table streaming path (avoids tuple/projection allocs & sorts after DISTINCT!)
+    let cachedRows: CellValue[][] | null = null;
+    const fullCached = ctx.tableCache.get(baseKey);
+    if (fullCached) {
+      cachedRows = fullCached.rows;
+    } else {
+      const projCached = ctx.projectedTableCache.get(baseKey);
+      if (projCached) {
+        let allCovered = true;
+        for (const c of neededSet) {
+          if (c >= projCached.colMask.length || projCached.colMask[c] === 0) {
+            allCovered = false;
+            break;
+          }
+        }
+        if (allCovered) cachedRows = projCached.rows;
+      }
+    }
+
+    if (cachedRows !== null) {
+      const extFilters = externalKeyFilters?.get(0);
+      const whereFn = stmt.where
+        ? compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope)
+        : null;
+      const rowsRef = cachedRows;
+      const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
+        const tmpTuple: RowTuple = [null];
+        const len = rowsRef.length;
+        for (let i = 0; i < len; i++) {
+          const row = rowsRef[i];
+          if (extFilters) {
+            let ok = true;
+            for (let f = 0; f < extFilters.length; f++) {
+              if (!extFilters[f].allowedKeys.has(row[extFilters[f].colIdx])) {
+                ok = false;
+                break;
+              }
+            }
+            if (!ok) continue;
+          }
+          if (whereFn) {
+            tmpTuple[0] = row;
+            if (!isTruthy(whereFn(tmpTuple))) continue;
+          }
+          onRow(row);
+        }
+      };
+      return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+    }
+
     if (!ctx.tableCache.has(baseKey) && !ctx.projectedTableCache.has(baseKey)) {
       const master = ctx.masterRows.find(
         (r) => r.type === 'table' && r.name.toLowerCase() === baseKey
@@ -400,7 +477,6 @@ export function prepareSelectTuples(
         const colInfos = ctx.getTableColumns(master.name);
         const colCount = colInfos.length;
         const rowidAliasIdx = getRowidAliasIndex(colInfos);
-        const neededSet = neededColsBySource.get(0) ?? new Set<number>();
         let colMask: Uint8Array | undefined;
         let maxNeededCol: number | undefined;
         if (colCount > 0 && neededSet.size < colCount) {

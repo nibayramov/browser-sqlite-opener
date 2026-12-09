@@ -337,16 +337,20 @@ export function enforceParentDeleteFk(
         }
       } else if (fk.onDelete === 'SET NULL') {
         for (const ri of matchingChildIndices) {
+          const nextRow = childData.rows[ri].slice();
           for (const ci of childColIdxs) {
             if (childCols[ci].notnull) throw new Error(`NOT NULL constraint failed: ${m.name}.${childCols[ci].name}`);
-            childData.rows[ri][ci] = null;
+            nextRow[ci] = null;
           }
+          childData.rows[ri] = nextRow;
         }
       } else if (fk.onDelete === 'SET DEFAULT') {
         for (const ri of matchingChildIndices) {
+          const nextRow = childData.rows[ri].slice();
           for (const ci of childColIdxs) {
-            childData.rows[ri][ci] = parseDefaultLiteral(childCols[ci].dflt_value);
+            nextRow[ci] = parseDefaultLiteral(childCols[ci].dflt_value);
           }
+          childData.rows[ri] = nextRow;
         }
       }
     }
@@ -406,23 +410,29 @@ export function enforceParentUpdateFk(
         throw new Error('FOREIGN KEY constraint failed');
       } else if (fk.onUpdate === 'CASCADE') {
         for (const ri of matchingChildIndices) {
-          const oldChild = childData.rows[ri].slice();
+          const oldChild = childData.rows[ri];
+          const nextRow = oldChild.slice();
           for (let k = 0; k < childColIdxs.length; k++) {
-            childData.rows[ri][childColIdxs[k]] = newVals[k];
+            nextRow[childColIdxs[k]] = newVals[k];
           }
-          enforceParentUpdateFk(ctx, m.name, childCols, oldChild, childData.rows[ri]);
+          childData.rows[ri] = nextRow;
+          enforceParentUpdateFk(ctx, m.name, childCols, oldChild, nextRow);
         }
       } else if (fk.onUpdate === 'SET NULL') {
         for (const ri of matchingChildIndices) {
+          const nextRow = childData.rows[ri].slice();
           for (const ci of childColIdxs) {
-            childData.rows[ri][ci] = null;
+            nextRow[ci] = null;
           }
+          childData.rows[ri] = nextRow;
         }
       } else if (fk.onUpdate === 'SET DEFAULT') {
         for (const ri of matchingChildIndices) {
+          const nextRow = childData.rows[ri].slice();
           for (const ci of childColIdxs) {
-            childData.rows[ri][ci] = parseDefaultLiteral(childCols[ci].dflt_value);
+            nextRow[ci] = parseDefaultLiteral(childCols[ci].dflt_value);
           }
+          childData.rows[ri] = nextRow;
         }
       }
     }

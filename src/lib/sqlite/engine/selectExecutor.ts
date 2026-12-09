@@ -387,7 +387,7 @@ export function executeSelectCore(
           );
         } else {
           const tblKey = stmt.from.name.toLowerCase();
-          if (!ctx.tableCache.has(tblKey)) {
+          if (!ctx.tableCache.has(tblKey) && !ctx.projectedTableCache.has(tblKey)) {
             const master = ctx.masterRows.find(
               (r) => r.type === 'table' && r.name.toLowerCase() === tblKey
             );
@@ -708,6 +708,46 @@ export function executeSelectCore(
           if (needOrderEntries) distinctEntries.push({ values: [v], tuple: [row.slice()] });
           else distinctRows.push([v]);
         });
+      } else if (numItems === 2) {
+        const expr0 = expandedItems[0].expr;
+        const expr1 = expandedItems[1].expr;
+        let directCol0 = -1;
+        let directCol1 = -1;
+        if (expr0.kind === 'column') {
+          const ref = resolveColumnRef(expr0.table, expr0.name, sources);
+          if (ref && ref.kind === 'source' && ref.srcIdx === 0) directCol0 = ref.colIdx;
+        }
+        if (expr1.kind === 'column') {
+          const ref = resolveColumnRef(expr1.table, expr1.name, sources);
+          if (ref && ref.kind === 'source' && ref.srcIdx === 0) directCol1 = ref.colIdx;
+        }
+        const fn0 = directCol0 >= 0 ? null : itemFns[0];
+        const fn1 = directCol1 >= 0 ? null : itemFns[1];
+        const rootMap = new Map<CellValue, Set<CellValue>>();
+        streamSingleTable((row) => {
+          let v0: CellValue;
+          let v1: CellValue;
+          if (directCol0 >= 0 && directCol1 >= 0) {
+            v0 = row[directCol0];
+            v1 = row[directCol1];
+          } else {
+            tmpTuple[0] = row;
+            v0 = directCol0 >= 0 ? row[directCol0] : fn0!(tmpTuple);
+            v1 = directCol1 >= 0 ? row[directCol1] : fn1!(tmpTuple);
+          }
+          const k0: CellValue = v0 instanceof Uint8Array ? `__blob__:${bytesToHex(v0)}` : v0;
+          let inner = rootMap.get(k0);
+          if (!inner) {
+            inner = new Set<CellValue>();
+            rootMap.set(k0, inner);
+          }
+          const k1: CellValue = v1 instanceof Uint8Array ? `__blob__:${bytesToHex(v1)}` : v1;
+          if (inner.has(k1)) return;
+          inner.add(k1);
+          const values: CellValue[] = [v0, v1];
+          if (needOrderEntries) distinctEntries.push({ values, tuple: [row.slice()] });
+          else distinctRows.push(values);
+        });
       } else {
         const rootMap = new Map<CellValue, unknown>();
         const lastIdx = numItems - 1;
@@ -969,15 +1009,43 @@ export function executeSelectCore(
     }
 
     if (hasWindows) {
-      const winEntries = tuples.map((t) => ({ tuple: t }));
+      const canSliceBeforeProject = !stmt.distinct && (skipOrderAndLimit || stmt.orderBy.length === 0);
+      let startIdx = 0;
+      let endIdx = tuples.length;
+      if (canSliceBeforeProject && !skipOrderAndLimit) {
+        const offset = stmt.offset ?? 0;
+        if (offset > 0) startIdx = Math.min(offset, tuples.length);
+        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, tuples.length);
+      }
       const winValsPerRow = evaluateWindowNodes(
         winNodes,
         stmt.windows,
-        winEntries,
+        [],
         sources,
         execSubquery,
-        outerScope
+        outerScope,
+        canSliceBeforeProject && (startIdx > 0 || endIdx < tuples.length) ? [startIdx, endIdx] : undefined,
+        tuples
       );
+      if (canSliceBeforeProject) {
+        const count = Math.max(0, endIdx - startIdx);
+        const outRows = new Array<CellValue[]>(count);
+        for (let i = 0; i < count; i++) {
+          const idx = startIdx + i;
+          const t = tuples[idx];
+          const wv = winValsPerRow[idx];
+          const values = new Array<CellValue>(numItems);
+          for (let c = 0; c < numItems; c++) {
+            values[c] = itemFns[c](t, values, undefined, wv);
+          }
+          outRows[i] = values;
+        }
+        return {
+          columns: expandedItems.map((i) => i.label),
+          values: outRows,
+          executionTimeMs: performance.now() - start,
+        };
+      }
       projected = new Array<ProjectedEntry>(tuples.length);
       for (let i = 0; i < tuples.length; i++) {
         const t = tuples[i];

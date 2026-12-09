@@ -104,6 +104,7 @@ export interface InsertStatement {
   table: string;
   columns?: string[];
   rows: Expr[][];
+  literalRows?: CellValue[][];
   select?: SelectStatement;
   defaultValues?: boolean;
   orAction?: ConflictAction;

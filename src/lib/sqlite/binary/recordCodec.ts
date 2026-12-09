@@ -407,14 +407,16 @@ function ensureEncOutCapacity(needed: number): void {
   encOutBuf = new Uint8Array(nextSize);
 }
 
+let preparedHeaderSize = 0;
+let preparedBodyPos = 0;
+let preparedColCount = 0;
+
 /**
- * Encodes an array of CellValues into a reusable module-level scratch buffer.
- * Callers must consume or copy `buf.subarray(0, len)` before the next call.
+ * Encodes values into module-level serial-type and body scratch buffers without copying
+ * into an intermediate output buffer. Returns total encoded record length in bytes.
+ * Call `writePreparedRecordInto(target, offset)` before the next call.
  */
-export function encodeRecordIntoScratch(
-  values: CellValue[],
-  rowidAliasIdx = -1
-): { buf: Uint8Array; len: number } {
+export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): number {
   const n = values.length;
   if (n > encSerialTypes.length) {
     let nextSize = encSerialTypes.length * 2;
@@ -546,17 +548,42 @@ export function encodeRecordIntoScratch(
     hdrLenBytes = varintByteLen(headerSize);
   }
 
-  const totalLen = headerSize + bodyPos;
-  ensureEncOutCapacity(totalLen);
+  preparedHeaderSize = headerSize;
+  preparedBodyPos = bodyPos;
+  preparedColCount = n;
+  return headerSize + bodyPos;
+}
 
-  let outPos = writeVarintInto(encOutBuf, 0, headerSize);
+/**
+ * Writes the record prepared by `prepareEncodedRecord` directly into `target` at `offset`.
+ */
+export function writePreparedRecordInto(target: Uint8Array, offset: number): number {
+  let outPos = writeVarintInto(target, offset, preparedHeaderSize);
+  const n = preparedColCount;
   for (let i = 0; i < n; i++) {
-    outPos = writeVarintInto(encOutBuf, outPos, encSerialTypes[i]);
+    outPos = writeVarintInto(target, outPos, encSerialTypes[i]);
   }
+  const bodyPos = preparedBodyPos;
   if (bodyPos > 0) {
-    encOutBuf.set(encBodyBuf.subarray(0, bodyPos), outPos);
+    for (let i = 0; i < bodyPos; i++) {
+      target[outPos + i] = encBodyBuf[i];
+    }
+    outPos += bodyPos;
   }
+  return outPos;
+}
 
+/**
+ * Encodes an array of CellValues into a reusable module-level scratch buffer.
+ * Callers must consume or copy `buf.subarray(0, len)` before the next call.
+ */
+export function encodeRecordIntoScratch(
+  values: CellValue[],
+  rowidAliasIdx = -1
+): { buf: Uint8Array; len: number } {
+  const totalLen = prepareEncodedRecord(values, rowidAliasIdx);
+  ensureEncOutCapacity(totalLen);
+  writePreparedRecordInto(encOutBuf, 0);
   return { buf: encOutBuf, len: totalLen };
 }
 
@@ -564,6 +591,8 @@ export function encodeRecordIntoScratch(
  * Encodes an array of CellValues into SQLite's binary record format.
  */
 export function encodeRecord(values: CellValue[]): Uint8Array {
-  const { buf, len } = encodeRecordIntoScratch(values);
-  return buf.slice(0, len);
+  const totalLen = prepareEncodedRecord(values);
+  const out = new Uint8Array(totalLen);
+  writePreparedRecordInto(out, 0);
+  return out;
 }

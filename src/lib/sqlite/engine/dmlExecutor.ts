@@ -1,5 +1,5 @@
 import type { CellValue, CollationName, ColumnInfo, CompiledSource, QueryResult, RowScope, RowTuple } from '../core/types';
-import { coerceValueByAffinity, compareValues, isTruthy } from '../core/values';
+import { coerceByAffinity, coerceValueByAffinity, compareValues, getColumnAffinity, isTruthy } from '../core/values';
 import { getRowidAliasIndex } from '../schema/constraints';
 import type {
   DeleteStatement,
@@ -131,7 +131,9 @@ export function executeInsert(
   const tblKey = stmt.table.toLowerCase();
 
   let rawValueRows: CellValue[][];
-  if (stmt.select) {
+  if (stmt.literalRows) {
+    rawValueRows = stmt.literalRows;
+  } else if (stmt.select) {
     const selRes = ctx.executeSelect(stmt.select, start);
     rawValueRows = selRes.values;
   } else if (stmt.defaultValues) {
@@ -169,6 +171,8 @@ export function executeInsert(
       return colIdx;
     });
   }
+  const colCount = cols.length;
+  const colAffinities = cols.map((c) => getColumnAffinity(c.type));
   const hasDynamicDefault = cols.some(
     (c) =>
       c.dflt_value !== null &&
@@ -177,6 +181,11 @@ export function executeInsert(
   const defaultTemplate = hasDynamicDefault
     ? null
     : cols.map((c) => parseDefaultLiteral(c.dflt_value));
+  const allColsTargeted =
+    !stmt.defaultValues &&
+    targetColIndices !== null &&
+    targetColIndices.length === colCount &&
+    new Set(targetColIndices).size === colCount;
 
   const hasTriggers = tableHasTriggers(ctx, tblKey);
   const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
@@ -211,27 +220,40 @@ export function executeInsert(
   try {
     for (let r = 0; r < rawValueRows.length; r++) {
       const rawVals = rawValueRows[r];
-      const row: CellValue[] = defaultTemplate
-        ? defaultTemplate.slice()
-        : cols.map((c) => parseDefaultLiteral(c.dflt_value));
-
-      if (stmt.defaultValues) {
-        // keep defaults
-      } else if (targetColIndices) {
-        if (targetColIndices.length !== rawVals.length) {
+      let row: CellValue[];
+      if (allColsTargeted) {
+        if (targetColIndices!.length !== rawVals.length) {
           throw new Error(
-            `Column count (${targetColIndices.length}) does not match value count (${rawVals.length}).`
+            `Column count (${targetColIndices!.length}) does not match value count (${rawVals.length}).`
           );
         }
-        for (let i = 0; i < targetColIndices.length; i++) {
-          const colIdx = targetColIndices[i];
-          row[colIdx] = coerceValueByAffinity(rawVals[i], cols[colIdx].type);
+        row = new Array<CellValue>(colCount);
+        for (let i = 0; i < colCount; i++) {
+          const colIdx = targetColIndices![i];
+          row[colIdx] = coerceByAffinity(rawVals[i], colAffinities[colIdx]);
         }
       } else {
-        for (let i = 0; i < rawVals.length; i++) {
-          const targetIdx = i < nonGenColIndices.length ? nonGenColIndices[i] : i;
-          if (targetIdx < cols.length) {
-            row[targetIdx] = coerceValueByAffinity(rawVals[i], cols[targetIdx].type);
+        row = defaultTemplate
+          ? defaultTemplate.slice()
+          : cols.map((c) => parseDefaultLiteral(c.dflt_value));
+        if (stmt.defaultValues) {
+          // keep defaults
+        } else if (targetColIndices) {
+          if (targetColIndices.length !== rawVals.length) {
+            throw new Error(
+              `Column count (${targetColIndices.length}) does not match value count (${rawVals.length}).`
+            );
+          }
+          for (let i = 0; i < targetColIndices.length; i++) {
+            const colIdx = targetColIndices[i];
+            row[colIdx] = coerceByAffinity(rawVals[i], colAffinities[colIdx]);
+          }
+        } else {
+          for (let i = 0; i < rawVals.length; i++) {
+            const targetIdx = i < nonGenColIndices.length ? nonGenColIndices[i] : i;
+            if (targetIdx < colCount) {
+              row[targetIdx] = coerceByAffinity(rawVals[i], colAffinities[targetIdx]);
+            }
           }
         }
       }
@@ -463,32 +485,12 @@ export function executeUpdate(
       : null;
     const assignFns = resolvedAssignments.map((a) => ({
       colIdx: a.colIdx,
-      type: a.type,
+      affinity: getColumnAffinity(a.type),
       fn: compileTupleExpr(a.value, singleSource, undefined, undefined, execSubquery),
     }));
 
-    const matchedRowIndices: number[] = [];
     const tmpTuple: RowTuple = [null];
     const rows = data.rows;
-    const off = stmt.offset ?? 0;
-    const maxNeeded = stmt.limit !== undefined ? off + stmt.limit : Infinity;
-
-    for (let ri = 0; ri < rows.length; ri++) {
-      if (whereFn) {
-        tmpTuple[0] = rows[ri];
-        if (!isTruthy(whereFn(tmpTuple))) continue;
-      }
-      matchedRowIndices.push(ri);
-      if (matchedRowIndices.length >= maxNeeded) break;
-    }
-
-    const finalIndices =
-      stmt.limit !== undefined
-        ? matchedRowIndices.slice(off, off + stmt.limit)
-        : matchedRowIndices;
-
-    const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
-    const backups: { rowIdx: number; oldRow: CellValue[] }[] = [];
     const pkIdx = getOrBuildPkIndex(ctx, stmt.table, cols, data);
     const pkModified = pkIdx !== null && modifiedColIndices.has(pkIdx.colIdx);
     const constraints = getTableConstraints(ctx, stmt.table);
@@ -511,6 +513,52 @@ export function executeUpdate(
       constraints.checks.length > 0 ||
       (ctx.foreignKeysEnabled && constraints.foreignKeys.length > 0);
     const canThrow = needUniqueCheck || needNonUniqueCheck || hasTriggers || ctx.foreignKeysEnabled;
+
+    // Ultra-fast single-pass UPDATE when no LIMIT/constraints/triggers/RETURNING
+    if (stmt.limit === undefined && !canThrow && !hasGenCols && !hasReturning) {
+      let updated = 0;
+      const aLen = assignFns.length;
+      for (let ri = 0; ri < rows.length; ri++) {
+        const oldRow = rows[ri];
+        tmpTuple[0] = oldRow;
+        if (whereFn && !isTruthy(whereFn(tmpTuple))) continue;
+        const newRow = oldRow.slice();
+        for (let a = 0; a < aLen; a++) {
+          const af = assignFns[a];
+          newRow[af.colIdx] = coerceByAffinity(af.fn(tmpTuple), af.affinity);
+        }
+        rows[ri] = newRow;
+        updated++;
+      }
+      if (updated > 0) ctx.isDirty = true;
+      return {
+        columns: [],
+        values: [],
+        executionTimeMs: performance.now() - start,
+        rowsAffected: updated,
+      };
+    }
+
+    const matchedRowIndices: number[] = [];
+    const off = stmt.offset ?? 0;
+    const maxNeeded = stmt.limit !== undefined ? off + stmt.limit : Infinity;
+
+    for (let ri = 0; ri < rows.length; ri++) {
+      if (whereFn) {
+        tmpTuple[0] = rows[ri];
+        if (!isTruthy(whereFn(tmpTuple))) continue;
+      }
+      matchedRowIndices.push(ri);
+      if (matchedRowIndices.length >= maxNeeded) break;
+    }
+
+    const finalIndices =
+      stmt.limit !== undefined
+        ? matchedRowIndices.slice(off, off + stmt.limit)
+        : matchedRowIndices;
+
+    const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
+    const backups: { rowIdx: number; oldRow: CellValue[] }[] = [];
     let updated = 0;
     const returnedRows: CellValue[][] = [];
 
@@ -522,7 +570,7 @@ export function executeUpdate(
         tmpTuple[0] = oldRow;
         for (let a = 0; a < assignFns.length; a++) {
           const af = assignFns[a];
-          newRow[af.colIdx] = coerceValueByAffinity(af.fn(tmpTuple), af.type);
+          newRow[af.colIdx] = coerceByAffinity(af.fn(tmpTuple), af.affinity);
         }
         if (hasGenCols) computeGeneratedColumns(cols, newRow, execSubquery);
 
@@ -760,6 +808,60 @@ export function executeDelete(
   const targetAlias = (stmt.alias ?? stmt.table).toLowerCase();
   const targetTableLower = stmt.table.toLowerCase();
 
+  const hasTriggers = tableHasTriggers(ctx, targetTableLower);
+  const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
+
+  // Ultra-fast single-pass DELETE when no ORDER BY / LIMIT / triggers / FK / RETURNING
+  if (
+    (!stmt.orderBy || stmt.orderBy.length === 0) &&
+    stmt.limit === undefined &&
+    !hasTriggers &&
+    !ctx.foreignKeysEnabled &&
+    !hasReturning
+  ) {
+    const rows = data.rows;
+    let deleted = 0;
+    if (!stmt.where) {
+      deleted = rows.length;
+      data.rows = [];
+    } else {
+      const colMap = new Map<string, number>();
+      cols.forEach((c, i) => colMap.set(c.name.toLowerCase(), i));
+      const singleSource: CompiledSource[] = [
+        {
+          alias: targetAlias,
+          tableName: stmt.table,
+          columns: cols.map((c) => c.name),
+          colMap,
+          collations: cols.map((c) => c.collation),
+        },
+      ];
+      const whereFn = compileTupleExpr(stmt.where, singleSource, undefined, undefined, execSubquery);
+      const tmpTuple: RowTuple = [null];
+      const kept: CellValue[][] = [];
+      for (let ri = 0; ri < rows.length; ri++) {
+        const r = rows[ri];
+        tmpTuple[0] = r;
+        if (isTruthy(whereFn(tmpTuple))) {
+          deleted++;
+        } else {
+          kept.push(r);
+        }
+      }
+      if (deleted > 0) data.rows = kept;
+    }
+    if (deleted > 0) {
+      ctx.pkIndexCache.delete(targetTableLower);
+      ctx.isDirty = true;
+    }
+    return {
+      columns: [],
+      values: [],
+      executionTimeMs: performance.now() - start,
+      rowsAffected: deleted,
+    };
+  }
+
   let matches: { rowIdx: number; scope: RowScope }[] = [];
   if (!stmt.orderBy || stmt.orderBy.length === 0) {
     const colMap = new Map<string, number>();
@@ -821,8 +923,6 @@ export function executeDelete(
     }
   }
 
-  const hasTriggers = tableHasTriggers(ctx, targetTableLower);
-  const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
   const needsFullSnap = hasTriggers || ctx.foreignKeysEnabled;
   const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
   const returnedRows: CellValue[][] = [];

@@ -1,4 +1,4 @@
-import type { CollationName } from '../core/types';
+import type { CellValue, CollationName } from '../core/types';
 import { hexToBytes } from '../core/values';
 import type {
   AlterAddColumnStatement,
@@ -247,6 +247,7 @@ export class SqlParser {
     }
 
     const rows: Expr[][] = [];
+    let literalRows: CellValue[][] | undefined;
     let select: SelectStatement | undefined;
     let defaultValues = false;
 
@@ -260,17 +261,100 @@ export class SqlParser {
       select = this.parseWithOrSelect();
     } else {
       this.expectWord('VALUES');
-      do {
-        this.expectPunct('(');
-        const rowExprs: Expr[] = [];
-        if (this.peek().value !== ')') {
-          do {
-            rowExprs.push(this.parseExpr());
-          } while (this.matchPunct(','));
+      const valuesStartPos = this.pos;
+      const parsedLiterals: CellValue[][] = [];
+      let allLiterals = true;
+      const toks = this.tokens;
+      const tokLen = toks.length;
+
+      while (allLiterals) {
+        const open = toks[this.pos];
+        if (!open || open.type !== 'punct' || open.value !== '(') {
+          allLiterals = false;
+          break;
         }
-        this.expectPunct(')');
-        rows.push(rowExprs);
-      } while (this.matchPunct(','));
+        this.pos++;
+        const rowVals: CellValue[] = [];
+        if (this.pos < tokLen && !(toks[this.pos].type === 'punct' && toks[this.pos].value === ')')) {
+          while (true) {
+            const t = toks[this.pos];
+            const tNext = toks[this.pos + 1];
+            if (t && tNext && tNext.type === 'punct' && (tNext.value === ',' || tNext.value === ')')) {
+              if (t.type === 'number') {
+                rowVals.push(Number(t.value));
+                this.pos++;
+              } else if (t.type === 'string') {
+                rowVals.push(t.value);
+                this.pos++;
+              } else if (t.type === 'word' && t.upper === 'NULL') {
+                rowVals.push(null);
+                this.pos++;
+              } else if (t.type === 'word' && t.upper === 'TRUE') {
+                rowVals.push(1);
+                this.pos++;
+              } else if (t.type === 'word' && t.upper === 'FALSE') {
+                rowVals.push(0);
+                this.pos++;
+              } else {
+                allLiterals = false;
+                break;
+              }
+            } else if (
+              t &&
+              t.type === 'op' &&
+              (t.value === '-' || t.value === '+') &&
+              tNext &&
+              tNext.type === 'number' &&
+              toks[this.pos + 2] &&
+              toks[this.pos + 2].type === 'punct' &&
+              (toks[this.pos + 2].value === ',' || toks[this.pos + 2].value === ')')
+            ) {
+              rowVals.push(t.value === '-' ? -Number(tNext.value) : Number(tNext.value));
+              this.pos += 2;
+            } else {
+              allLiterals = false;
+              break;
+            }
+            const sep = toks[this.pos];
+            if (sep && sep.type === 'punct' && sep.value === ',') {
+              this.pos++;
+              continue;
+            }
+            break;
+          }
+        }
+        if (!allLiterals) break;
+        const close = toks[this.pos];
+        if (!close || close.type !== 'punct' || close.value !== ')') {
+          allLiterals = false;
+          break;
+        }
+        this.pos++;
+        parsedLiterals.push(rowVals);
+        const comma = toks[this.pos];
+        if (comma && comma.type === 'punct' && comma.value === ',') {
+          this.pos++;
+          continue;
+        }
+        break;
+      }
+
+      if (allLiterals && parsedLiterals.length > 0) {
+        literalRows = parsedLiterals;
+      } else {
+        this.pos = valuesStartPos;
+        do {
+          this.expectPunct('(');
+          const rowExprs: Expr[] = [];
+          if (this.peek().value !== ')') {
+            do {
+              rowExprs.push(this.parseExpr());
+            } while (this.matchPunct(','));
+          }
+          this.expectPunct(')');
+          rows.push(rowExprs);
+        } while (this.matchPunct(','));
+      }
     }
 
     let onConflict: InsertStatement['onConflict'];
@@ -313,7 +397,7 @@ export class SqlParser {
 
     const returning = this.parseReturning();
 
-    return { kind: 'insert', table, columns, rows, select, defaultValues, orAction, onConflict, returning };
+    return { kind: 'insert', table, columns, rows, literalRows, select, defaultValues, orAction, onConflict, returning };
   }
 
   private parseUpdate(): UpdateStatement {

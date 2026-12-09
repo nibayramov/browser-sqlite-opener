@@ -381,11 +381,28 @@ export function compileTupleExpr(
         };
       }
       const valFn = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      if (expr.list.length === 0) return () => (neg ? 1 : 0);
+      const exprCollation = getExprCollation(expr.expr, sources) ?? 'BINARY';
+      if (exprCollation === 'BINARY' && expr.list.every((it) => isConstantExpr(it) && (getExprCollation(it, sources) ?? 'BINARY') === 'BINARY')) {
+        const valueSet = new Set<CellValue>();
+        let hasNull = false;
+        for (let i = 0; i < expr.list.length; i++) {
+          const iv = evalExpr(expr.list[i], {}, undefined, execSubquery);
+          if (iv === null) hasNull = true;
+          else valueSet.add(iv === 0 ? 0 : iv);
+        }
+        return (t, o, a) => {
+          const v = valFn(t, o, a);
+          if (v === null) return null;
+          if (valueSet.has(v === 0 ? 0 : v)) return neg ? 0 : 1;
+          if (hasNull) return null;
+          return neg ? 1 : 0;
+        };
+      }
       const listFns = expr.list.map((i) => ({
         fn: compileTupleExpr(i, sources, outputAliases, aggSlotMap, execSubquery, outerScope),
         collation: resolveComparisonCollation(expr.expr, i, sources),
       }));
-      if (listFns.length === 0) return () => (neg ? 1 : 0);
       return (t, o, a) => {
         const v = valFn(t, o, a);
         if (v === null) return null;
@@ -480,11 +497,32 @@ export function compileTupleExpr(
             if (pat.startsWith('%') && pat.endsWith('%') && pat.length >= 2) {
               const inner = pat.slice(1, -1);
               if (inner.indexOf('%') === -1) {
+                if (inner.length === 1) {
+                  const lo = inner.toLowerCase();
+                  const hi = inner.toUpperCase();
+                  if (lo !== hi) {
+                    return (t, o, a) => {
+                      const l = leftFn(t, o, a);
+                      if (l === null) return null;
+                      const s = typeof l === 'string' ? l : String(l);
+                      const matched = s.indexOf(lo) !== -1 || s.indexOf(hi) !== -1;
+                      return (negated ? !matched : matched) ? 1 : 0;
+                    };
+                  }
+                  return (t, o, a) => {
+                    const l = leftFn(t, o, a);
+                    if (l === null) return null;
+                    const s = typeof l === 'string' ? l : String(l);
+                    const matched = s.indexOf(lo) !== -1;
+                    return (negated ? !matched : matched) ? 1 : 0;
+                  };
+                }
                 const needle = inner.toLowerCase();
                 return (t, o, a) => {
                   const l = leftFn(t, o, a);
                   if (l === null) return null;
-                  const matched = String(l).toLowerCase().indexOf(needle) !== -1;
+                  const s = typeof l === 'string' ? l : String(l);
+                  const matched = s.toLowerCase().indexOf(needle) !== -1;
                   return (negated ? !matched : matched) ? 1 : 0;
                 };
               }
@@ -710,6 +748,89 @@ export function compileTupleExpr(
           if (op === '<<') return sqliteBitShiftLeft(l, r);
           return sqliteBitShiftRight(l, r);
         };
+      }
+      if (cmpCollation === 'BINARY' && expr.left.kind === 'column' && expr.right.kind === 'literal' && expr.right.value !== null) {
+        const lRef = resolveColumnRef(expr.left.table, expr.left.name, sources, outputAliases);
+        if (lRef && lRef.kind === 'source') {
+          const si = lRef.srcIdx;
+          const ci = lRef.colIdx;
+          const rv = expr.right.value;
+          if (typeof rv === 'string' && (op === '=' || op === '!=' || op === '<>')) {
+            const eqRes = op === '=' ? 1 : 0;
+            const neqRes = op === '=' ? 0 : 1;
+            return (t) => {
+              const row = t[si];
+              if (row === null) return null;
+              const v = row[ci];
+              if (v === null) return null;
+              if (v === rv) return eqRes;
+              if (typeof v === 'string') return neqRes;
+              return compareValues(v, rv, 'BINARY') === 0 ? eqRes : neqRes;
+            };
+          }
+          if (typeof rv === 'number') {
+            if (op === '=') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v === rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') === 0 ? 1 : 0;
+              };
+            }
+            if (op === '!=' || op === '<>') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v !== rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') !== 0 ? 1 : 0;
+              };
+            }
+            if (op === '>') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v > rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') > 0 ? 1 : 0;
+              };
+            }
+            if (op === '>=') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v >= rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') >= 0 ? 1 : 0;
+              };
+            }
+            if (op === '<') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v < rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') < 0 ? 1 : 0;
+              };
+            }
+            if (op === '<=') {
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                if (typeof v === 'number') return v <= rv ? 1 : 0;
+                return compareValues(v, rv, 'BINARY') <= 0 ? 1 : 0;
+              };
+            }
+          }
+        }
       }
       return (t, o, a) => {
         const l = leftFn(t, o, a);

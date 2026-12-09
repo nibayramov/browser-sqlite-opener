@@ -4,7 +4,7 @@ import type { DatabaseSnapshot, EngineContext } from './types';
 export function takeSnapshot(ctx: EngineContext): DatabaseSnapshot {
   const tc = new Map<string, TableData>();
   for (const [k, v] of ctx.tableCache.entries()) {
-    tc.set(k, { columns: v.columns.slice(), rows: v.rows.map((r) => r.slice()) });
+    tc.set(k, { columns: v.columns.slice(), rows: v.rows.slice() });
   }
   return {
     masterRows: ctx.masterRows.map((m) => ({ ...m })),
@@ -17,7 +17,7 @@ export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): voi
   ctx.masterRows = snap.masterRows.map((m) => ({ ...m }));
   ctx.tableCache = new Map();
   for (const [k, v] of snap.tableCache.entries()) {
-    ctx.tableCache.set(k, { columns: v.columns.slice(), rows: v.rows.map((r) => r.slice()) });
+    ctx.tableCache.set(k, { columns: v.columns.slice(), rows: v.rows.slice() });
   }
   ctx.autoIncSeq = new Map(snap.autoIncSeq);
   ctx.columnsCache.clear();

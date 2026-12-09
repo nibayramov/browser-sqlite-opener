@@ -1,5 +1,5 @@
 import type { CellValue, ColumnInfo, QueryResult, TableData } from '../core/types';
-import { coerceValueByAffinity } from '../core/values';
+import { coerceByAffinity, getColumnAffinity, type SqliteAffinity } from '../core/values';
 import { getRowidAliasIndex } from '../schema/constraints';
 import type { InsertStatement, SelectStatement, Statement } from '../sql/ast';
 import { bindSqlParams } from '../sql/params';
@@ -28,8 +28,8 @@ interface FastInsertPlan {
   pkIdx: PkIndexEntry | null;
   rowidIdx: number;
   defaultTemplate: CellValue[];
-  /** For each value slot in VALUES(...): target column index, type, and either param index or static value */
-  bindings: { colIdx: number; colType: string; paramSlotIdx: number; staticVal: CellValue }[];
+  /** For each value slot in VALUES(...): target column index, affinity, and either param index or static value */
+  bindings: { colIdx: number; affinity: SqliteAffinity; paramSlotIdx: number; staticVal: CellValue }[];
   notNullIndices: number[];
   pkColName: string;
   paramSlots: ParamSlot[];
@@ -270,13 +270,15 @@ export class CustomSqliteStatement {
   }
 
   private tryBuildFastInsertPlan(ctx: EngineContext, stmt: InsertStatement): FastInsertPlan | null {
+    const hasOneLiteralRow = stmt.literalRows !== undefined && stmt.literalRows.length === 1;
+    const hasOneExprRow = stmt.rows.length === 1;
     if (
       stmt.select ||
       stmt.defaultValues ||
       stmt.onConflict ||
       stmt.orAction ||
       (stmt.returning && stmt.returning.length > 0) ||
-      stmt.rows.length !== 1
+      (!hasOneLiteralRow && !hasOneExprRow)
     ) {
       return null;
     }
@@ -318,34 +320,45 @@ export class CustomSqliteStatement {
     const pkIdx = getOrBuildPkIndex(ctx, stmt.table, cols, data);
     if (constraints.primaryKey.length === 1 && !pkIdx) return null;
 
-    const exprRow = stmt.rows[0];
+    const valRow: CellValue[] = [];
+    if (hasOneLiteralRow) {
+      const litRow = stmt.literalRows![0];
+      for (let i = 0; i < litRow.length; i++) valRow.push(litRow[i]);
+    } else {
+      const exprRow = stmt.rows[0];
+      for (let i = 0; i < exprRow.length; i++) {
+        const e = exprRow[i];
+        if (e.kind !== 'literal') return null;
+        valRow.push(e.value);
+      }
+    }
     const bindings: FastInsertPlan['bindings'] = [];
     if (stmt.columns) {
-      if (stmt.columns.length !== exprRow.length) return null;
+      if (stmt.columns.length !== valRow.length) return null;
       for (let i = 0; i < stmt.columns.length; i++) {
         const colIdx = cols.findIndex((c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase());
         if (colIdx === -1) return null;
-        const e = exprRow[i];
-        if (e.kind !== 'literal') return null;
-        const slotIdx = getSentinelSlotIndex(e.value);
+        const val = valRow[i];
+        const affinity = getColumnAffinity(cols[colIdx].type);
+        const slotIdx = getSentinelSlotIndex(val);
         bindings.push({
           colIdx,
-          colType: cols[colIdx].type,
+          affinity,
           paramSlotIdx: slotIdx,
-          staticVal: slotIdx >= 0 ? null : coerceValueByAffinity(e.value, cols[colIdx].type),
+          staticVal: slotIdx >= 0 ? null : coerceByAffinity(val, affinity),
         });
       }
     } else {
-      for (let i = 0; i < exprRow.length; i++) {
+      for (let i = 0; i < valRow.length; i++) {
         if (i >= cols.length) break;
-        const e = exprRow[i];
-        if (e.kind !== 'literal') return null;
-        const slotIdx = getSentinelSlotIndex(e.value);
+        const val = valRow[i];
+        const affinity = getColumnAffinity(cols[i].type);
+        const slotIdx = getSentinelSlotIndex(val);
         bindings.push({
           colIdx: i,
-          colType: cols[i].type,
+          affinity,
           paramSlotIdx: slotIdx,
-          staticVal: slotIdx >= 0 ? null : coerceValueByAffinity(e.value, cols[i].type),
+          staticVal: slotIdx >= 0 ? null : coerceByAffinity(val, affinity),
         });
       }
     }
@@ -565,9 +578,9 @@ export class CustomSqliteStatement {
         const b = bindings[i];
         row[b.colIdx] =
           b.paramSlotIdx >= 0
-            ? coerceValueByAffinity(
+            ? coerceByAffinity(
                 resolveParamValue(plan.paramSlots, b.paramSlotIdx, params),
-                b.colType
+                b.affinity
               )
             : b.staticVal;
       }

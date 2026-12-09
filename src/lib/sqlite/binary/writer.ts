@@ -1,7 +1,7 @@
 import type { CellValue, ColumnInfo } from '../core/types';
 import { compareSqliteStorageOrder, UTF8_ENCODER } from '../core/values';
 import { getRowidAliasIndex, parseTableConstraints } from '../schema/constraints';
-import { encodeRecord, encodeRecordIntoScratch, varintByteLen, writeVarintInto } from './recordCodec';
+import { encodeRecord, prepareEncodedRecord, varintByteLen, writePreparedRecordInto, writeVarintInto } from './recordCodec';
 import type { MasterRow } from './types';
 import { encodeVarint } from './varint';
 
@@ -131,7 +131,7 @@ class PageAllocator {
       const srcIdx = order ? order[idx] : idx;
       const row = rows[srcIdx];
       const rowid = rowids[srcIdx];
-      const { buf, len } = encodeRecordIntoScratch(row, rowidAliasIdx);
+      const len = prepareEncodedRecord(row, rowidAliasIdx);
 
       if (len <= X) {
         const cellLen = varintByteLen(len) + varintByteLen(rowid) + len;
@@ -147,14 +147,16 @@ class PageAllocator {
         cellContentStart -= cellLen;
         let pos = writeVarintInto(curPage, cellContentStart, len);
         pos = writeVarintInto(curPage, pos, rowid);
-        curPage.set(buf.subarray(0, len), pos);
+        writePreparedRecordInto(curPage, pos);
         const ptrPos = 8 + cellCount * 2;
         curPage[ptrPos] = (cellContentStart >>> 8) & 0xff;
         curPage[ptrPos + 1] = cellContentStart & 0xff;
         cellCount++;
         lastRowidInPage = rowid;
       } else {
-        const overflowCell = this.buildTableLeafCell(rowid, buf.slice(0, len));
+        const overflowBuf = new Uint8Array(len);
+        writePreparedRecordInto(overflowBuf, 0);
+        const overflowCell = this.buildTableLeafCell(rowid, overflowBuf);
         const cellLen = overflowCell.cellBytes.byteLength;
         const ptrEnd = 8 + (cellCount + 1) * 2;
         if (cellCount > 0 && ptrEnd > cellContentStart - cellLen) {

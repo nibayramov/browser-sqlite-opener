@@ -78,9 +78,11 @@ export function addColumnFromSql(ctx: EngineContext, tableName: string, colDefSq
 
   cols.push(newCol);
   data.columns.push(newCol.name);
-  for (const row of data.rows) {
-    row.push(defaultVal);
-  }
+  data.rows = data.rows.map((row) => {
+    const next = row.slice();
+    next.push(defaultVal);
+    return next;
+  });
 
   ctx.isDirty = true;
 }
@@ -260,9 +262,11 @@ export function dropColumn(ctx: EngineContext, tableName: string, colName: strin
     c.cid = i;
   });
   data.columns.splice(colIdx, 1);
-  for (const row of data.rows) {
-    row.splice(colIdx, 1);
-  }
+  data.rows = data.rows.map((row) => {
+    const next = row.slice();
+    next.splice(colIdx, 1);
+    return next;
+  });
   rebuildTableSql(master, cols);
   ctx.constraintsCache.delete(master.name.toLowerCase());
   ctx.pkIndexCache.delete(master.name.toLowerCase());

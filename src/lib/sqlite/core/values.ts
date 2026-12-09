@@ -72,9 +72,8 @@ export function getColumnAffinity(declaredType: string): SqliteAffinity {
 
 const NUMERIC_STRING_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-export function coerceValueByAffinity(val: CellValue, declaredType: string): CellValue {
+export function coerceByAffinity(val: CellValue, affinity: SqliteAffinity): CellValue {
   if (val === null || val instanceof Uint8Array) return val;
-  const affinity = getColumnAffinity(declaredType);
   if (affinity === 'BLOB') return val;
   if (affinity === 'TEXT') {
     return typeof val === 'string' ? val : String(val);
@@ -90,6 +89,11 @@ export function coerceValueByAffinity(val: CellValue, declaredType: string): Cel
     return val;
   }
   return val;
+}
+
+export function coerceValueByAffinity(val: CellValue, declaredType: string): CellValue {
+  if (val === null || val instanceof Uint8Array) return val;
+  return coerceByAffinity(val, getColumnAffinity(declaredType));
 }
 
 export function toInt64(v: CellValue): bigint {

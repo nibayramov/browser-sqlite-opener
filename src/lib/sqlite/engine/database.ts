@@ -491,7 +491,9 @@ export class CustomSqliteDatabase implements EngineContext {
     if (colIndex < 0 || colIndex >= data.columns.length) {
       throw new Error(`Column index ${colIndex} out of range.`);
     }
-    data.rows[rowIndex][colIndex] = newValue;
+    const nextRow = data.rows[rowIndex].slice();
+    nextRow[colIndex] = newValue;
+    data.rows[rowIndex] = nextRow;
     this.pkIndexCache.delete(tableName.toLowerCase());
     this.isDirty = true;
   }
