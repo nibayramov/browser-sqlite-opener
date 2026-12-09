@@ -1,0 +1,79 @@
+import type { TableData } from '../core/types';
+import type { DatabaseSnapshot, EngineContext } from './types';
+
+export function takeSnapshot(ctx: EngineContext): DatabaseSnapshot {
+  const tc = new Map<string, TableData>();
+  for (const [k, v] of ctx.tableCache.entries()) {
+    tc.set(k, { columns: v.columns.slice(), rows: v.rows.map((r) => r.slice()) });
+  }
+  return {
+    masterRows: ctx.masterRows.map((m) => ({ ...m })),
+    tableCache: tc,
+    autoIncSeq: new Map(ctx.autoIncSeq),
+  };
+}
+
+export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): void {
+  ctx.masterRows = snap.masterRows.map((m) => ({ ...m }));
+  ctx.tableCache = new Map();
+  for (const [k, v] of snap.tableCache.entries()) {
+    ctx.tableCache.set(k, { columns: v.columns.slice(), rows: v.rows.map((r) => r.slice()) });
+  }
+  ctx.autoIncSeq = new Map(snap.autoIncSeq);
+  ctx.columnsCache.clear();
+  ctx.constraintsCache.clear();
+  ctx.isDirty = true;
+}
+
+export function beginTransaction(ctx: EngineContext): void {
+  if (ctx.txBaseSnapshot) {
+    throw new Error('cannot start a transaction within a transaction');
+  }
+  ctx.txBaseSnapshot = takeSnapshot(ctx);
+}
+
+export function commitTransaction(ctx: EngineContext): void {
+  ctx.txBaseSnapshot = null;
+  ctx.savepoints = [];
+}
+
+export function rollbackTransaction(ctx: EngineContext, savepoint?: string): void {
+  if (savepoint) {
+    const spName = savepoint.toLowerCase();
+    let idx = -1;
+    for (let i = ctx.savepoints.length - 1; i >= 0; i--) {
+      if (ctx.savepoints[i].name === spName) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx === -1) throw new Error(`no such savepoint: ${savepoint}`);
+    restoreSnapshot(ctx, ctx.savepoints[idx].snapshot);
+    // SQLite keeps the savepoint active after ROLLBACK TO SAVEPOINT
+    ctx.savepoints = ctx.savepoints.slice(0, idx + 1);
+    ctx.savepoints[idx] = { name: spName, snapshot: takeSnapshot(ctx) };
+  } else {
+    if (ctx.txBaseSnapshot) {
+      restoreSnapshot(ctx, ctx.txBaseSnapshot);
+    }
+    ctx.txBaseSnapshot = null;
+    ctx.savepoints = [];
+  }
+}
+
+export function createSavepoint(ctx: EngineContext, name: string): void {
+  ctx.savepoints.push({ name: name.toLowerCase(), snapshot: takeSnapshot(ctx) });
+}
+
+export function releaseSavepoint(ctx: EngineContext, name: string): void {
+  const spName = name.toLowerCase();
+  let idx = -1;
+  for (let i = ctx.savepoints.length - 1; i >= 0; i--) {
+    if (ctx.savepoints[i].name === spName) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx === -1) throw new Error(`no such savepoint: ${name}`);
+  ctx.savepoints = ctx.savepoints.slice(0, idx);
+}

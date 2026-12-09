@@ -1,5 +1,9 @@
-import type { CellValue, ColumnInfo } from '../../types/sqlite';
-import { getRowidAliasIndex, type MasterRow } from './sqliteParser';
+import type { CellValue, ColumnInfo } from '../core/types';
+import { compareSqliteStorageOrder, UTF8_ENCODER } from '../core/values';
+import { getRowidAliasIndex, parseTableConstraints } from '../schema/constraints';
+import { encodeRecord } from './recordCodec';
+import type { MasterRow } from './types';
+import { encodeVarint } from './varint';
 
 export interface SerializableTable {
   name: string;
@@ -16,134 +20,6 @@ export interface SerializableDatabaseInput {
 
 const PAGE_SIZE = 4096;
 const USABLE_SIZE = PAGE_SIZE;
-
-/**
- * Encodes a non-negative integer as a SQLite big-endian varint (1 to 9 bytes).
- */
-export function encodeVarint(value: number): Uint8Array {
-  let v = BigInt(Math.trunc(value));
-  if (v < 0n) {
-    v = BigInt.asUintN(64, v);
-  }
-
-  if (v <= 0x7fn) {
-    return new Uint8Array([Number(v)]);
-  }
-
-  // Check if 9 bytes are needed (value uses more than 56 bits)
-  if (v > 0x00ffffffffffffffn) {
-    const out = new Uint8Array(9);
-    out[8] = Number(v & 0xffn);
-    v >>= 8n;
-    for (let i = 7; i >= 0; i--) {
-      out[i] = Number((v & 0x7fn) | 0x80n);
-      v >>= 7n;
-    }
-    return out;
-  }
-
-  const bytes: number[] = [];
-  bytes.push(Number(v & 0x7fn));
-  v >>= 7n;
-  while (v > 0n) {
-    bytes.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  bytes.reverse();
-  return new Uint8Array(bytes);
-}
-
-function writeSignedIntBE(val: bigint, byteLen: number): Uint8Array {
-  const out = new Uint8Array(byteLen);
-  let v = val;
-  for (let i = byteLen - 1; i >= 0; i--) {
-    out[i] = Number(v & 0xffn);
-    v >>= 8n;
-  }
-  return out;
-}
-
-const utf8Encoder = new TextEncoder();
-
-/**
- * Encodes an array of CellValues into SQLite's binary record format.
- */
-export function encodeRecord(values: CellValue[]): Uint8Array {
-  const serialTypes: number[] = [];
-  const bodyChunks: Uint8Array[] = [];
-
-  for (const val of values) {
-    if (val === null || val === undefined) {
-      serialTypes.push(0);
-    } else if (val instanceof Uint8Array) {
-      serialTypes.push(12 + val.byteLength * 2);
-      bodyChunks.push(val);
-    } else if (typeof val === 'number') {
-      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
-        if (val === 0) {
-          serialTypes.push(8);
-        } else if (val === 1) {
-          serialTypes.push(9);
-        } else if (val >= -128 && val <= 127) {
-          serialTypes.push(1);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 1));
-        } else if (val >= -32768 && val <= 32767) {
-          serialTypes.push(2);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 2));
-        } else if (val >= -8388608 && val <= 8388607) {
-          serialTypes.push(3);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 3));
-        } else if (val >= -2147483648 && val <= 2147483647) {
-          serialTypes.push(4);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 4));
-        } else if (val >= -140737488355328 && val <= 140737488355327) {
-          serialTypes.push(5);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 6));
-        } else {
-          serialTypes.push(6);
-          bodyChunks.push(writeSignedIntBE(BigInt(val), 8));
-        }
-      } else {
-        serialTypes.push(7);
-        const buf = new ArrayBuffer(8);
-        new DataView(buf).setFloat64(0, val, false);
-        bodyChunks.push(new Uint8Array(buf));
-      }
-    } else {
-      const encoded = utf8Encoder.encode(String(val));
-      serialTypes.push(13 + encoded.byteLength * 2);
-      bodyChunks.push(encoded);
-    }
-  }
-
-  const serialTypeBytes = serialTypes.map(encodeVarint);
-  const stTotalLen = serialTypeBytes.reduce((sum, b) => sum + b.byteLength, 0);
-
-  // Header size includes its own varint length
-  let headerSize = stTotalLen + 1;
-  while (encodeVarint(headerSize).byteLength + stTotalLen !== headerSize) {
-    headerSize = encodeVarint(headerSize).byteLength + stTotalLen;
-  }
-  const headerSizeBytes = encodeVarint(headerSize);
-  const bodyTotalLen = bodyChunks.reduce((sum, b) => sum + b.byteLength, 0);
-
-  const out = new Uint8Array(headerSize + bodyTotalLen);
-  let offset = 0;
-  out.set(headerSizeBytes, offset);
-  offset += headerSizeBytes.byteLength;
-
-  for (const st of serialTypeBytes) {
-    out.set(st, offset);
-    offset += st.byteLength;
-  }
-
-  for (const chunk of bodyChunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return out;
-}
 
 interface EncodedCell {
   rowid: number;
@@ -385,28 +261,6 @@ function writeInteriorPage(
   }
 }
 
-function compareSqliteValues(a: CellValue, b: CellValue): number {
-  const rank = (v: CellValue) => {
-    if (v === null) return 0;
-    if (typeof v === 'number') return 1;
-    if (typeof v === 'string') return 2;
-    return 3;
-  };
-  const ra = rank(a);
-  const rb = rank(b);
-  if (ra !== rb) return ra - rb;
-  if (a === null || b === null) return 0;
-  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
-  if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
-  const ba = a as Uint8Array;
-  const bb = b as Uint8Array;
-  const len = Math.min(ba.byteLength, bb.byteLength);
-  for (let i = 0; i < len; i++) {
-    if (ba[i] !== bb[i]) return ba[i] - bb[i];
-  }
-  return ba.byteLength - bb.byteLength;
-}
-
 function writeIndexLeafPage(page: Uint8Array, cellBytesList: Uint8Array[]): void {
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
   let cellContentStart = USABLE_SIZE;
@@ -430,19 +284,16 @@ function writeIndexLeafPage(page: Uint8Array, cellBytesList: Uint8Array[]): void
 }
 
 /**
- * Finds column indices declared with inline UNIQUE in a CREATE TABLE statement.
+ * Finds column indices declared with single-column UNIQUE constraints in a CREATE TABLE statement.
  */
 function findUniqueColumnIndices(createSql: string, columns: ColumnInfo[]): number[] {
-  const openIdx = createSql.indexOf('(');
-  const closeIdx = createSql.lastIndexOf(')');
-  if (openIdx === -1 || closeIdx === -1) return [];
-  const body = createSql.slice(openIdx + 1, closeIdx);
+  const { uniqueGroups } = parseTableConstraints(createSql);
   const uniqueIndices: number[] = [];
-
-  for (const col of columns) {
-    const escaped = col.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const colRegex = new RegExp(`(?:^|,)\\s*"?${escaped}"?\\b[^,]*\\bUNIQUE\\b`, 'i');
-    if (colRegex.test(body)) {
+  for (const group of uniqueGroups) {
+    if (group.length !== 1) continue;
+    const targetLower = group[0].toLowerCase();
+    const col = columns.find((c) => c.name.toLowerCase() === targetLower);
+    if (col && !uniqueIndices.includes(col.cid)) {
       uniqueIndices.push(col.cid);
     }
   }
@@ -506,7 +357,7 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
       const entries = preparedRows
         .map((r) => ({ key: r.fullRow[colIdx], rowid: r.rowid }))
         .sort((a, b) => {
-          const cmp = compareSqliteValues(a.key, b.key);
+          const cmp = compareSqliteStorageOrder(a.key, b.key);
           return cmp !== 0 ? cmp : a.rowid - b.rowid;
         });
 
@@ -563,7 +414,7 @@ export function serializeSqliteDatabase(input: SerializableDatabaseInput): Uint8
   // 5. Write 100-byte SQLite3 database header onto Page 1
   const page1 = allocator.pages[0];
   const headerView = new DataView(page1.buffer, page1.byteOffset, 100);
-  const magicBytes = utf8Encoder.encode('SQLite format 3\0');
+  const magicBytes = UTF8_ENCODER.encode('SQLite format 3\0');
   page1.set(magicBytes, 0);
 
   headerView.setUint16(16, PAGE_SIZE, false);

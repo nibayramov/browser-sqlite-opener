@@ -1,0 +1,1069 @@
+import type { CellValue, CollationName, QueryResult } from '../core/types';
+import { findIndexKeyExtreme } from '../binary/indexBTree';
+import { findTableRowidExtreme } from '../binary/tableBTree';
+import { sortTableRowsPageDirect } from '../binary/tableScanner';
+import type { CompiledSource, RowScope, RowTuple } from '../core/types';
+import { bytesToHex, compareValues, isTruthy } from '../core/values';
+import { getRowidAliasIndex } from '../schema/constraints';
+import type { CompoundOp, Expr, SelectStatement } from '../sql/ast';
+import { compileTupleExpr } from '../eval/compiler';
+import {
+  collectSubqueryCols,
+  defaultColumnLabel,
+  evalExpr,
+  resolveColumnRef,
+  resolveOrderCollation,
+  type SubqueryExecutor,
+} from '../eval/expressions';
+import { collectWinNodes, evaluateWindowNodes, hasWindowFunc, type WinExprNode } from '../eval/windows';
+import { executeAggregatedSelect } from './aggregateExecutor';
+import { readTablePageFast, sortTablePageFast } from './fastPagination';
+import type { EngineContext, ExternalKeyFilter, ProjectedEntry } from './types';
+
+function serializeRowKey(r: CellValue[]): string {
+  return r
+    .map((v) => (v === null ? 'N' : v instanceof Uint8Array ? 'B:' + bytesToHex(v) : typeof v + ':' + String(v)))
+    .join('\0');
+}
+
+export function executeSelect(
+  ctx: EngineContext,
+  stmt: SelectStatement,
+  start: number,
+  outerScope?: RowScope
+): QueryResult {
+  if (stmt.ctes && stmt.ctes.defs.length > 0) {
+    const cteMap = new Map<string, { columns: string[]; rows: CellValue[][] }>();
+    ctx.cteStack.push(cteMap);
+    try {
+      for (const def of stmt.ctes.defs) {
+        const cteKey = def.name.toLowerCase();
+        const compounds =
+          def.query.compounds ??
+          def.query.unions?.map((u) => ({
+            op: (u.all ? 'UNION ALL' : 'UNION') as CompoundOp,
+            query: u.query,
+          }));
+        if (
+          stmt.ctes.recursive &&
+          compounds &&
+          compounds.length > 0 &&
+          (compounds[0].op === 'UNION' || compounds[0].op === 'UNION ALL')
+        ) {
+          const isAll = compounds[0].op === 'UNION ALL';
+          const baseRes = executeSelectCore(ctx, def.query, start, true, undefined, outerScope);
+          const cols = def.columns ? def.columns.slice() : baseRes.columns;
+          const allRows: CellValue[][] = [];
+          const seen = isAll ? null : new Set<string>();
+          let working: CellValue[][] = [];
+          for (const r of baseRes.values) {
+            if (seen) {
+              const k = serializeRowKey(r);
+              if (seen.has(k)) continue;
+              seen.add(k);
+            }
+            allRows.push(r);
+            working.push(r);
+          }
+          const recQuery = compounds[0].query;
+          let iter = 0;
+          while (working.length > 0 && iter < 100000) {
+            iter++;
+            cteMap.set(cteKey, { columns: cols, rows: working });
+            const stepRes = executeSelectCore(ctx, recQuery, start, true, undefined, outerScope);
+            const nextWorking: CellValue[][] = [];
+            for (const r of stepRes.values) {
+              if (seen) {
+                const k = serializeRowKey(r);
+                if (seen.has(k)) continue;
+                seen.add(k);
+              }
+              allRows.push(r);
+              nextWorking.push(r);
+            }
+            working = nextWorking;
+          }
+          let finalRows = allRows;
+          if (def.query.orderBy.length > 0 || def.query.limit !== undefined || def.query.offset !== undefined) {
+            const colMap = new Map<string, number>();
+            cols.forEach((c, i) => colMap.set(c.toLowerCase(), i));
+            if (def.query.orderBy.length > 0) {
+              const ordSpecs = def.query.orderBy.map((ord) => {
+                let colIdx = -1;
+                if (ord.expr.kind === 'column') colIdx = colMap.get(ord.expr.name.toLowerCase()) ?? -1;
+                else if (ord.expr.kind === 'literal' && typeof ord.expr.value === 'number') {
+                  colIdx = Math.floor(ord.expr.value) - 1;
+                }
+                return {
+                  colIdx,
+                  direction: ord.direction,
+                  collation: (ord.collation ?? (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName,
+                };
+              });
+              finalRows.sort((a, b) => {
+                for (const spec of ordSpecs) {
+                  if (spec.colIdx < 0 || spec.colIdx >= cols.length) continue;
+                  const cmp = compareValues(a[spec.colIdx], b[spec.colIdx], spec.collation);
+                  if (cmp !== 0) return spec.direction === 'DESC' ? -cmp : cmp;
+                }
+                return 0;
+              });
+            }
+            const off = def.query.offset ?? 0;
+            if (def.query.limit !== undefined) finalRows = finalRows.slice(off, off + def.query.limit);
+            else if (off > 0) finalRows = finalRows.slice(off);
+          }
+          cteMap.set(cteKey, { columns: cols, rows: finalRows });
+        } else {
+          const res = executeSelect(ctx, def.query, start, outerScope);
+          const cols = def.columns ? def.columns.slice() : res.columns;
+          cteMap.set(cteKey, { columns: cols, rows: res.values });
+        }
+      }
+      const mainStmt: SelectStatement = { ...stmt, ctes: undefined };
+      return executeSelect(ctx, mainStmt, start, outerScope);
+    } finally {
+      ctx.cteStack.pop();
+    }
+  }
+
+  if ((stmt.compounds && stmt.compounds.length > 0) || (stmt.unions && stmt.unions.length > 0)) {
+    return executeCompoundSelect(ctx, stmt, start, outerScope);
+  }
+  return executeSelectCore(ctx, stmt, start, false, undefined, outerScope);
+}
+
+export function executeCompoundSelect(
+  ctx: EngineContext,
+  stmt: SelectStatement,
+  start: number,
+  outerScope?: RowScope
+): QueryResult {
+  const baseRes = executeSelectCore(ctx, stmt, start, true, undefined, outerScope);
+  const columns = baseRes.columns;
+  let rows: CellValue[][] = baseRes.values.slice();
+
+  const branches =
+    stmt.compounds ??
+    (stmt.unions ?? []).map((u) => ({
+      op: (u.all ? 'UNION ALL' : 'UNION') as CompoundOp,
+      query: u.query,
+    }));
+
+  for (const branch of branches) {
+    const branchRes = executeSelectCore(ctx, branch.query, start, true, undefined, outerScope);
+    if (branch.op === 'UNION ALL') {
+      for (let i = 0; i < branchRes.values.length; i++) {
+        rows.push(branchRes.values[i]);
+      }
+    } else if (branch.op === 'UNION') {
+      const seen = new Set<string>();
+      const deduped: CellValue[][] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const k = serializeRowKey(rows[i]);
+        if (!seen.has(k)) {
+          seen.add(k);
+          deduped.push(rows[i]);
+        }
+      }
+      for (let i = 0; i < branchRes.values.length; i++) {
+        const k = serializeRowKey(branchRes.values[i]);
+        if (!seen.has(k)) {
+          seen.add(k);
+          deduped.push(branchRes.values[i]);
+        }
+      }
+      rows = deduped;
+    } else if (branch.op === 'INTERSECT') {
+      const rightSet = new Set<string>();
+      for (let i = 0; i < branchRes.values.length; i++) {
+        rightSet.add(serializeRowKey(branchRes.values[i]));
+      }
+      const seen = new Set<string>();
+      const intersected: CellValue[][] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const k = serializeRowKey(rows[i]);
+        if (rightSet.has(k) && !seen.has(k)) {
+          seen.add(k);
+          intersected.push(rows[i]);
+        }
+      }
+      rows = intersected;
+    } else if (branch.op === 'EXCEPT') {
+      const rightSet = new Set<string>();
+      for (let i = 0; i < branchRes.values.length; i++) {
+        rightSet.add(serializeRowKey(branchRes.values[i]));
+      }
+      const seen = new Set<string>();
+      const excepted: CellValue[][] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const k = serializeRowKey(rows[i]);
+        if (!rightSet.has(k) && !seen.has(k)) {
+          seen.add(k);
+          excepted.push(rows[i]);
+        }
+      }
+      rows = excepted;
+    }
+  }
+
+  if (stmt.orderBy.length > 0) {
+    const colMap = new Map<string, number>();
+    columns.forEach((c, i) => colMap.set(c.toLowerCase(), i));
+    const ordSpecs = stmt.orderBy.map((ord) => {
+      let colIdx = -1;
+      if (ord.expr.kind === 'column') {
+        colIdx = colMap.get(ord.expr.name.toLowerCase()) ?? -1;
+      } else if (ord.expr.kind === 'literal' && typeof ord.expr.value === 'number') {
+        colIdx = Math.floor(ord.expr.value) - 1;
+      }
+      return {
+        colIdx,
+        direction: ord.direction,
+        collation: (ord.collation ?? (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName,
+      };
+    });
+    rows.sort((a, b) => {
+      for (let i = 0; i < ordSpecs.length; i++) {
+        const spec = ordSpecs[i];
+        if (spec.colIdx < 0 || spec.colIdx >= columns.length) continue;
+        const cmp = compareValues(a[spec.colIdx], b[spec.colIdx], spec.collation);
+        if (cmp !== 0) return spec.direction === 'DESC' ? -cmp : cmp;
+      }
+      return 0;
+    });
+  }
+
+  const offset = stmt.offset ?? 0;
+  if (stmt.limit !== undefined) {
+    rows = rows.slice(offset, offset + stmt.limit);
+  } else if (offset > 0) {
+    rows = rows.slice(offset);
+  }
+
+  return {
+    columns,
+    values: rows,
+    executionTimeMs: performance.now() - start,
+  };
+}
+
+export function executeSelectCore(
+  ctx: EngineContext,
+  stmt: SelectStatement,
+  start: number,
+  skipOrderAndLimit: boolean,
+  externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
+  outerScope?: RowScope
+): QueryResult {
+  const execSubqueryTop: SubqueryExecutor = (q, nextOuterScope) =>
+    executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
+
+  // Standalone VALUES (...), (...)
+  if (stmt.valuesRows) {
+    const numCols = stmt.valuesRows[0]?.length ?? 0;
+    const columns = Array.from({ length: numCols }, (_, i) => `column${i + 1}`);
+    let rows = stmt.valuesRows.map((rowExprs) =>
+      rowExprs.map((e) => evalExpr(e, outerScope ?? {}, undefined, execSubqueryTop))
+    );
+    if (!skipOrderAndLimit && stmt.orderBy.length > 0) {
+      const colMap = new Map<string, number>();
+      columns.forEach((c, i) => colMap.set(c.toLowerCase(), i));
+      const ordSpecs = stmt.orderBy.map((ord) => {
+        let colIdx = -1;
+        if (ord.expr.kind === 'column') colIdx = colMap.get(ord.expr.name.toLowerCase()) ?? -1;
+        else if (ord.expr.kind === 'literal' && typeof ord.expr.value === 'number') {
+          colIdx = Math.floor(ord.expr.value) - 1;
+        }
+        return {
+          colIdx,
+          direction: ord.direction,
+          collation: (ord.collation ?? (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName,
+        };
+      });
+      rows.sort((a, b) => {
+        for (const spec of ordSpecs) {
+          if (spec.colIdx < 0 || spec.colIdx >= columns.length) continue;
+          const cmp = compareValues(a[spec.colIdx], b[spec.colIdx], spec.collation);
+          if (cmp !== 0) return spec.direction === 'DESC' ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+    if (!skipOrderAndLimit) {
+      const offset = stmt.offset ?? 0;
+      if (stmt.limit !== undefined) rows = rows.slice(offset, offset + stmt.limit);
+      else if (offset > 0) rows = rows.slice(offset);
+    }
+    return { columns, values: rows, executionTimeMs: performance.now() - start };
+  }
+
+  const fromIsPhysical =
+    Boolean(stmt.from) &&
+    !stmt.from!.subquery &&
+    !ctx.getActiveCte(stmt.from!.name);
+  const hasWinInStmt =
+    stmt.items.some((it) => hasWindowFunc(it.expr)) ||
+    stmt.orderBy.some((o) => hasWindowFunc(o.expr));
+
+  // Fast path: SELECT * FROM <table_or_view> LIMIT N [OFFSET M]
+  if (
+    !skipOrderAndLimit &&
+    !externalKeyFilters &&
+    fromIsPhysical &&
+    !hasWinInStmt &&
+    stmt.from &&
+    stmt.joins.length === 0 &&
+    !stmt.where &&
+    stmt.groupBy.length === 0 &&
+    stmt.orderBy.length === 0 &&
+    !stmt.distinct &&
+    stmt.limit !== undefined &&
+    stmt.items.length === 1 &&
+    stmt.items[0].expr.kind === 'star'
+  ) {
+    const fast = readTablePageFast(ctx, stmt.from.name, stmt.offset ?? 0, stmt.limit, false);
+    if (fast) {
+      return {
+        columns: fast.columns,
+        values: fast.rows,
+        executionTimeMs: performance.now() - start,
+      };
+    }
+  }
+
+  // Fast path: SELECT * / <cols> FROM <table_or_view> [WHERE ...] ORDER BY <col> [ASC|DESC] LIMIT N [OFFSET M]
+  if (
+    !skipOrderAndLimit &&
+    !externalKeyFilters &&
+    fromIsPhysical &&
+    !hasWinInStmt &&
+    stmt.from &&
+    stmt.joins.length === 0 &&
+    stmt.groupBy.length === 0 &&
+    !stmt.distinct &&
+    stmt.limit !== undefined &&
+    stmt.orderBy.length === 1 &&
+    !stmt.orderBy[0].nocase &&
+    !stmt.orderBy[0].collation &&
+    stmt.orderBy[0].expr.kind === 'column' &&
+    !ctx.getTableColumns(stmt.from.name).some(
+      (c) =>
+        c.name.toLowerCase() ===
+          (stmt.orderBy[0].expr as Extract<Expr, { kind: 'column' }>).name.toLowerCase() &&
+        c.collation &&
+        c.collation !== 'BINARY'
+    )
+  ) {
+    const offset = stmt.offset ?? 0;
+    const limit = stmt.limit;
+    if (offset >= 0 && limit >= 0 && offset + limit <= 2000) {
+      const isStar = stmt.items.length === 1 && stmt.items[0].expr.kind === 'star';
+      const allPlainCols =
+        !isStar &&
+        stmt.items.length > 0 &&
+        stmt.items.every((it) => it.expr.kind === 'column');
+      if (isStar || allPlainCols) {
+        const orderColName = stmt.orderBy[0].expr.name;
+        let fastSort: { columns: string[]; rows: CellValue[][] } | null = null;
+        if (!stmt.where) {
+          fastSort = sortTablePageFast(
+            ctx,
+            stmt.from.name,
+            orderColName,
+            stmt.orderBy[0].direction,
+            offset,
+            limit,
+            undefined,
+            true
+          );
+        } else {
+          const tblKey = stmt.from.name.toLowerCase();
+          if (!ctx.tableCache.has(tblKey)) {
+            const master = ctx.masterRows.find(
+              (r) => r.type === 'table' && r.name.toLowerCase() === tblKey
+            );
+            if (master && master.rootpage > 0) {
+              const colInfos = ctx.getTableColumns(master.name);
+              const colNames = colInfos.map((c) => c.name);
+              const sortColIdx = colNames.findIndex(
+                (c) => c.toLowerCase() === orderColName.toLowerCase()
+              );
+              if (colInfos.length > 0 && sortColIdx >= 0) {
+                const colMap = new Map<string, number>();
+                colNames.forEach((c, idx) => colMap.set(c.toLowerCase(), idx));
+                const singleSrc: CompiledSource[] = [
+                  {
+                    tableName: master.name,
+                    alias: (stmt.from.alias ?? master.name).toLowerCase(),
+                    columns: colNames,
+                    colMap,
+                  },
+                ];
+                const whereFn = compileTupleExpr(
+                  stmt.where,
+                  singleSrc,
+                  undefined,
+                  undefined,
+                  (q, nextOuterScope) => executeSelect(ctx, q, start, nextOuterScope ?? outerScope),
+                  outerScope
+                );
+                const neededCols = new Set<number>([sortColIdx]);
+                const collectWhereCols = (e: Expr) => {
+                  switch (e.kind) {
+                    case 'column': {
+                      const ref = resolveColumnRef(e.table, e.name, singleSrc);
+                      if (ref && ref.kind === 'source') neededCols.add(ref.colIdx);
+                      break;
+                    }
+                    case 'unary':
+                    case 'isNull':
+                    case 'cast':
+                      collectWhereCols(e.expr);
+                      break;
+                    case 'inSubquery':
+                      collectWhereCols(e.expr);
+                      collectSubqueryCols(e.query, singleSrc, (c) => neededCols.add(c.colIdx));
+                      break;
+                    case 'subquery':
+                    case 'exists':
+                      collectSubqueryCols(e.query, singleSrc, (c) => neededCols.add(c.colIdx));
+                      break;
+                    case 'binary':
+                      collectWhereCols(e.left);
+                      collectWhereCols(e.right);
+                      if (e.escape) collectWhereCols(e.escape);
+                      break;
+                    case 'between':
+                      collectWhereCols(e.expr);
+                      collectWhereCols(e.low);
+                      collectWhereCols(e.high);
+                      break;
+                    case 'inList':
+                      collectWhereCols(e.expr);
+                      e.list.forEach(collectWhereCols);
+                      break;
+                    case 'rowValue':
+                      e.items.forEach(collectWhereCols);
+                      break;
+                    case 'collate':
+                      collectWhereCols(e.expr);
+                      break;
+                    case 'func':
+                      e.args.forEach(collectWhereCols);
+                      break;
+                    case 'case':
+                      if (e.baseExpr) collectWhereCols(e.baseExpr);
+                      e.whens.forEach((w) => {
+                        collectWhereCols(w.cond);
+                        collectWhereCols(w.then);
+                      });
+                      if (e.elseExpr) collectWhereCols(e.elseExpr);
+                      break;
+                  }
+                };
+                collectWhereCols(stmt.where);
+
+                let filterColMask: Uint8Array | undefined;
+                let filterMaxCol: number | undefined;
+                if (neededCols.size < colInfos.length) {
+                  filterColMask = new Uint8Array(colInfos.length);
+                  filterMaxCol = -1;
+                  for (const c of neededCols) {
+                    if (c >= 0 && c < colInfos.length) {
+                      filterColMask[c] = 1;
+                      if (c > filterMaxCol) filterMaxCol = c;
+                    }
+                  }
+                }
+
+                const tmpTuple: RowTuple = [null];
+                const rowidAliasIdx = getRowidAliasIndex(colInfos);
+                const { rows } = sortTableRowsPageDirect(
+                  ctx.rawBytes,
+                  ctx.header,
+                  master.rootpage,
+                  colInfos.length,
+                  rowidAliasIdx,
+                  sortColIdx,
+                  stmt.orderBy[0].direction === 'DESC',
+                  offset,
+                  limit,
+                  undefined,
+                  (row) => {
+                    tmpTuple[0] = row;
+                    return isTruthy(whereFn(tmpTuple));
+                  },
+                  filterColMask,
+                  filterMaxCol
+                );
+                fastSort = { columns: colNames, rows };
+              }
+            }
+          }
+        }
+        if (fastSort) {
+          if (isStar) {
+            return {
+              columns: fastSort.columns,
+              values: fastSort.rows,
+              executionTimeMs: performance.now() - start,
+            };
+          }
+          const colIndexMap = new Map<string, number>();
+          fastSort.columns.forEach((c, idx) => colIndexMap.set(c.toLowerCase(), idx));
+          const projIndices: number[] = [];
+          const projLabels: string[] = [];
+          let allResolved = true;
+          for (let i = 0; i < stmt.items.length; i++) {
+            const it = stmt.items[i];
+            const colExpr = it.expr as Extract<Expr, { kind: 'column' }>;
+            const cIdx = colIndexMap.get(colExpr.name.toLowerCase());
+            if (cIdx === undefined) {
+              allResolved = false;
+              break;
+            }
+            projIndices.push(cIdx);
+            projLabels.push(it.alias ?? fastSort.columns[cIdx]);
+          }
+          if (allResolved) {
+            const projRows = fastSort.rows.map((r) => projIndices.map((ci) => r[ci]));
+            return {
+              columns: projLabels,
+              values: projRows,
+              executionTimeMs: performance.now() - start,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Fast path: SELECT COUNT(*), MIN(indexed_col), MAX(indexed_col) FROM <table> (O(log N) B-Tree)
+  if (
+    !externalKeyFilters &&
+    stmt.from &&
+    stmt.joins.length === 0 &&
+    !stmt.where &&
+    stmt.groupBy.length === 0 &&
+    !stmt.having &&
+    stmt.items.length >= 1
+  ) {
+    const key = stmt.from.name.toLowerCase();
+    const master = ctx.masterRows.find(
+      (r) => r.type === 'table' && r.name.toLowerCase() === key
+    );
+    if (master && master.rootpage > 0) {
+      const colInfos = ctx.getTableColumns(master.name);
+      const rowidAliasIdx = getRowidAliasIndex(colInfos);
+      const fastVals: CellValue[] = [];
+      const fastCols: string[] = [];
+      let allFast = true;
+
+      for (let i = 0; i < stmt.items.length; i++) {
+        const item = stmt.items[i];
+        const expr = item.expr;
+        if (expr.kind !== 'func' || expr.distinct) {
+          allFast = false;
+          break;
+        }
+        if (
+          expr.name === 'COUNT' &&
+          (expr.args.length === 0 ||
+            expr.args[0].kind === 'star' ||
+            (expr.args[0].kind === 'literal' && expr.args[0].value !== null))
+        ) {
+          fastVals.push(ctx.getCachedRowCount(master.name, master.rootpage));
+          fastCols.push(item.alias ?? defaultColumnLabel(expr, i));
+        } else if (
+          (expr.name === 'MIN' || expr.name === 'MAX') &&
+          expr.args.length === 1 &&
+          expr.args[0].kind === 'column' &&
+          !ctx.tableCache.has(key)
+        ) {
+          const colName = expr.args[0].name;
+          const colInfo = colInfos.find((c) => c.name.toLowerCase() === colName.toLowerCase());
+          if (!colInfo) {
+            allFast = false;
+            break;
+          }
+          const isMax = expr.name === 'MAX';
+          let extremeVal: CellValue | undefined;
+          if (colInfo.cid === rowidAliasIdx) {
+            extremeVal = findTableRowidExtreme(
+              ctx.rawBytes,
+              ctx.header,
+              master.rootpage,
+              isMax
+            );
+          } else {
+            const idxRoot = ctx.getIndexRootPage(master.name, colInfo.name);
+            if (idxRoot !== null) {
+              extremeVal = findIndexKeyExtreme(ctx.rawBytes, ctx.header, idxRoot, isMax);
+            }
+          }
+          if (extremeVal === undefined) {
+            allFast = false;
+            break;
+          }
+          fastVals.push(extremeVal);
+          fastCols.push(item.alias ?? defaultColumnLabel(expr, i));
+        } else {
+          allFast = false;
+          break;
+        }
+      }
+
+      if (allFast) {
+        const offset = skipOrderAndLimit ? 0 : (stmt.offset ?? 0);
+        const limit = skipOrderAndLimit ? undefined : stmt.limit;
+        const empty = offset >= 1 || (limit !== undefined && limit <= 0);
+        return {
+          columns: fastCols,
+          values: empty ? [] : [fastVals],
+          executionTimeMs: performance.now() - start,
+        };
+      }
+    }
+  }
+
+  const execSubquery: SubqueryExecutor = (q, nextOuterScope) =>
+    executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
+  const { sources, expandedItems, needsAggregation, tuples, singleTableRows, streamSingleTable } =
+    ctx.prepareSelectTuples(stmt, execSubquery, externalKeyFilters, undefined, outerScope);
+
+  const outputAliases = new Map<string, number>();
+  expandedItems.forEach((item, i) => {
+    outputAliases.set(item.label.toLowerCase(), i);
+  });
+
+  const winNodes: WinExprNode[] = [];
+  for (const item of expandedItems) collectWinNodes(item.expr, winNodes);
+  for (const ord of stmt.orderBy) collectWinNodes(ord.expr, winNodes);
+  const hasWindows = winNodes.length > 0;
+  const winSlotMap = hasWindows ? new Map<WinExprNode, number>() : undefined;
+  if (winSlotMap) {
+    winNodes.forEach((node, idx) => winSlotMap.set(node, idx));
+  }
+
+  let projected: ProjectedEntry[] = [];
+
+  if (needsAggregation) {
+    const aggOutcome = executeAggregatedSelect({
+      stmt,
+      start,
+      skipOrderAndLimit,
+      sources,
+      expandedItems,
+      outputAliases,
+      tuples,
+      singleTableRows,
+      streamSingleTable,
+      winNodes,
+      hasWindows,
+      winSlotMap,
+      execSubquery,
+      outerScope,
+    });
+    if (aggOutcome.kind === 'direct') {
+      return aggOutcome.result;
+    }
+    projected = aggOutcome.projected;
+  } else {
+    const itemFns = expandedItems.map((item) =>
+      compileTupleExpr(item.expr, sources, undefined, undefined, execSubquery, outerScope, winSlotMap)
+    );
+    const numItems = itemFns.length;
+
+    // Fast path 1: Streaming single-table DISTINCT directly from B-Tree bytes
+    if (!hasWindows && stmt.distinct && streamSingleTable !== undefined) {
+      const distinctRows: CellValue[][] = [];
+      const distinctEntries: ProjectedEntry[] = [];
+      const needOrderEntries = !skipOrderAndLimit && stmt.orderBy.length > 0;
+      const tmpTuple: RowTuple = [null];
+
+      if (numItems === 1) {
+        const expr0 = expandedItems[0].expr;
+        let directCol0 = -1;
+        if (expr0.kind === 'column') {
+          const ref = resolveColumnRef(expr0.table, expr0.name, sources);
+          if (ref && ref.kind === 'source' && ref.srcIdx === 0) directCol0 = ref.colIdx;
+        }
+        const fn0 = directCol0 >= 0 ? null : itemFns[0];
+        const seen = new Set<CellValue>();
+        streamSingleTable((row) => {
+          const v = directCol0 >= 0 ? row[directCol0] : ((tmpTuple[0] = row), fn0!(tmpTuple));
+          const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+          if (seen.has(key)) return;
+          seen.add(key);
+          if (needOrderEntries) distinctEntries.push({ values: [v], tuple: [row.slice()] });
+          else distinctRows.push([v]);
+        });
+      } else {
+        const rootMap = new Map<CellValue, unknown>();
+        const lastIdx = numItems - 1;
+        streamSingleTable((row) => {
+          tmpTuple[0] = row;
+          const values = new Array<CellValue>(numItems);
+          for (let c = 0; c < numItems; c++) values[c] = itemFns[c](tmpTuple, values);
+          let curMap = rootMap;
+          for (let c = 0; c < lastIdx; c++) {
+            const v = values[c];
+            const k: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            let nextMap = curMap.get(k) as Map<CellValue, unknown> | undefined;
+            if (!nextMap) {
+              nextMap = new Map<CellValue, unknown>();
+              curMap.set(k, nextMap);
+            }
+            curMap = nextMap;
+          }
+          const lv = values[lastIdx];
+          const lk: CellValue = lv instanceof Uint8Array ? `__blob__:${bytesToHex(lv)}` : lv;
+          if (curMap.has(lk)) return;
+          curMap.set(lk, 1);
+          if (needOrderEntries) distinctEntries.push({ values, tuple: [row.slice()] });
+          else distinctRows.push(values);
+        });
+      }
+
+      if (!needOrderEntries) {
+        let outRows = distinctRows;
+        if (!skipOrderAndLimit) {
+          const offset = stmt.offset ?? 0;
+          if (stmt.limit !== undefined) outRows = outRows.slice(offset, offset + stmt.limit);
+          else if (offset > 0) outRows = outRows.slice(offset);
+        }
+        return {
+          columns: expandedItems.map((i) => i.label),
+          values: outRows,
+          executionTimeMs: performance.now() - start,
+        };
+      }
+
+      const ordFns = stmt.orderBy.map((ord) => ({
+        fn: compileTupleExpr(ord.expr, sources, outputAliases, undefined, execSubquery, outerScope),
+        direction: ord.direction,
+        collation: resolveOrderCollation(ord, sources, expandedItems, outputAliases),
+      }));
+      distinctEntries.sort((a, b) => {
+        for (let i = 0; i < ordFns.length; i++) {
+          const o = ordFns[i];
+          const cmp = compareValues(o.fn(a.tuple, a.values), o.fn(b.tuple, b.values), o.collation);
+          if (cmp !== 0) return o.direction === 'DESC' ? -cmp : cmp;
+        }
+        return 0;
+      });
+      const offset = stmt.offset ?? 0;
+      const sliced =
+        stmt.limit !== undefined
+          ? distinctEntries.slice(offset, offset + stmt.limit)
+          : offset > 0
+            ? distinctEntries.slice(offset)
+            : distinctEntries;
+      return {
+        columns: expandedItems.map((i) => i.label),
+        values: sliced.map((e) => e.values),
+        executionTimeMs: performance.now() - start,
+      };
+    }
+
+    // Fast path 2: no ORDER BY and no DISTINCT -> slice tuples BEFORE projecting
+    if (!hasWindows && !stmt.distinct && (skipOrderAndLimit || stmt.orderBy.length === 0)) {
+      let startIdx = 0;
+      let endIdx = tuples.length;
+      if (!skipOrderAndLimit) {
+        const offset = stmt.offset ?? 0;
+        if (offset > 0) startIdx = Math.min(offset, tuples.length);
+        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, tuples.length);
+      }
+      const count = Math.max(0, endIdx - startIdx);
+      const outRows = new Array<CellValue[]>(count);
+      for (let i = 0; i < count; i++) {
+        const t = tuples[startIdx + i];
+        const values = new Array<CellValue>(numItems);
+        for (let c = 0; c < numItems; c++) {
+          values[c] = itemFns[c](t, values);
+        }
+        outRows[i] = values;
+      }
+      return {
+        columns: expandedItems.map((i) => i.label),
+        values: outRows,
+        executionTimeMs: performance.now() - start,
+      };
+    }
+
+    // Fast path 3: Bounded Top-K binary heap for ORDER BY ... LIMIT N [OFFSET M] (O(N log K))
+    if (!hasWindows && !stmt.distinct && !skipOrderAndLimit && stmt.orderBy.length > 0 && stmt.limit !== undefined) {
+      const offset = stmt.offset ?? 0;
+      const limit = stmt.limit;
+      if (limit <= 0 || offset >= tuples.length) {
+        return {
+          columns: expandedItems.map((i) => i.label),
+          values: [],
+          executionTimeMs: performance.now() - start,
+        };
+      }
+      const k = Math.min(tuples.length, offset + limit);
+      if (k > 0 && k <= 5000 && k * 4 < tuples.length) {
+        const ordCompiled = stmt.orderBy.map((ord) => {
+          let targetExpr = ord.expr;
+          if (targetExpr.kind === 'column' && !targetExpr.table) {
+            const outIdx = outputAliases.get(targetExpr.name.toLowerCase());
+            if (outIdx !== undefined) targetExpr = expandedItems[outIdx].expr;
+          }
+          let directSrc = -1;
+          let directCol = -1;
+          if (targetExpr.kind === 'column') {
+            const ref = resolveColumnRef(targetExpr.table, targetExpr.name, sources);
+            if (ref && ref.kind === 'source') {
+              directSrc = ref.srcIdx;
+              directCol = ref.colIdx;
+            }
+          }
+          return {
+            fn:
+              directSrc >= 0
+                ? null
+                : compileTupleExpr(targetExpr, sources, undefined, undefined, execSubquery, outerScope),
+            directSrc,
+            directCol,
+            desc: ord.direction === 'DESC',
+            collation: resolveOrderCollation(ord, sources, expandedItems, outputAliases),
+          };
+        });
+
+        const heap = new Int32Array(k);
+        for (let i = 0; i < k; i++) heap[i] = i;
+
+        if (ordCompiled.length === 1) {
+          const o0 = ordCompiled[0];
+          const dSrc = o0.directSrc;
+          const dCol = o0.directCol;
+          const oFn = o0.fn;
+          const desc = o0.desc;
+          const collation = o0.collation;
+          const getVal = (idx: number): CellValue => {
+            const t = tuples[idx];
+            if (dSrc >= 0) {
+              const r = t[dSrc];
+              return r !== null ? r[dCol] : null;
+            }
+            return oFn!(t);
+          };
+          const cmpIdx = (ia: number, ib: number): number => {
+            const c = compareValues(getVal(ia), getVal(ib), collation);
+            const sc = desc ? -c : c;
+            return sc !== 0 ? sc : ia - ib;
+          };
+          const siftDown = (startPos: number) => {
+            let pos = startPos;
+            while (true) {
+              const left = (pos << 1) + 1;
+              if (left >= k) break;
+              const right = left + 1;
+              let largest = pos;
+              if (cmpIdx(heap[left], heap[largest]) > 0) largest = left;
+              if (right < k && cmpIdx(heap[right], heap[largest]) > 0) largest = right;
+              if (largest === pos) break;
+              const tmp = heap[pos];
+              heap[pos] = heap[largest];
+              heap[largest] = tmp;
+              pos = largest;
+            }
+          };
+          for (let i = (k >>> 1) - 1; i >= 0; i--) siftDown(i);
+          let rootIdx = heap[0];
+          let rootVal = getVal(rootIdx);
+          const nTuples = tuples.length;
+          for (let i = k; i < nTuples; i++) {
+            const candVal = getVal(i);
+            const c = compareValues(candVal, rootVal, collation);
+            const sc = desc ? -c : c;
+            if (sc < 0) {
+              heap[0] = i;
+              siftDown(0);
+              rootIdx = heap[0];
+              rootVal = getVal(rootIdx);
+            }
+          }
+          const winners = Array.from(heap);
+          winners.sort(cmpIdx);
+          const sliceEnd = Math.min(winners.length, offset + limit);
+          const outRows = new Array<CellValue[]>(Math.max(0, sliceEnd - offset));
+          for (let i = offset; i < sliceEnd; i++) {
+            const t = tuples[winners[i]];
+            const values = new Array<CellValue>(numItems);
+            for (let c = 0; c < numItems; c++) values[c] = itemFns[c](t, values);
+            outRows[i - offset] = values;
+          }
+          return {
+            columns: expandedItems.map((i) => i.label),
+            values: outRows,
+            executionTimeMs: performance.now() - start,
+          };
+        } else {
+          const ordLen = ordCompiled.length;
+          const cmpIdx = (ia: number, ib: number): number => {
+            const ta = tuples[ia];
+            const tb = tuples[ib];
+            for (let o = 0; o < ordLen; o++) {
+              const spec = ordCompiled[o];
+              const va = spec.directSrc >= 0 ? (ta[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(ta);
+              const vb = spec.directSrc >= 0 ? (tb[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(tb);
+              const c = compareValues(va, vb, spec.collation);
+              if (c !== 0) return spec.desc ? -c : c;
+            }
+            return ia - ib;
+          };
+          const siftDown = (startPos: number) => {
+            let pos = startPos;
+            while (true) {
+              const left = (pos << 1) + 1;
+              if (left >= k) break;
+              const right = left + 1;
+              let largest = pos;
+              if (cmpIdx(heap[left], heap[largest]) > 0) largest = left;
+              if (right < k && cmpIdx(heap[right], heap[largest]) > 0) largest = right;
+              if (largest === pos) break;
+              const tmp = heap[pos];
+              heap[pos] = heap[largest];
+              heap[largest] = tmp;
+              pos = largest;
+            }
+          };
+          for (let i = (k >>> 1) - 1; i >= 0; i--) siftDown(i);
+          const nTuples = tuples.length;
+          for (let i = k; i < nTuples; i++) {
+            if (cmpIdx(i, heap[0]) < 0) {
+              heap[0] = i;
+              siftDown(0);
+            }
+          }
+          const winners = Array.from(heap);
+          winners.sort(cmpIdx);
+          const sliceEnd = Math.min(winners.length, offset + limit);
+          const outRows = new Array<CellValue[]>(Math.max(0, sliceEnd - offset));
+          for (let i = offset; i < sliceEnd; i++) {
+            const t = tuples[winners[i]];
+            const values = new Array<CellValue>(numItems);
+            for (let c = 0; c < numItems; c++) values[c] = itemFns[c](t, values);
+            outRows[i - offset] = values;
+          }
+          return {
+            columns: expandedItems.map((i) => i.label),
+            values: outRows,
+            executionTimeMs: performance.now() - start,
+          };
+        }
+      }
+    }
+
+    if (hasWindows) {
+      const winEntries = tuples.map((t) => ({ tuple: t }));
+      const winValsPerRow = evaluateWindowNodes(
+        winNodes,
+        stmt.windows,
+        winEntries,
+        sources,
+        execSubquery,
+        outerScope
+      );
+      projected = new Array<ProjectedEntry>(tuples.length);
+      for (let i = 0; i < tuples.length; i++) {
+        const t = tuples[i];
+        const wv = winValsPerRow[i];
+        const values = new Array<CellValue>(numItems);
+        for (let c = 0; c < numItems; c++) {
+          values[c] = itemFns[c](t, values, undefined, wv);
+        }
+        projected[i] = { values, tuple: t, winVals: wv };
+      }
+    } else {
+      projected = new Array<ProjectedEntry>(tuples.length);
+      for (let i = 0; i < tuples.length; i++) {
+        const t = tuples[i];
+        const values = new Array<CellValue>(numItems);
+        for (let c = 0; c < numItems; c++) {
+          values[c] = itemFns[c](t, values);
+        }
+        projected[i] = { values, tuple: t };
+      }
+    }
+
+    if (!skipOrderAndLimit && stmt.orderBy.length > 0) {
+      const ordFns = stmt.orderBy.map((ord) => ({
+        fn: compileTupleExpr(ord.expr, sources, outputAliases, undefined, execSubquery, outerScope, winSlotMap),
+        direction: ord.direction,
+        collation: resolveOrderCollation(ord, sources, expandedItems, outputAliases),
+      }));
+      projected.sort((a, b) => {
+        for (let i = 0; i < ordFns.length; i++) {
+          const o = ordFns[i];
+          const va = o.fn(a.tuple, a.values, undefined, a.winVals);
+          const vb = o.fn(b.tuple, b.values, undefined, b.winVals);
+          const cmp = compareValues(va, vb, o.collation);
+          if (cmp !== 0) return o.direction === 'DESC' ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+  }
+
+  if (stmt.distinct && projected.length > 1) {
+    const numCols = expandedItems.length;
+    const deduped: ProjectedEntry[] = [];
+    if (numCols === 1) {
+      const seen = new Set<CellValue>();
+      for (let i = 0; i < projected.length; i++) {
+        const entry = projected[i];
+        const v = entry.values[0];
+        const k: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+        if (!seen.has(k)) {
+          seen.add(k);
+          deduped.push(entry);
+        }
+      }
+    } else if (numCols > 1) {
+      const rootMap = new Map<CellValue, unknown>();
+      const lastIdx = numCols - 1;
+      for (let i = 0; i < projected.length; i++) {
+        const entry = projected[i];
+        const vals = entry.values;
+        let curMap = rootMap;
+        for (let c = 0; c < lastIdx; c++) {
+          const v = vals[c];
+          const k: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+          let nextMap = curMap.get(k) as Map<CellValue, unknown> | undefined;
+          if (!nextMap) {
+            nextMap = new Map<CellValue, unknown>();
+            curMap.set(k, nextMap);
+          }
+          curMap = nextMap;
+        }
+        const lv = vals[lastIdx];
+        const lk: CellValue = lv instanceof Uint8Array ? `__blob__:${bytesToHex(lv)}` : lv;
+        if (!curMap.has(lk)) {
+          curMap.set(lk, 1);
+          deduped.push(entry);
+        }
+      }
+    }
+    projected = deduped;
+  }
+
+  if (!skipOrderAndLimit) {
+    const offset = stmt.offset ?? 0;
+    if (stmt.limit !== undefined) {
+      projected = projected.slice(offset, offset + stmt.limit);
+    } else if (offset > 0) {
+      projected = projected.slice(offset);
+    }
+  }
+
+  return {
+    columns: expandedItems.map((i) => i.label),
+    values: projected.map((p) => p.values),
+    executionTimeMs: performance.now() - start,
+  };
+}

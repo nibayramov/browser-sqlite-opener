@@ -2,8 +2,8 @@ import { expect } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/sqlQueryEngine';
-import type { CellValue, QueryResult } from '../src/types/sqlite';
+import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import type { CellValue, QueryResult } from '../src/lib/sqlite/core/types';
 
 export function loadPublicDbBytes(filename: 'test.sqlite' | 'northwind.db'): Uint8Array {
   const dbPath = join(import.meta.dir, '..', 'public', filename);

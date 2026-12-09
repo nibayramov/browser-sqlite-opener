@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createDualDb } from './helpers';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/sqlQueryEngine';
+import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
 
 describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row values', () => {
   test('NULL-safe IS, IS NOT, IS DISTINCT FROM, IS NOT DISTINCT FROM', () => {

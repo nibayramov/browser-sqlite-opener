@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/sqlQueryEngine';
+import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
 
 const dbPath = join(import.meta.dir, '..', 'public', 'test.sqlite');
 const rawBytes = new Uint8Array(readFileSync(dbPath));

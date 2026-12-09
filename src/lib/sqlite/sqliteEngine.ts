@@ -1,5 +1,7 @@
-import type { CellValue, ColumnInfo, QueryResult, SchemaItem } from '../../types/sqlite';
-import { CustomSqliteDatabase } from './sqlQueryEngine';
+import type { CellValue, ColumnInfo, QueryResult, SchemaItem } from './core/types';
+import { selectTopKRowIndices } from './core/topKHeap';
+import { compareCellForSort } from './core/values';
+import { CustomSqliteDatabase } from './engine/database';
 
 export { CustomSqliteDatabase as SqliteDatabase };
 
@@ -29,93 +31,6 @@ interface PageIndexCacheEntry {
 }
 
 const pageIndexCache = new WeakMap<CustomSqliteDatabase, PageIndexCacheEntry>();
-
-function compareCellForSort(va: CellValue, vb: CellValue, desc: boolean): number {
-  if (va === vb) return 0;
-  if (va === null) return desc ? 1 : -1;
-  if (vb === null) return desc ? -1 : 1;
-  let cmp = 0;
-  if (typeof va === 'number' && typeof vb === 'number') {
-    cmp = va < vb ? -1 : 1;
-  } else if (typeof va === 'string' && typeof vb === 'string') {
-    cmp = va < vb ? -1 : 1;
-  } else {
-    const sa = String(va);
-    const sb = String(vb);
-    cmp = sa < sb ? -1 : sa > sb ? 1 : 0;
-  }
-  return desc ? -cmp : cmp;
-}
-
-/**
- * Bounded Top-K selection over row indices using a size-K max-heap (O(N log K)).
- * Returns the sorted [offset, offset + limit) slice of row indices with stable tie-breaking.
- */
-function selectTopKRowIndices(
-  rows: CellValue[][],
-  sourceIndices: number[] | null,
-  colIdx: number,
-  desc: boolean,
-  offset: number,
-  limit: number
-): number[] {
-  const total = sourceIndices ? sourceIndices.length : rows.length;
-  const k = Math.min(total, offset + limit);
-  if (k <= 0 || offset >= total) return [];
-
-  const heap = new Int32Array(k);
-  const cmpIdx = (ia: number, ib: number): number => {
-    const c = compareCellForSort(rows[ia][colIdx], rows[ib][colIdx], desc);
-    return c !== 0 ? c : ia - ib;
-  };
-
-  // Fill initial heap with first k indices
-  for (let i = 0; i < k; i++) {
-    heap[i] = sourceIndices ? sourceIndices[i] : i;
-  }
-
-  // Heapify into max-heap (worst of top-k at heap[0])
-  const siftDown = (start: number) => {
-    let pos = start;
-    while (true) {
-      const left = (pos << 1) + 1;
-      if (left >= k) break;
-      const right = left + 1;
-      let largest = pos;
-      if (cmpIdx(heap[left], heap[largest]) > 0) largest = left;
-      if (right < k && cmpIdx(heap[right], heap[largest]) > 0) largest = right;
-      if (largest === pos) break;
-      const tmp = heap[pos];
-      heap[pos] = heap[largest];
-      heap[largest] = tmp;
-      pos = largest;
-    }
-  };
-
-  for (let i = (k >>> 1) - 1; i >= 0; i--) {
-    siftDown(i);
-  }
-
-  let rootIdx = heap[0];
-  let rootVal = rows[rootIdx][colIdx];
-
-  for (let i = k; i < total; i++) {
-    const candIdx = sourceIndices ? sourceIndices[i] : i;
-    const candVal = rows[candIdx][colIdx];
-    const c = compareCellForSort(candVal, rootVal, desc);
-    if (c < 0 || (c === 0 && candIdx < rootIdx)) {
-      heap[0] = candIdx;
-      siftDown(0);
-      rootIdx = heap[0];
-      rootVal = rows[rootIdx][colIdx];
-    }
-  }
-
-  // Sort the K winners in ascending final order
-  const winners = Array.from(heap);
-  winners.sort(cmpIdx);
-  return winners.slice(offset, offset + limit);
-}
 
 export function queryTablePage(
   db: CustomSqliteDatabase,

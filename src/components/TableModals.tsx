@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import type { CellValue, ColumnInfo, NewColumnDraft } from '../types/sqlite';
+import type { CellValue, ColumnInfo, NewColumnDraft } from '../lib/sqlite/core/types';
 
 const SQLITE_TYPES = ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB'];
 

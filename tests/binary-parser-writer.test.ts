@@ -1,27 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { parseSqliteHeader } from '../src/lib/sqlite/binary/header';
 import {
-  countTableBTreeRows,
-  decodeRecord,
   findIndexKeyExtreme,
-  findRowByRowid,
   findRowidsByIndexKey,
   findRowidsByIndexRange,
+} from '../src/lib/sqlite/binary/indexBTree';
+import { decodeRecord, encodeRecord } from '../src/lib/sqlite/binary/recordCodec';
+import {
+  countTableBTreeRows,
+  findRowByRowid,
   findRowsByRowidRange,
-  getRowidAliasIndex,
-  parseCreateTableColumns,
-  parseSqliteHeader,
   readSqliteMaster,
   readTableBTree,
   readTableBTreeSlice,
   readTableBTreeSliceReverse,
-  readVarint,
-} from '../src/lib/sqlite/sqliteParser';
-import {
-  encodeRecord,
-  encodeVarint,
-  serializeSqliteDatabase,
-} from '../src/lib/sqlite/sqliteWriter';
+} from '../src/lib/sqlite/binary/tableBTree';
+import { encodeVarint, readVarint } from '../src/lib/sqlite/binary/varint';
+import { serializeSqliteDatabase } from '../src/lib/sqlite/binary/writer';
+import { getRowidAliasIndex } from '../src/lib/sqlite/schema/constraints';
+import { parseCreateTableColumns } from '../src/lib/sqlite/schema/ddlParser';
 import { createCustomFromNative } from './helpers';
 
 describe('Binary SQLite3 parser and writer', () => {

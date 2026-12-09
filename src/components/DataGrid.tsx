@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { CellValue, ColumnInfo, QueryResult } from '../types/sqlite';
+import type { CellValue, ColumnInfo, QueryResult } from '../lib/sqlite/core/types';
 import { exportAsCsv, exportAsJson } from '../lib/exportUtils';
 
 interface DataGridProps {

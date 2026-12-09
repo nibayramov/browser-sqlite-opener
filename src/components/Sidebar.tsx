@@ -12,7 +12,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { SchemaItem } from '../types/sqlite';
+import type { SchemaItem } from '../lib/sqlite/core/types';
 
 interface SidebarProps {
   schema: SchemaItem[];

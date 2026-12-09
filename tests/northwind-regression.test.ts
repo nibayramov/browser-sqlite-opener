@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/sqlQueryEngine';
+import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
 import { loadPublicDbBytes, normalizeRows } from './helpers';
 
 describe('Northwind real-world database regression suite', () => {

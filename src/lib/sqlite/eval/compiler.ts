@@ -1,0 +1,753 @@
+import type { CellValue } from '../core/types';
+import type { CompiledExprFn, CompiledSource, RowScope, RowTuple } from '../core/types';
+import {
+  castSqliteValue,
+  compareValues,
+  evalRowValueCompare,
+  fromInt64,
+  isTruthy,
+  sqliteBitShiftLeft,
+  sqliteBitShiftRight,
+  toInt64,
+} from '../core/values';
+import type { Expr } from '../sql/ast';
+import {
+  buildRowScope,
+  collectExprSources,
+  evalExpr,
+  getExprCollation,
+  isAggregateFunc,
+  isConstantExpr,
+  lookupColumn,
+  resolveColumnRef,
+  resolveComparisonCollation,
+  subqueryNeedsOuter,
+  type AggExprNode,
+  type SubqueryExecutor,
+} from './expressions';
+import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
+import type { WinExprNode } from './windows';
+
+export type RowNumFn = (row: CellValue[]) => number | null;
+
+export function compileRowArithNode(expr: Expr, srcIdx: number, sources: CompiledSource[]): RowNumFn | null {
+  if (expr.kind === 'literal') {
+    if (typeof expr.value !== 'number') return null;
+    const v = expr.value;
+    return () => v;
+  }
+  if (expr.kind === 'column') {
+    const ref = resolveColumnRef(expr.table, expr.name, sources);
+    if (!ref || ref.kind !== 'source' || ref.srcIdx !== srcIdx) return null;
+    const ci = ref.colIdx;
+    return (row) => {
+      const v = row[ci];
+      return v === null ? null : (v as number);
+    };
+  }
+  if (expr.kind === 'unary' && (expr.op === '-' || expr.op === '+')) {
+    const inner = compileRowArithNode(expr.expr, srcIdx, sources);
+    if (!inner) return null;
+    if (expr.op === '+') return inner;
+    return (row) => {
+      const v = inner(row);
+      return v === null ? null : -v;
+    };
+  }
+  if (expr.kind === 'binary' && (expr.op === '+' || expr.op === '-' || expr.op === '*' || expr.op === '/')) {
+    const op = expr.op;
+    // Ultra-fast pattern: (((colA * colB) * (k - colC)) / k1) * k2
+    if (
+      op === '*' &&
+      expr.right.kind === 'literal' &&
+      typeof expr.right.value === 'number' &&
+      expr.left.kind === 'binary' &&
+      expr.left.op === '/' &&
+      expr.left.right.kind === 'literal' &&
+      typeof expr.left.right.value === 'number' &&
+      expr.left.right.value !== 0
+    ) {
+      const k2 = expr.right.value;
+      const invK1 = 1 / expr.left.right.value;
+      const inner = compileRowArithNode(expr.left.left, srcIdx, sources);
+      if (inner) {
+        return (row) => {
+          const v = inner(row);
+          return v === null ? null : (v * invK1) * k2;
+        };
+      }
+    }
+    // Ultra-fast pattern: (colA * colB) * (k - colC)
+    if (
+      op === '*' &&
+      expr.left.kind === 'binary' &&
+      expr.left.op === '*' &&
+      expr.left.left.kind === 'column' &&
+      expr.left.right.kind === 'column' &&
+      expr.right.kind === 'binary' &&
+      expr.right.op === '-' &&
+      expr.right.left.kind === 'literal' &&
+      typeof expr.right.left.value === 'number' &&
+      expr.right.right.kind === 'column'
+    ) {
+      const rA = resolveColumnRef(expr.left.left.table, expr.left.left.name, sources);
+      const rB = resolveColumnRef(expr.left.right.table, expr.left.right.name, sources);
+      const rC = resolveColumnRef(expr.right.right.table, expr.right.right.name, sources);
+      if (
+        rA?.kind === 'source' && rA.srcIdx === srcIdx &&
+        rB?.kind === 'source' && rB.srcIdx === srcIdx &&
+        rC?.kind === 'source' && rC.srcIdx === srcIdx
+      ) {
+        const cA = rA.colIdx, cB = rB.colIdx, cC = rC.colIdx, k = expr.right.left.value;
+        return (row) => {
+          const a = row[cA]; const b = row[cB]; const c = row[cC];
+          return a === null || b === null || c === null
+            ? null
+            : (a as number) * (b as number) * (k - (c as number));
+        };
+      }
+    }
+    const lFn = compileRowArithNode(expr.left, srcIdx, sources);
+    const rFn = compileRowArithNode(expr.right, srcIdx, sources);
+    if (!lFn || !rFn) return null;
+    if (op === '+') return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null ? null : l + r; };
+    if (op === '-') return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null ? null : l - r; };
+    if (op === '*') return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null ? null : l * r; };
+    return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null || r === 0 ? null : l / r; };
+  }
+  return null;
+}
+
+export function tryCompileSingleSourceRowArith(
+  expr: Expr,
+  sources: CompiledSource[]
+): { srcIdx: number; rowFn: RowNumFn } | null {
+  if (expr.kind !== 'binary' || !['+', '-', '*', '/'].includes(expr.op)) return null;
+  const refs = collectExprSources(expr, sources);
+  if (refs.size !== 1) return null;
+  const [srcIdx] = refs;
+  if (srcIdx < 0) return null;
+  const rowFn = compileRowArithNode(expr, srcIdx, sources);
+  if (!rowFn) return null;
+  return { srcIdx, rowFn };
+}
+
+export function compileTupleExpr(
+  expr: Expr,
+  sources: CompiledSource[],
+  outputAliases?: Map<string, number>,
+  aggSlotMap?: Map<AggExprNode, number>,
+  execSubquery?: SubqueryExecutor,
+  outerScope?: RowScope,
+  winSlotMap?: Map<WinExprNode, number>
+): CompiledExprFn {
+  if (isConstantExpr(expr)) {
+    const constVal = evalExpr(expr, {}, undefined, execSubquery);
+    return () => constVal;
+  }
+
+  switch (expr.kind) {
+    case 'literal': {
+      const v = expr.value;
+      return () => v;
+    }
+
+    case 'star':
+      return () => 1;
+
+    case 'subquery': {
+      if (!execSubquery) return () => null;
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+        const q = expr.query;
+        return (t) => {
+          const scope = buildRowScope(sources, t, outerScope);
+          const res = execSubquery(q, scope);
+          return res.values[0]?.[0] ?? null;
+        };
+      }
+      const res = execSubquery(expr.query, outerScope);
+      const val = res.values[0]?.[0] ?? null;
+      return () => val;
+    }
+
+    case 'exists': {
+      if (!execSubquery) return () => 0;
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+        const q = expr.query;
+        return (t) => {
+          const scope = buildRowScope(sources, t, outerScope);
+          const res = execSubquery(q, scope);
+          return res.values.length > 0 ? 1 : 0;
+        };
+      }
+      const res = execSubquery(expr.query, outerScope);
+      const val = res.values.length > 0 ? 1 : 0;
+      return () => val;
+    }
+
+    case 'inSubquery': {
+      const neg = expr.negated;
+      if (!execSubquery) return () => (neg ? 1 : 0);
+      if (expr.expr.kind === 'rowValue') {
+        const lhsFns = expr.expr.items.map((it) =>
+          compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+        );
+        const lhsCollations = expr.expr.items.map((it) => getExprCollation(it, sources) ?? 'BINARY');
+        if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+          const q = expr.query;
+          return (t, o, a) => {
+            const scope = buildRowScope(sources, t, outerScope);
+            const res = execSubquery(q, scope);
+            if (res.values.length === 0) return neg ? 1 : 0;
+            const lhs = lhsFns.map((fn) => fn(t, o, a));
+            let hasNull = false;
+            for (let i = 0; i < res.values.length; i++) {
+              const cmp = evalRowValueCompare('=', lhs, res.values[i], lhsCollations);
+              if (cmp === 1) return neg ? 0 : 1;
+              if (cmp === null) hasNull = true;
+            }
+            if (hasNull) return null;
+            return neg ? 1 : 0;
+          };
+        }
+        const res = execSubquery(expr.query, outerScope);
+        if (res.values.length === 0) return () => (neg ? 1 : 0);
+        return (t, o, a) => {
+          const lhs = lhsFns.map((fn) => fn(t, o, a));
+          let hasNull = false;
+          for (let i = 0; i < res.values.length; i++) {
+            const cmp = evalRowValueCompare('=', lhs, res.values[i], lhsCollations);
+            if (cmp === 1) return neg ? 0 : 1;
+            if (cmp === null) hasNull = true;
+          }
+          if (hasNull) return null;
+          return neg ? 1 : 0;
+        };
+      }
+      const valFn = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const valCollation = getExprCollation(expr.expr, sources) ?? 'BINARY';
+      if (subqueryNeedsOuter(expr.query, sources, !!outerScope)) {
+        const q = expr.query;
+        return (t, o, a) => {
+          const scope = buildRowScope(sources, t, outerScope);
+          const res = execSubquery(q, scope);
+          if (res.values.length === 0) return neg ? 1 : 0;
+          const v = valFn(t, o, a);
+          if (v === null) return null;
+          let hasNull = false;
+          for (let i = 0; i < res.values.length; i++) {
+            const cv = res.values[i][0];
+            if (cv === null || cv === undefined) {
+              hasNull = true;
+            } else if (compareValues(v, cv, valCollation) === 0) {
+              return neg ? 0 : 1;
+            }
+          }
+          if (hasNull) return null;
+          return neg ? 1 : 0;
+        };
+      }
+      const res = execSubquery(expr.query, outerScope);
+      if (res.values.length === 0) return () => (neg ? 1 : 0);
+      if (valCollation !== 'BINARY') {
+        const vals = res.values.map((r) => r[0]);
+        return (t, o, a) => {
+          const v = valFn(t, o, a);
+          if (v === null) return null;
+          let hasNull = false;
+          for (let i = 0; i < vals.length; i++) {
+            const cv = vals[i];
+            if (cv === null || cv === undefined) hasNull = true;
+            else if (compareValues(v, cv, valCollation) === 0) return neg ? 0 : 1;
+          }
+          if (hasNull) return null;
+          return neg ? 1 : 0;
+        };
+      }
+      const valueSet = new Set<CellValue>();
+      let hasNull = false;
+      for (let i = 0; i < res.values.length; i++) {
+        const cv = res.values[i][0];
+        if (cv === null || cv === undefined) hasNull = true;
+        else valueSet.add(cv);
+      }
+      return (t, o, a) => {
+        const v = valFn(t, o, a);
+        if (v === null) return null;
+        if (valueSet.has(v)) return neg ? 0 : 1;
+        if (hasNull) return null;
+        return neg ? 1 : 0;
+      };
+    }
+
+    case 'column': {
+      const ref = resolveColumnRef(expr.table, expr.name, sources, outputAliases);
+      if (!ref) {
+        if (outerScope) {
+          const outerVal = lookupColumn(outerScope, expr.table, expr.name);
+          return () => outerVal;
+        }
+        return () => null;
+      }
+      if (ref.kind === 'output') {
+        const oi = ref.outIdx;
+        return (_t, outVals) => (outVals ? outVals[oi] : null);
+      }
+      const si = ref.srcIdx;
+      const ci = ref.colIdx;
+      return (tuple) => {
+        const row = tuple[si];
+        return row !== null ? row[ci] : null;
+      };
+    }
+
+    case 'unary': {
+      const inner = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      if (expr.op === 'NOT') {
+        return (t, o, a) => {
+          const v = inner(t, o, a);
+          return v === null ? null : isTruthy(v) ? 0 : 1;
+        };
+      }
+      if (expr.op === '~') {
+        return (t, o, a) => {
+          const v = inner(t, o, a);
+          return v === null ? null : fromInt64(~toInt64(v));
+        };
+      }
+      const isNeg = expr.op === '-';
+      return (t, o, a) => {
+        const v = inner(t, o, a);
+        if (v === null) return null;
+        const num = Number(v);
+        return isNeg ? -num : num;
+      };
+    }
+
+    case 'isNull': {
+      const inner = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const neg = expr.negated;
+      return (t, o, a) => {
+        const isN = inner(t, o, a) === null;
+        return (neg ? !isN : isN) ? 1 : 0;
+      };
+    }
+
+    case 'between': {
+      const valFn = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const loFn = compileTupleExpr(expr.low, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const hiFn = compileTupleExpr(expr.high, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const loCollation = resolveComparisonCollation(expr.expr, expr.low, sources);
+      const hiCollation = resolveComparisonCollation(expr.expr, expr.high, sources);
+      const neg = expr.negated;
+      return (t, o, a) => {
+        const v = valFn(t, o, a);
+        const lo = loFn(t, o, a);
+        const hi = hiFn(t, o, a);
+        if (v === null || lo === null || hi === null) return null;
+        const inRange = compareValues(v, lo, loCollation) >= 0 && compareValues(v, hi, hiCollation) <= 0;
+        return (neg ? !inRange : inRange) ? 1 : 0;
+      };
+    }
+
+    case 'inList': {
+      const neg = expr.negated;
+      if (expr.expr.kind === 'rowValue') {
+        const lhsFns = expr.expr.items.map((it) =>
+          compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+        );
+        const listTupleFns = expr.list.map((cand) => {
+          if (cand.kind === 'rowValue') {
+            const cFns = cand.items.map((it) =>
+              compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+            );
+            return (t: RowTuple, o?: CellValue[], a?: CellValue[]) => cFns.map((fn) => fn(t, o, a));
+          }
+          const fn = compileTupleExpr(cand, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+          return (t: RowTuple, o?: CellValue[], a?: CellValue[]) => [fn(t, o, a)];
+        });
+        const lhsCollations = expr.expr.items.map((it) => getExprCollation(it, sources) ?? 'BINARY');
+        if (listTupleFns.length === 0) return () => (neg ? 1 : 0);
+        return (t, o, a) => {
+          const lhs = lhsFns.map((fn) => fn(t, o, a));
+          let hasNull = false;
+          for (let i = 0; i < listTupleFns.length; i++) {
+            const cmp = evalRowValueCompare('=', lhs, listTupleFns[i](t, o, a), lhsCollations);
+            if (cmp === 1) return neg ? 0 : 1;
+            if (cmp === null) hasNull = true;
+          }
+          if (hasNull) return null;
+          return neg ? 1 : 0;
+        };
+      }
+      const valFn = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const listFns = expr.list.map((i) => ({
+        fn: compileTupleExpr(i, sources, outputAliases, aggSlotMap, execSubquery, outerScope),
+        collation: resolveComparisonCollation(expr.expr, i, sources),
+      }));
+      if (listFns.length === 0) return () => (neg ? 1 : 0);
+      return (t, o, a) => {
+        const v = valFn(t, o, a);
+        if (v === null) return null;
+        let hasNull = false;
+        for (let i = 0; i < listFns.length; i++) {
+          const iv = listFns[i].fn(t, o, a);
+          if (iv === null) {
+            hasNull = true;
+          } else if (compareValues(v, iv, listFns[i].collation) === 0) {
+            return neg ? 0 : 1;
+          }
+        }
+        if (hasNull) return null;
+        return neg ? 1 : 0;
+      };
+    }
+
+    case 'binary': {
+      const op = expr.op;
+      if (expr.left.kind === 'rowValue' || expr.right.kind === 'rowValue') {
+        const compileTupleSide = (side: Expr): ((t: RowTuple, o?: CellValue[], a?: CellValue[]) => CellValue[]) => {
+          if (side.kind === 'rowValue') {
+            const fns = side.items.map((it) =>
+              compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+            );
+            return (t, o, a) => fns.map((fn) => fn(t, o, a));
+          }
+          if (side.kind === 'subquery' && execSubquery) {
+            const q = side.query;
+            const width = expr.left.kind === 'rowValue' ? expr.left.items.length : (expr.right.kind === 'rowValue' ? expr.right.items.length : 1);
+            if (subqueryNeedsOuter(q, sources, !!outerScope)) {
+              return (t) => {
+                const scope = buildRowScope(sources, t, outerScope);
+                const res = execSubquery(q, scope);
+                return res.values[0] ?? new Array(width).fill(null);
+              };
+            }
+            const res = execSubquery(q, outerScope);
+            const rowVals = res.values[0] ?? new Array(width).fill(null);
+            return () => rowVals;
+          }
+          const fn = compileTupleExpr(side, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+          return (t, o, a) => [fn(t, o, a)];
+        };
+        const leftTupleFn = compileTupleSide(expr.left);
+        const rightTupleFn = compileTupleSide(expr.right);
+        const leftItems = expr.left.kind === 'rowValue' ? expr.left.items : [expr.left];
+        const rightItems = expr.right.kind === 'rowValue' ? expr.right.items : [expr.right];
+        const collations = leftItems.map((li, idx) =>
+          resolveComparisonCollation(li, rightItems[idx] ?? li, sources)
+        );
+        return (t, o, a) => evalRowValueCompare(op, leftTupleFn(t, o, a), rightTupleFn(t, o, a), collations);
+      }
+      const leftFn = compileTupleExpr(expr.left, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const rightFn = compileTupleExpr(expr.right, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      if (op === 'AND') {
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          if (l !== null && !isTruthy(l)) return 0;
+          const r = rightFn(t, o, a);
+          if (r !== null && !isTruthy(r)) return 0;
+          if (l === null || r === null) return null;
+          return 1;
+        };
+      }
+      if (op === 'OR') {
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          if (isTruthy(l)) return 1;
+          const r = rightFn(t, o, a);
+          if (isTruthy(r)) return 1;
+          if (l === null || r === null) return null;
+          return 0;
+        };
+      }
+      if (op === 'LIKE' || op === 'NOT LIKE') {
+        const escapeFn = expr.escape
+          ? compileTupleExpr(expr.escape, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+          : null;
+        const negated = op === 'NOT LIKE';
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          if (l === null || r === null) return null;
+          const esc = escapeFn ? escapeFn(t, o, a) : undefined;
+          if (escapeFn && esc === null) return null;
+          const matched = likeMatch(l, r, esc);
+          return (negated ? !matched : matched) ? 1 : 0;
+        };
+      }
+      if (op === 'GLOB' || op === 'NOT GLOB') {
+        const negated = op === 'NOT GLOB';
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          if (l === null || r === null) return null;
+          const matched = globMatch(l, r);
+          return (negated ? !matched : matched) ? 1 : 0;
+        };
+      }
+      if (op === 'REGEXP' || op === 'NOT REGEXP') {
+        const negated = op === 'NOT REGEXP';
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          if (l === null || r === null) return null;
+          const matched = new RegExp(String(r)).test(String(l));
+          return (negated ? !matched : matched) ? 1 : 0;
+        };
+      }
+      if (op === '||') {
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          return l === null || r === null ? null : `${l}${r}`;
+        };
+      }
+      if (op === '+' || op === '-' || op === '*' || op === '/' || op === '%') {
+        if (!outputAliases) {
+          const singleArith = tryCompileSingleSourceRowArith(expr, sources);
+          if (singleArith) {
+            const si = singleArith.srcIdx;
+            const rFn = singleArith.rowFn;
+            return (t) => {
+              const row = t[si];
+              return row === null ? null : rFn(row);
+            };
+          }
+        }
+        const lColRef =
+          expr.left.kind === 'column'
+            ? resolveColumnRef(expr.left.table, expr.left.name, sources, outputAliases)
+            : null;
+        const rColRef =
+          expr.right.kind === 'column'
+            ? resolveColumnRef(expr.right.table, expr.right.name, sources, outputAliases)
+            : null;
+
+        // Fast path: col op col (e.g. UnitPrice * Quantity)
+        if (lColRef?.kind === 'source' && rColRef?.kind === 'source') {
+          const ls = lColRef.srcIdx, lc = lColRef.colIdx;
+          const rs = rColRef.srcIdx, rc = rColRef.colIdx;
+          if (op === '*') {
+            return (t) => {
+              const lr = t[ls]; const rr = t[rs];
+              if (lr === null || rr === null) return null;
+              const l = lr[lc]; const r = rr[rc];
+              return l === null || r === null ? null : (l as number) * (r as number);
+            };
+          }
+          if (op === '+') {
+            return (t) => {
+              const lr = t[ls]; const rr = t[rs];
+              if (lr === null || rr === null) return null;
+              const l = lr[lc]; const r = rr[rc];
+              return l === null || r === null ? null : Number(l) + Number(r);
+            };
+          }
+          if (op === '-') {
+            return (t) => {
+              const lr = t[ls]; const rr = t[rs];
+              if (lr === null || rr === null) return null;
+              const l = lr[lc]; const r = rr[rc];
+              return l === null || r === null ? null : (l as number) - (r as number);
+            };
+          }
+        }
+
+        // Fast path: literalNum op col (e.g. 1 - Discount)
+        if (
+          expr.left.kind === 'literal' &&
+          typeof expr.left.value === 'number' &&
+          rColRef?.kind === 'source'
+        ) {
+          const lv = expr.left.value;
+          const rs = rColRef.srcIdx, rc = rColRef.colIdx;
+          if (op === '-') {
+            return (t) => {
+              const rr = t[rs];
+              if (rr === null) return null;
+              const r = rr[rc];
+              return r === null ? null : lv - (r as number);
+            };
+          }
+          if (op === '*') {
+            return (t) => {
+              const rr = t[rs];
+              if (rr === null) return null;
+              const r = rr[rc];
+              return r === null ? null : lv * (r as number);
+            };
+          }
+        }
+
+        // Fast path: expr op literalNum (e.g. expr / 100, expr * 100)
+        if (expr.right.kind === 'literal' && typeof expr.right.value === 'number') {
+          const rv = expr.right.value;
+          if (op === '*') {
+            return (t, o, a) => {
+              const l = leftFn(t, o, a);
+              return l === null ? null : (l as number) * rv;
+            };
+          }
+          if (op === '/') {
+            if (rv === 0) return () => null;
+            const inv = 1 / rv;
+            return (t, o, a) => {
+              const l = leftFn(t, o, a);
+              return l === null ? null : (l as number) * inv;
+            };
+          }
+        }
+
+        if (op === '+') {
+          return (t, o, a) => {
+            const l = leftFn(t, o, a);
+            const r = rightFn(t, o, a);
+            return l === null || r === null ? null : Number(l) + Number(r);
+          };
+        }
+        if (op === '-') {
+          return (t, o, a) => {
+            const l = leftFn(t, o, a);
+            const r = rightFn(t, o, a);
+            return l === null || r === null ? null : Number(l) - Number(r);
+          };
+        }
+        if (op === '*') {
+          return (t, o, a) => {
+            const l = leftFn(t, o, a);
+            const r = rightFn(t, o, a);
+            return l === null || r === null ? null : Number(l) * Number(r);
+          };
+        }
+        if (op === '/') {
+          return (t, o, a) => {
+            const l = leftFn(t, o, a);
+            const r = rightFn(t, o, a);
+            if (l === null || r === null) return null;
+            const rn = Number(r);
+            return rn === 0 ? null : Number(l) / rn;
+          };
+        }
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          if (l === null || r === null) return null;
+          const rn = Number(r);
+          return rn === 0 ? null : Number(l) % rn;
+        };
+      }
+      const cmpCollation = resolveComparisonCollation(expr.left, expr.right, sources);
+      if (op === 'IS' || op === 'IS NOT') {
+        const neg = op === 'IS NOT';
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          const eq = (l === null && r === null) || (l !== null && r !== null && compareValues(l, r, cmpCollation) === 0);
+          return (neg ? !eq : eq) ? 1 : 0;
+        };
+      }
+      if (op === '&' || op === '|' || op === '<<' || op === '>>') {
+        return (t, o, a) => {
+          const l = leftFn(t, o, a);
+          const r = rightFn(t, o, a);
+          if (l === null || r === null) return null;
+          if (op === '&') return fromInt64(toInt64(l) & toInt64(r));
+          if (op === '|') return fromInt64(toInt64(l) | toInt64(r));
+          if (op === '<<') return sqliteBitShiftLeft(l, r);
+          return sqliteBitShiftRight(l, r);
+        };
+      }
+      return (t, o, a) => {
+        const l = leftFn(t, o, a);
+        const r = rightFn(t, o, a);
+        if (l === null || r === null) return null;
+        const cmp = compareValues(l, r, cmpCollation);
+        switch (op) {
+          case '=': return cmp === 0 ? 1 : 0;
+          case '!=':
+          case '<>': return cmp !== 0 ? 1 : 0;
+          case '<': return cmp < 0 ? 1 : 0;
+          case '<=': return cmp <= 0 ? 1 : 0;
+          case '>': return cmp > 0 ? 1 : 0;
+          case '>=': return cmp >= 0 ? 1 : 0;
+          default: return null;
+        }
+      };
+    }
+
+    case 'collate': {
+      return compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+    }
+
+    case 'rowValue': {
+      const fns = expr.items.map((it) =>
+        compileTupleExpr(it, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+      );
+      return (t, o, a) => (fns.length > 0 ? fns[0](t, o, a) : null);
+    }
+
+    case 'cast': {
+      const inner = compileTupleExpr(expr.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope);
+      const target = expr.targetType;
+      return (t, o, a) => castSqliteValue(inner(t, o, a), target);
+    }
+
+    case 'case': {
+      const baseFn = expr.baseExpr
+        ? compileTupleExpr(expr.baseExpr, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+        : null;
+      const baseCollation = expr.baseExpr ? getExprCollation(expr.baseExpr, sources) : undefined;
+      const whens = expr.whens.map((w) => ({
+        cond: compileTupleExpr(w.cond, sources, outputAliases, aggSlotMap, execSubquery, outerScope),
+        then: compileTupleExpr(w.then, sources, outputAliases, aggSlotMap, execSubquery, outerScope),
+        collation: baseCollation ?? getExprCollation(w.cond, sources) ?? 'BINARY',
+      }));
+      const elseFn = expr.elseExpr
+        ? compileTupleExpr(expr.elseExpr, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+        : null;
+      if (baseFn) {
+        return (t, o, a) => {
+          const baseVal = baseFn(t, o, a);
+          if (baseVal !== null) {
+            for (let i = 0; i < whens.length; i++) {
+              const wVal = whens[i].cond(t, o, a);
+              if (wVal !== null && compareValues(baseVal, wVal, whens[i].collation) === 0) {
+                return whens[i].then(t, o, a);
+              }
+            }
+          }
+          return elseFn ? elseFn(t, o, a) : null;
+        };
+      }
+      return (t, o, a) => {
+        for (let i = 0; i < whens.length; i++) {
+          if (isTruthy(whens[i].cond(t, o, a))) return whens[i].then(t, o, a);
+        }
+        return elseFn ? elseFn(t, o, a) : null;
+      };
+    }
+
+    case 'func': {
+      if (expr.over) {
+        const slot = winSlotMap?.get(expr as WinExprNode);
+        if (slot !== undefined) {
+          return (_t, _o, _a, winVals) => (winVals ? winVals[slot] : null);
+        }
+        return () => null;
+      }
+      if (isAggregateFunc(expr)) {
+        const slot = aggSlotMap?.get(expr);
+        if (slot !== undefined) {
+          return (_t, _o, aggVals) => (aggVals ? aggVals[slot] : null);
+        }
+        return () => null;
+      }
+      const fn = expr.name;
+      const argFns = expr.args.map((arg) =>
+        compileTupleExpr(arg, sources, outputAliases, aggSlotMap, execSubquery, outerScope, winSlotMap)
+      );
+      return (t, o, a, w) => evalScalarFunc(fn, argFns.map((f) => f(t, o, a, w)));
+    }
+  }
+}

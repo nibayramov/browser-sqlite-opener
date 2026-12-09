@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/sqlQueryEngine';
+import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
 
 describe('SQL error handling and edge cases', () => {
   function makeDb(): CustomSqliteDatabase {

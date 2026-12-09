@@ -25,10 +25,10 @@ import {
 import type {
   CellValue,
   NewColumnDraft,
-  QueryHistoryEntry,
   QueryResult,
   SchemaItem,
-} from './types/sqlite';
+} from './lib/sqlite/core/types';
+import type { QueryHistoryEntry } from './types/sqlite';
 
 type ActiveTab = 'browse' | 'sql';
 

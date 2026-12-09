@@ -1,0 +1,122 @@
+import type { CellValue, CollationName, ColumnInfo, QueryResult } from '../core/types';
+import type { MasterRow, SqliteHeader } from '../binary/types';
+import type { TableConstraints } from '../schema/constraints';
+import type { CompiledExprFn, CompiledSource, RowScope, RowTuple, TableData } from '../core/types';
+import type { Expr, SelectStatement } from '../sql/ast';
+import type { SubqueryExecutor } from '../eval/expressions';
+
+export interface DatabaseSnapshot {
+  masterRows: MasterRow[];
+  tableCache: Map<string, TableData>;
+  autoIncSeq: Map<string, number>;
+}
+
+export interface SavepointEntry {
+  name: string;
+  snapshot: DatabaseSnapshot;
+}
+
+export interface LazyViewPlan {
+  columns: string[];
+  tuples: RowTuple[];
+  itemFns: CompiledExprFn[];
+}
+
+export interface StreamingJoinViewPlan {
+  columns: string[];
+  itemFns: CompiledExprFn[];
+  itemKinds: ('left' | 'post' | 'factCol' | 'other')[];
+  itemFactCols: number[];
+  leftOnlyItemFns: CompiledExprFn[];
+  postDimOnlyItemFns: CompiledExprFn[];
+  factDirectCols: number[];
+  factNumericFns: CompiledExprFn[];
+  factOtherFns: CompiledExprFn[];
+  totalSources: number;
+  factSrcIdx: number;
+  factRootPage: number;
+  factColCount: number;
+  factRowidAliasIdx: number;
+  factColMask?: Uint8Array;
+  factMaxNeededCol?: number;
+  factKeyCol0: number;
+  uniqueLeft: Map<CellValue, RowTuple>;
+  postDim?: {
+    srcIdx: number;
+    factKeyCol: number;
+    uniqueRight: Map<CellValue, CellValue[]>;
+  };
+  totalRows: number | null;
+}
+
+export interface ExternalKeyFilter {
+  colIdx: number;
+  colName: string;
+  allowedKeys: Set<CellValue>;
+}
+
+export interface PreparedSelectTuples {
+  sources: CompiledSource[];
+  expandedItems: { expr: Expr; label: string }[];
+  needsAggregation: boolean;
+  tuples: RowTuple[];
+  singleTableRows?: CellValue[][];
+  streamSingleTable?: (onRow: (row: CellValue[]) => void) => void;
+}
+
+export interface ProjectedEntry {
+  values: CellValue[];
+  tuple: RowTuple;
+  aggVals?: CellValue[];
+  winVals?: CellValue[];
+}
+
+export interface EngineContext {
+  rawBytes: Uint8Array;
+  readonly header: SqliteHeader;
+  masterRows: MasterRow[];
+  isDirty: boolean;
+  cteStack: Map<string, { columns: string[]; rows: CellValue[][] }>[];
+  foreignKeysEnabled: boolean;
+  userVersion: number;
+  applicationId: number;
+  lastInsertRowid: number;
+  autoIncSeq: Map<string, number>;
+  constraintsCache: Map<string, TableConstraints>;
+  txBaseSnapshot: DatabaseSnapshot | null;
+  savepoints: SavepointEntry[];
+  tableCache: Map<string, TableData>;
+  projectedTableCache: Map<string, { colMask: Uint8Array; rows: CellValue[][] }>;
+  viewCache: Map<string, TableData>;
+  lazyViewCache: Map<string, LazyViewPlan>;
+  streamingJoinViewCache: Map<string, StreamingJoinViewPlan | null>;
+  columnsCache: Map<string, ColumnInfo[]>;
+  tableRowCountCache: Map<string, number>;
+  tableIndexMap: Map<string, Map<string, number>> | null;
+
+  getTableColumns(name: string): ColumnInfo[];
+  getSourceColumnNames(name: string): string[];
+  getSourceColumnCollations(name: string): (CollationName | undefined)[];
+  getActiveCte(name: string): { columns: string[]; rows: CellValue[][] } | undefined;
+  getIndexRootPage(tableName: string, colName: string): number | null;
+  getCachedRowCount(name: string, rootpage: number): number;
+  readTableData(name: string): TableData;
+  readTableRowsForQuery(name: string, neededCols?: Set<number>): CellValue[][];
+  ensureMutableTable(tableName: string): { master: MasterRow; data: TableData; cols: ColumnInfo[] };
+  exec(sql: string): QueryResult[];
+  executeSelect(stmt: SelectStatement, start: number, outerScope?: RowScope): QueryResult;
+  executeSelectCore(
+    stmt: SelectStatement,
+    start: number,
+    skipOrderAndLimit: boolean,
+    externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
+    outerScope?: RowScope
+  ): QueryResult;
+  prepareSelectTuples(
+    stmt: SelectStatement,
+    execSubquery: SubqueryExecutor,
+    externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
+    projectedOutputIndices?: Set<number>,
+    outerScope?: RowScope
+  ): PreparedSelectTuples;
+}
