@@ -493,4 +493,42 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       ]);
     });
   });
+
+  test('in-place overflow cell patching reuses overflow page chain when page count is unchanged', () => {
+    const db = CustomSqliteDatabase.createEmpty();
+    db.exec(`CREATE TABLE media (id INTEGER PRIMARY KEY, caption TEXT, payload BLOB);`);
+    const blob = new Uint8Array(10500);
+    for (let i = 0; i < blob.length; i++) blob[i] = (i * 7) & 0xff;
+    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(1, 'initial caption', blob);
+    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(2, 'second', new Uint8Array([1, 2, 3]));
+    const baseline = db.serialize();
+
+    // Update short text column on overflow row -> reuses exact same overflow pages in place
+    db.exec(`UPDATE media SET caption = 'updated caption text' WHERE id = 1`);
+    expect(db.fullRebuildTables.size).toBe(0);
+    const patched = db.serialize();
+    expect(patched.byteLength).toBe(baseline.byteLength);
+
+    verifyWithNative(patched, (nativeDb) => {
+      const row = nativeDb.query('SELECT caption, payload FROM media WHERE id = 1').get() as {
+        caption: string;
+        payload: Uint8Array;
+      };
+      expect(row.caption).toBe('updated caption text');
+      expect(row.payload.byteLength).toBe(10500);
+      expect(row.payload[0]).toBe(0);
+      expect(row.payload[10499]).toBe((10499 * 7) & 0xff);
+    });
+
+    // Growing payload past current overflow page bucket falls back cleanly to full rebuild
+    const largerBlob = new Uint8Array(20000);
+    for (let i = 0; i < largerBlob.length; i++) largerBlob[i] = (i * 3) & 0xff;
+    db.prepare('UPDATE media SET payload = ? WHERE id = 1').run(largerBlob);
+    const grown = db.serialize();
+    expect(grown.byteLength).toBeGreaterThan(baseline.byteLength);
+    verifyWithNative(grown, (nativeDb) => {
+      const row = nativeDb.query('SELECT length(payload) AS len FROM media WHERE id = 1').get();
+      expect(row).toEqual({ len: 20000 });
+    });
+  });
 });

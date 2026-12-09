@@ -229,7 +229,9 @@ function repackLeafPageWithPatches(
   leafPageNum: number,
   patchMap: Map<number, CellValue[]>,
   colHints: Uint8Array,
-  rowidAliasIdx: number
+  rowidAliasIdx: number,
+  allowOverflowPatch: boolean,
+  outExtraPages: PatchedLeafPage[]
 ): Uint8Array | null {
   if (leafPageNum < 2) return null;
   const base = (leafPageNum - 1) * PAGE_SIZE;
@@ -257,8 +259,58 @@ function repackLeafPageWithPatches(
     const patchedRow = patchMap.get(cellRowid);
     if (patchedRow !== undefined) {
       foundCount++;
-      // Bail out if old cell has overflow chain to avoid orphaned overflow pages
-      if (payloadSize > TABLE_MAX_LOCAL) return null;
+      if (payloadSize > TABLE_MAX_LOCAL) {
+        // In-place overflow patching: reuse the exact same overflow page chain if the
+        // newly encoded record requires the exact same number of overflow pages.
+        if (!allowOverflowPatch) return null;
+        const oldLocalSize = computeLocalPayloadSize(payloadSize, TABLE_MAX_LOCAL);
+        const firstOvPage = readUint32BE(srcBytes, cellStart + pLen + rLen + oldLocalSize);
+        const srcPageCount = Math.floor(srcBytes.byteLength / PAGE_SIZE);
+        const oldOverflowPages: number[] = [];
+        let ov = firstOvPage;
+        while (ov >= 2 && ov <= srcPageCount && oldOverflowPages.length < 4096) {
+          oldOverflowPages.push(ov);
+          ov = readUint32BE(srcBytes, (ov - 1) * PAGE_SIZE);
+        }
+        if (ov !== 0 || oldOverflowPages.length === 0) return null;
+
+        const newLen = prepareEncodedRecord(patchedRow, rowidAliasIdx);
+        if (newLen <= TABLE_MAX_LOCAL) return null;
+        const newLocalSize = computeLocalPayloadSize(newLen, TABLE_MAX_LOCAL);
+        const remainingLen = newLen - newLocalSize;
+        const ovChunkCap = USABLE_SIZE - 4;
+        const neededOvPages = Math.ceil(remainingLen / ovChunkCap);
+        if (neededOvPages !== oldOverflowPages.length) return null;
+
+        const cellLen =
+          varintByteLen(newLen) +
+          (cellRowid >= 0 && cellRowid < 0x80 ? 1 : varintByteLen(cellRowid)) +
+          newLocalSize +
+          4;
+        if (ptrEnd + scratchPos + cellLen > USABLE_SIZE) return null;
+
+        const recBuf = new Uint8Array(newLen);
+        writePreparedRecordInto(recBuf, 0);
+
+        LEAF_PTR_SCRATCH[i] = scratchPos;
+        let wPos = writeVarintInto(LEAF_PAGE_SCRATCH, scratchPos, newLen);
+        wPos = writeVarintInto(LEAF_PAGE_SCRATCH, wPos, cellRowid);
+        LEAF_PAGE_SCRATCH.set(recBuf.subarray(0, newLocalSize), wPos);
+        wPos += newLocalSize;
+        writeUint32BE(LEAF_PAGE_SCRATCH, wPos, oldOverflowPages[0]);
+        scratchPos += cellLen;
+
+        for (let k = 0; k < oldOverflowPages.length; k++) {
+          const ovPage = new Uint8Array(PAGE_SIZE);
+          const nextOv = k + 1 < oldOverflowPages.length ? oldOverflowPages[k + 1] : 0;
+          writeUint32BE(ovPage, 0, nextOv);
+          const chunkStart = newLocalSize + k * ovChunkCap;
+          const chunkEnd = Math.min(newLen, chunkStart + ovChunkCap);
+          ovPage.set(recBuf.subarray(chunkStart, chunkEnd), 4);
+          outExtraPages.push({ oldPageNum: oldOverflowPages[k], pageBytes: ovPage });
+        }
+        continue;
+      }
 
       const directLen = tryEncodeInlineCellDirect(
         LEAF_PAGE_SCRATCH,
@@ -306,12 +358,14 @@ function repackLeafPageWithPatches(
 }
 
 /**
- * Pre-validates and builds repacked 4 KB leaf pages for a single table's in-place UPDATEs.
- * Returns null if any row cannot be patched in-place (overflow, page full, missing rowid).
+ * Pre-validates and builds repacked 4 KB leaf pages (and optionally reused overflow pages)
+ * for a single table's in-place UPDATEs.
+ * Returns null if any row cannot be patched in-place (overflow chain length change, page full, missing rowid).
  */
 export function preparePatchedLeafPages(
   sourceBytes: Uint8Array,
-  spec: TablePatchSpec
+  spec: TablePatchSpec,
+  allowOverflowPatch = false
 ): PatchedLeafPage[] | null {
   if (spec.rows.length === 0) return [];
   const colHints = buildColumnHints(spec.columns, spec.rowidAliasIdx);
@@ -331,22 +385,29 @@ export function preparePatchedLeafPages(
 
   const result: PatchedLeafPage[] = [];
   for (const [leafPageNum, patchMap] of byLeaf.entries()) {
+    const extraOverflowPages: PatchedLeafPage[] = [];
     const pageBytes = repackLeafPageWithPatches(
       sourceBytes,
       leafPageNum,
       patchMap,
       colHints,
-      spec.rowidAliasIdx
+      spec.rowidAliasIdx,
+      allowOverflowPatch,
+      extraOverflowPages
     );
     if (!pageBytes) return null;
     result.push({ oldPageNum: leafPageNum, pageBytes });
+    for (let j = 0; j < extraOverflowPages.length; j++) {
+      result.push(extraOverflowPages[j]);
+    }
   }
   return result;
 }
 
 /**
- * Fast in-place database patcher: validates and repacks only the modified 4 KB table leaf pages,
- * then clones `sourceBytes` in a single memcpy and overlays the patched pages + header counters.
+ * Fast in-place database patcher: validates and repacks only the modified 4 KB table leaf pages
+ * (and reused overflow pages when chain length is unchanged), then clones `sourceBytes` in a single
+ * memcpy and overlays the patched pages + header counters.
  * Returns null without copying `sourceBytes` if any table requires a full B-tree rebuild.
  */
 export function tryPatchDatabaseInPlace(
@@ -357,7 +418,7 @@ export function tryPatchDatabaseInPlace(
 ): Uint8Array | null {
   const allPatchedPages: PatchedLeafPage[] = [];
   for (let i = 0; i < tablePatches.length; i++) {
-    const pages = preparePatchedLeafPages(sourceBytes, tablePatches[i]);
+    const pages = preparePatchedLeafPages(sourceBytes, tablePatches[i], true);
     if (!pages) return null;
     for (let j = 0; j < pages.length; j++) allPatchedPages.push(pages[j]);
   }

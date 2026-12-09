@@ -239,36 +239,40 @@ export function readTableBTreeSlice(
   header: SqliteHeader,
   rootPage: number,
   offset: number,
-  limit: number
+  limit: number,
+  countTotal = true
 ): { rows: BTreeRow[]; totalRows: number } {
   const rows: BTreeRow[] = [];
   let seen = 0;
+  const pageSize = header.pageSize;
+  const byteLen = bytes.byteLength;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const visited = new Set<number>();
+  const visitedInterior = new Set<number>();
   const maxLocal = header.usablePageSize - 35;
+  const targetEnd = offset + limit;
+  const stopEarly = !countTotal;
 
   function visitPage(pageNum: number) {
-    if (pageNum < 1 || visited.has(pageNum)) return;
-    visited.add(pageNum);
+    if (stopEarly && seen >= targetEnd) return;
+    if (pageNum < 1) return;
 
-    const pageStart = (pageNum - 1) * header.pageSize;
-    if (pageStart >= bytes.byteLength) return;
+    const pageStart = (pageNum - 1) * pageSize;
+    if (pageStart >= byteLen) return;
 
-    const headerOffset = pageNum === 1 ? 100 : 0;
-    const pageHeaderStart = pageStart + headerOffset;
-    const pageType = view.getUint8(pageHeaderStart);
-    const cellCount = view.getUint16(pageHeaderStart + 3, false);
+    const pageHeaderStart = pageStart + (pageNum === 1 ? 100 : 0);
+    const pageType = bytes[pageHeaderStart];
+    const cellCount = (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
 
     if (pageType === 0x0d) {
       const pageEnd = seen + cellCount;
-      if (pageEnd > offset && seen < offset + limit) {
-        const startIdx = Math.max(0, offset - seen);
-        const endIdx = Math.min(cellCount, offset + limit - seen);
+      if (pageEnd > offset && seen < targetEnd) {
+        const startIdx = offset > seen ? offset - seen : 0;
+        const endIdx = targetEnd - seen < cellCount ? targetEnd - seen : cellCount;
         const cellPointerArrayStart = pageHeaderStart + 8;
 
         for (let i = startIdx; i < endIdx; i++) {
-          const cellRelOffset = view.getUint16(cellPointerArrayStart + i * 2, false);
-          let pos = pageStart + cellRelOffset;
+          const ptrOff = cellPointerArrayStart + (i << 1);
+          let pos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
 
           const payloadSize = readVarintFast(bytes, pos);
           pos += lastVarintLen;
@@ -286,14 +290,31 @@ export function readTableBTreeSlice(
       }
       seen = pageEnd;
     } else if (pageType === 0x05) {
-      const rightMostChild = view.getUint32(pageHeaderStart + 8, false);
+      if (visitedInterior.has(pageNum)) return;
+      visitedInterior.add(pageNum);
+      const rmOff = pageHeaderStart + 8;
+      const rightMostChild =
+        ((bytes[rmOff] << 24) |
+          (bytes[rmOff + 1] << 16) |
+          (bytes[rmOff + 2] << 8) |
+          bytes[rmOff + 3]) >>>
+        0;
       const cellPointerArrayStart = pageHeaderStart + 12;
       for (let i = 0; i < cellCount; i++) {
-        const cellRelOffset = view.getUint16(cellPointerArrayStart + i * 2, false);
-        const leftChildPage = view.getUint32(pageStart + cellRelOffset, false);
+        if (stopEarly && seen >= targetEnd) return;
+        const ptrOff = cellPointerArrayStart + (i << 1);
+        const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
+        const leftChildPage =
+          ((bytes[cellPos] << 24) |
+            (bytes[cellPos + 1] << 16) |
+            (bytes[cellPos + 2] << 8) |
+            bytes[cellPos + 3]) >>>
+          0;
         visitPage(leftChildPage);
       }
-      visitPage(rightMostChild);
+      if (!stopEarly || seen < targetEnd) {
+        visitPage(rightMostChild);
+      }
     }
   }
 

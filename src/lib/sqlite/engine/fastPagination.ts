@@ -131,7 +131,8 @@ export function readTablePageFast(
     ctx.header,
     master.rootpage,
     offset,
-    limit
+    limit,
+    needTotalRows
   );
 
   const colNames =

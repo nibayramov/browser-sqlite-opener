@@ -558,6 +558,35 @@ export function tryEncodeInlineCellDirect(
       continue;
     }
 
+    if (hint === COL_HINT_REAL && typeof val === 'number') {
+      if ((val | 0) !== val && !Number.isInteger(val)) {
+        if (pos + 8 > limit) return -1;
+        dst[stBase + i] = 7;
+        F64_SCRATCH[0] = val;
+        if (IS_LITTLE_ENDIAN) {
+          dst[pos] = F64_BYTES[7];
+          dst[pos + 1] = F64_BYTES[6];
+          dst[pos + 2] = F64_BYTES[5];
+          dst[pos + 3] = F64_BYTES[4];
+          dst[pos + 4] = F64_BYTES[3];
+          dst[pos + 5] = F64_BYTES[2];
+          dst[pos + 6] = F64_BYTES[1];
+          dst[pos + 7] = F64_BYTES[0];
+        } else {
+          dst[pos] = F64_BYTES[0];
+          dst[pos + 1] = F64_BYTES[1];
+          dst[pos + 2] = F64_BYTES[2];
+          dst[pos + 3] = F64_BYTES[3];
+          dst[pos + 4] = F64_BYTES[4];
+          dst[pos + 5] = F64_BYTES[5];
+          dst[pos + 6] = F64_BYTES[6];
+          dst[pos + 7] = F64_BYTES[7];
+        }
+        pos += 8;
+        continue;
+      }
+    }
+
     if (typeof val === 'number') {
       if ((val | 0) === val) {
         if (val === 0) {
@@ -599,7 +628,26 @@ export function tryEncodeInlineCellDirect(
       } else {
         if (pos + 8 > limit) return -1;
         dst[stBase + i] = 7;
-        writeFloat64BE(dst, pos, val);
+        F64_SCRATCH[0] = val;
+        if (IS_LITTLE_ENDIAN) {
+          dst[pos] = F64_BYTES[7];
+          dst[pos + 1] = F64_BYTES[6];
+          dst[pos + 2] = F64_BYTES[5];
+          dst[pos + 3] = F64_BYTES[4];
+          dst[pos + 4] = F64_BYTES[3];
+          dst[pos + 5] = F64_BYTES[2];
+          dst[pos + 6] = F64_BYTES[1];
+          dst[pos + 7] = F64_BYTES[0];
+        } else {
+          dst[pos] = F64_BYTES[0];
+          dst[pos + 1] = F64_BYTES[1];
+          dst[pos + 2] = F64_BYTES[2];
+          dst[pos + 3] = F64_BYTES[3];
+          dst[pos + 4] = F64_BYTES[4];
+          dst[pos + 5] = F64_BYTES[5];
+          dst[pos + 6] = F64_BYTES[6];
+          dst[pos + 7] = F64_BYTES[7];
+        }
         pos += 8;
       }
       continue;
