@@ -6,11 +6,22 @@ export function takeSnapshot(ctx: EngineContext): DatabaseSnapshot {
   for (const [k, v] of ctx.tableCache.entries()) {
     tc.set(k, { columns: v.columns.slice(), rows: v.rows.slice() });
   }
+  const patched = new Map<string, Set<number>>();
+  for (const [k, v] of ctx.patchedTableRows.entries()) {
+    patched.set(k, new Set(v));
+  }
+  const rowids = new Map<string, number[] | 'contiguous'>();
+  for (const [k, v] of ctx.tableBinaryRowids.entries()) {
+    rowids.set(k, v === 'contiguous' ? 'contiguous' : v.slice());
+  }
   return {
     masterRows: ctx.masterRows.map((m) => ({ ...m })),
     tableCache: tc,
     autoIncSeq: new Map(ctx.autoIncSeq),
     dirtyTables: new Set(ctx.dirtyTables),
+    patchedTableRows: patched,
+    fullRebuildTables: new Set(ctx.fullRebuildTables),
+    tableBinaryRowids: rowids,
     schemaDirty: ctx.schemaDirty,
     isDirty: ctx.isDirty,
     tablePageLayouts: new Map(ctx.tablePageLayouts),
@@ -27,6 +38,15 @@ export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): voi
   }
   ctx.autoIncSeq = new Map(snap.autoIncSeq);
   ctx.dirtyTables = new Set(snap.dirtyTables);
+  ctx.patchedTableRows = new Map();
+  for (const [k, v] of snap.patchedTableRows.entries()) {
+    ctx.patchedTableRows.set(k, new Set(v));
+  }
+  ctx.fullRebuildTables = new Set(snap.fullRebuildTables);
+  ctx.tableBinaryRowids = new Map();
+  for (const [k, v] of snap.tableBinaryRowids.entries()) {
+    ctx.tableBinaryRowids.set(k, v === 'contiguous' ? 'contiguous' : v.slice());
+  }
   ctx.schemaDirty = snap.schemaDirty;
   ctx.tablePageLayouts = new Map(snap.tablePageLayouts);
   ctx.rawBytes = snap.rawBytes;

@@ -19,6 +19,11 @@ import { lastVarintLen, readSignedIntBE, readVarintFast } from './varint';
  * intermediate BTreeRow wrappers, zero per-row DataView allocations, and zero subarray
  * allocations for non-overflow cells.
  */
+export interface RowidTracker {
+  contiguous: boolean;
+  rowids: number[] | null;
+}
+
 export function readTableRowsDirect(
   bytes: Uint8Array,
   header: SqliteHeader,
@@ -26,7 +31,8 @@ export function readTableRowsDirect(
   targetColCount: number,
   rowidAliasIdx: number,
   colMask?: Uint8Array,
-  maxNeededCol?: number
+  maxNeededCol?: number,
+  rowidTracker?: RowidTracker
 ): CellValue[][] {
   const hasMask = colMask !== undefined && maxNeededCol !== undefined;
   if (hasMask && maxNeededCol < 0) {
@@ -221,6 +227,20 @@ export function readTableRowsDirect(
             } else {
               rowid = readVarintFast(bytes, pos);
               pos += lastVarintLen;
+            }
+          }
+
+          if (rowidTracker) {
+            if (rowidTracker.contiguous) {
+              if (rowid !== rows.length + 1) {
+                rowidTracker.contiguous = false;
+                const list = new Array<number>(rows.length + 1);
+                for (let k = 0; k < rows.length; k++) list[k] = k + 1;
+                list[rows.length] = rowid;
+                rowidTracker.rowids = list;
+              }
+            } else {
+              rowidTracker.rowids!.push(rowid);
             }
           }
 

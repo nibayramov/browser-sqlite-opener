@@ -38,6 +38,18 @@ export interface CachedTableLayout extends CachedBTreeLayout {
   autoIndexLayouts: { name: string; layout: CachedBTreeLayout }[];
 }
 
+export interface PatchedLeafPage {
+  oldPageNum: number;
+  pageBytes: Uint8Array;
+}
+
+export interface TablePatchSpec {
+  rootPage: number;
+  columns: ColumnInfo[];
+  rowidAliasIdx: number;
+  rows: { rowid: number; values: CellValue[] }[];
+}
+
 export interface ReusableTableSource {
   name: string;
   sql: string;
@@ -45,6 +57,7 @@ export interface ReusableTableSource {
   layout?: CachedTableLayout;
   autoIndexEntries: { name: string; rootPage: number }[];
   autoIncSeq?: number;
+  patchedLeafPages?: PatchedLeafPage[];
 }
 
 export interface SerializableDatabaseInput {
@@ -148,6 +161,220 @@ function flushScratchLeafPage(
     ptrPos += 2;
   }
   finalizeLeafPageHeader(buf, cellCount, contentStart, curBase);
+}
+
+function flushScratchIndexLeafPage(
+  buf: Uint8Array,
+  curBase: number,
+  cellCount: number,
+  scratchPos: number
+): void {
+  const contentStart = USABLE_SIZE - scratchPos;
+  buf.set(LEAF_PAGE_SCRATCH.subarray(0, scratchPos), curBase + contentStart);
+  let ptrPos = curBase + 8;
+  for (let i = 0; i < cellCount; i++) {
+    const off = contentStart + LEAF_PTR_SCRATCH[i];
+    buf[ptrPos] = (off >>> 8) & 0xff;
+    buf[ptrPos + 1] = off & 0xff;
+    ptrPos += 2;
+  }
+  buf[curBase] = 0x0a;
+  buf[curBase + 1] = 0;
+  buf[curBase + 2] = 0;
+  buf[curBase + 3] = (cellCount >>> 8) & 0xff;
+  buf[curBase + 4] = cellCount & 0xff;
+  const startVal = contentStart === 65536 ? 0 : contentStart;
+  buf[curBase + 5] = (startVal >>> 8) & 0xff;
+  buf[curBase + 6] = startVal & 0xff;
+  buf[curBase + 7] = 0;
+}
+
+function findTableLeafPageForRowid(bytes: Uint8Array, rootPage: number, targetRowid: number): number {
+  let pageNum = rootPage;
+  const byteLen = bytes.byteLength;
+  for (let depth = 0; depth < 32; depth++) {
+    if (pageNum < 2) return -1;
+    const base = (pageNum - 1) * PAGE_SIZE;
+    if (base + PAGE_SIZE > byteLen) return -1;
+    const pageType = bytes[base];
+    if (pageType === 0x0d) return pageNum;
+    if (pageType !== 0x05) return -1;
+
+    const cellCount = (bytes[base + 3] << 8) | bytes[base + 4];
+    const ptrBase = base + 12;
+    let lo = 0;
+    let hi = cellCount;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const cellRel = (bytes[ptrBase + (mid << 1)] << 8) | bytes[ptrBase + (mid << 1) + 1];
+      const key = readVarintFast(bytes, base + cellRel + 4);
+      if (targetRowid <= key) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (lo < cellCount) {
+      const cellRel = (bytes[ptrBase + (lo << 1)] << 8) | bytes[ptrBase + (lo << 1) + 1];
+      pageNum = readUint32BE(bytes, base + cellRel);
+    } else {
+      pageNum = readUint32BE(bytes, base + 8);
+    }
+  }
+  return -1;
+}
+
+function repackLeafPageWithPatches(
+  srcBytes: Uint8Array,
+  leafPageNum: number,
+  patchMap: Map<number, CellValue[]>,
+  colHints: Uint8Array,
+  rowidAliasIdx: number
+): Uint8Array | null {
+  if (leafPageNum < 2) return null;
+  const base = (leafPageNum - 1) * PAGE_SIZE;
+  if (base + PAGE_SIZE > srcBytes.byteLength) return null;
+  if (srcBytes[base] !== 0x0d) return null;
+
+  const cellCount = (srcBytes[base + 3] << 8) | srcBytes[base + 4];
+  if (cellCount === 0 || cellCount > LEAF_PTR_SCRATCH.length) return null;
+
+  const ptrBase = base + 8;
+  const ptrEnd = 8 + cellCount * 2;
+  let scratchPos = 0;
+  let foundCount = 0;
+
+  for (let i = 0; i < cellCount; i++) {
+    const cellRel = (srcBytes[ptrBase + (i << 1)] << 8) | srcBytes[ptrBase + (i << 1) + 1];
+    const cellStart = base + cellRel;
+    let pos = cellStart;
+    const payloadSize = readVarintFast(srcBytes, pos);
+    const pLen = lastVarintLen;
+    pos += pLen;
+    const cellRowid = readVarintFast(srcBytes, pos);
+    const rLen = lastVarintLen;
+
+    const patchedRow = patchMap.get(cellRowid);
+    if (patchedRow !== undefined) {
+      foundCount++;
+      // Bail out if old cell has overflow chain to avoid orphaned overflow pages
+      if (payloadSize > TABLE_MAX_LOCAL) return null;
+
+      const directLen = tryEncodeInlineCellDirect(
+        LEAF_PAGE_SCRATCH,
+        scratchPos,
+        cellRowid,
+        patchedRow,
+        colHints,
+        TABLE_MAX_LOCAL
+      );
+      if (directLen >= 0) {
+        if (ptrEnd + scratchPos + directLen > USABLE_SIZE) return null;
+        LEAF_PTR_SCRATCH[i] = scratchPos;
+        scratchPos += directLen;
+      } else {
+        const len = prepareEncodedRecord(patchedRow, rowidAliasIdx);
+        if (len > TABLE_MAX_LOCAL) return null;
+        const cellLen =
+          (len < 0x80 ? 1 : varintByteLen(len)) +
+          (cellRowid >= 0 && cellRowid < 0x80 ? 1 : varintByteLen(cellRowid)) +
+          len;
+        if (ptrEnd + scratchPos + cellLen > USABLE_SIZE) return null;
+        LEAF_PTR_SCRATCH[i] = scratchPos;
+        let wPos = writeVarintInto(LEAF_PAGE_SCRATCH, scratchPos, len);
+        wPos = writeVarintInto(LEAF_PAGE_SCRATCH, wPos, cellRowid);
+        writePreparedRecordInto(LEAF_PAGE_SCRATCH, wPos);
+        scratchPos += cellLen;
+      }
+    } else {
+      const rawCellLen =
+        payloadSize <= TABLE_MAX_LOCAL
+          ? pLen + rLen + payloadSize
+          : pLen + rLen + computeLocalPayloadSize(payloadSize, TABLE_MAX_LOCAL) + 4;
+      if (ptrEnd + scratchPos + rawCellLen > USABLE_SIZE) return null;
+      LEAF_PTR_SCRATCH[i] = scratchPos;
+      LEAF_PAGE_SCRATCH.set(srcBytes.subarray(cellStart, cellStart + rawCellLen), scratchPos);
+      scratchPos += rawCellLen;
+    }
+  }
+
+  if (foundCount !== patchMap.size) return null;
+
+  const repacked = new Uint8Array(PAGE_SIZE);
+  flushScratchLeafPage(repacked, 0, cellCount, scratchPos);
+  return repacked;
+}
+
+/**
+ * Pre-validates and builds repacked 4 KB leaf pages for a single table's in-place UPDATEs.
+ * Returns null if any row cannot be patched in-place (overflow, page full, missing rowid).
+ */
+export function preparePatchedLeafPages(
+  sourceBytes: Uint8Array,
+  spec: TablePatchSpec
+): PatchedLeafPage[] | null {
+  if (spec.rows.length === 0) return [];
+  const colHints = buildColumnHints(spec.columns, spec.rowidAliasIdx);
+  const byLeaf = new Map<number, Map<number, CellValue[]>>();
+
+  for (let i = 0; i < spec.rows.length; i++) {
+    const { rowid, values } = spec.rows[i];
+    const leafPageNum = findTableLeafPageForRowid(sourceBytes, spec.rootPage, rowid);
+    if (leafPageNum < 2) return null;
+    let map = byLeaf.get(leafPageNum);
+    if (!map) {
+      map = new Map<number, CellValue[]>();
+      byLeaf.set(leafPageNum, map);
+    }
+    map.set(rowid, values);
+  }
+
+  const result: PatchedLeafPage[] = [];
+  for (const [leafPageNum, patchMap] of byLeaf.entries()) {
+    const pageBytes = repackLeafPageWithPatches(
+      sourceBytes,
+      leafPageNum,
+      patchMap,
+      colHints,
+      spec.rowidAliasIdx
+    );
+    if (!pageBytes) return null;
+    result.push({ oldPageNum: leafPageNum, pageBytes });
+  }
+  return result;
+}
+
+/**
+ * Fast in-place database patcher: validates and repacks only the modified 4 KB table leaf pages,
+ * then clones `sourceBytes` in a single memcpy and overlays the patched pages + header counters.
+ * Returns null without copying `sourceBytes` if any table requires a full B-tree rebuild.
+ */
+export function tryPatchDatabaseInPlace(
+  sourceBytes: Uint8Array,
+  tablePatches: TablePatchSpec[],
+  userVersion?: number,
+  applicationId?: number
+): Uint8Array | null {
+  const allPatchedPages: PatchedLeafPage[] = [];
+  for (let i = 0; i < tablePatches.length; i++) {
+    const pages = preparePatchedLeafPages(sourceBytes, tablePatches[i]);
+    if (!pages) return null;
+    for (let j = 0; j < pages.length; j++) allPatchedPages.push(pages[j]);
+  }
+
+  const out = sourceBytes.slice();
+  for (let i = 0; i < allPatchedPages.length; i++) {
+    const p = allPatchedPages[i];
+    out.set(p.pageBytes, (p.oldPageNum - 1) * PAGE_SIZE);
+  }
+
+  const nextChangeCounter = (readUint32BE(out, 24) + 1) >>> 0;
+  writeUint32BE(out, 24, nextChangeCounter);
+  writeUint32BE(out, 92, nextChangeCounter);
+  if (userVersion !== undefined) writeUint32BE(out, 60, userVersion >>> 0);
+  if (applicationId !== undefined) writeUint32BE(out, 68, applicationId >>> 0);
+
+  return out;
 }
 
 function patchOverflowChainDelta(buf: Uint8Array, firstOldPage: number, delta: number): number {
@@ -642,6 +869,169 @@ class PageAllocator {
   }
 
   /**
+   * Streaming zero-alloc Index B-Tree builder (0x0a leaf + 0x02 interior pages).
+   * Encodes index cells directly into LEAF_PAGE_SCRATCH, only allocating small Uint8Arrays
+   * for the ~1 separator cell promoted per 4 KB leaf page.
+   */
+  buildIndexBTreeStreaming(
+    rows: CellValue[][],
+    group: AutoIndexColSpec[],
+    idxOrder: Int32Array,
+    order: Int32Array | null,
+    rowids: Float64Array | null,
+    rowidAliasIdx: number
+  ): CachedBTreeLayout {
+    const rowCount = idxOrder.length;
+    const minPage = this.pageCount + 1;
+    if (rowCount === 0) {
+      const alloc = this.allocate();
+      writeIndexLeafPage(alloc.page, []);
+      return {
+        rootPage: alloc.pageNum,
+        minPage: alloc.pageNum,
+        maxPage: alloc.pageNum,
+        hasOverflow: false,
+        interiorPages: [],
+      };
+    }
+
+    const kLen = group.length;
+    const keyTuple = new Array<CellValue>(kLen + 1);
+    const childPages: number[] = [];
+    let separators: Uint8Array[] = [];
+
+    let { pageNum: curPageNum, pageOffset: curBase } = this.allocateOffset();
+    let cellCount = 0;
+    let scratchPos = 0;
+    let hasOverflow = false;
+
+    for (let i = 0; i < rowCount; i++) {
+      const pos = idxOrder[i];
+      const srcIdx = order ? order[pos] : pos;
+      const r = rows[srcIdx];
+      for (let g = 0; g < kLen; g++) {
+        keyTuple[g] = r[group[g].colIdx];
+      }
+      keyTuple[kLen] =
+        rowids !== null
+          ? rowids[srcIdx]
+          : rowidAliasIdx >= 0
+            ? (r[rowidAliasIdx] as number)
+            : pos + 1;
+
+      const recLen = prepareEncodedRecord(keyTuple, -1);
+      let cellLen: number;
+      if (recLen <= INDEX_MAX_LOCAL) {
+        const pLen = recLen < 0x80 ? 1 : varintByteLen(recLen);
+        cellLen = pLen + recLen;
+        const off = writeVarintInto(LEAF_PAGE_SCRATCH, scratchPos, recLen);
+        writePreparedRecordInto(LEAF_PAGE_SCRATCH, off);
+      } else {
+        hasOverflow = true;
+        const rec = new Uint8Array(recLen);
+        writePreparedRecordInto(rec, 0);
+        const built = this.buildIndexCell(rec);
+        cellLen = built.cellBytes.byteLength;
+        LEAF_PAGE_SCRATCH.set(built.cellBytes, scratchPos);
+      }
+
+      const ptrEnd = 8 + (cellCount + 1) * 2;
+      if (cellCount > 0 && ptrEnd > USABLE_SIZE - (scratchPos + cellLen)) {
+        if (i === rowCount - 1 && cellCount > 1) {
+          const prevOff = LEAF_PTR_SCRATCH[cellCount - 1];
+          const promoted = LEAF_PAGE_SCRATCH.slice(prevOff, scratchPos);
+          flushScratchIndexLeafPage(this.buffer, curBase, cellCount - 1, prevOff);
+          childPages.push(curPageNum);
+          separators.push(promoted);
+
+          const next = this.allocateOffset();
+          curPageNum = next.pageNum;
+          curBase = next.pageOffset;
+          LEAF_PAGE_SCRATCH.copyWithin(0, scratchPos, scratchPos + cellLen);
+          LEAF_PTR_SCRATCH[0] = 0;
+          cellCount = 1;
+          scratchPos = cellLen;
+        } else {
+          const promoted = LEAF_PAGE_SCRATCH.slice(scratchPos, scratchPos + cellLen);
+          flushScratchIndexLeafPage(this.buffer, curBase, cellCount, scratchPos);
+          childPages.push(curPageNum);
+          separators.push(promoted);
+
+          const next = this.allocateOffset();
+          curPageNum = next.pageNum;
+          curBase = next.pageOffset;
+          cellCount = 0;
+          scratchPos = 0;
+        }
+      } else {
+        LEAF_PTR_SCRATCH[cellCount++] = scratchPos;
+        scratchPos += cellLen;
+      }
+    }
+
+    flushScratchIndexLeafPage(this.buffer, curBase, cellCount, scratchPos);
+    childPages.push(curPageNum);
+
+    if (childPages.length === 1) {
+      return {
+        rootPage: childPages[0],
+        minPage,
+        maxPage: this.pageCount,
+        hasOverflow,
+        interiorPages: [],
+      };
+    }
+
+    const interiorPages: number[] = [];
+    let levelChildren = childPages;
+    const maxInteriorPayload = USABLE_SIZE - 12;
+
+    while (levelChildren.length > 1) {
+      const nextChildren: number[] = [];
+      const nextSeparators: Uint8Array[] = [];
+      let curCells: Uint8Array[] = [];
+      let curUsed = 0;
+
+      for (let i = 0; i < separators.length; i++) {
+        const sep = separators[i];
+        const intCell = new Uint8Array(4 + sep.byteLength);
+        writeUint32BE(intCell, 0, levelChildren[i]);
+        intCell.set(sep, 4);
+        const needed = intCell.byteLength + 2;
+
+        if (curCells.length > 0 && curUsed + needed > maxInteriorPayload) {
+          const alloc = this.allocate();
+          writeIndexInteriorPage(alloc.page, curCells, levelChildren[i]);
+          interiorPages.push(alloc.pageNum);
+          nextChildren.push(alloc.pageNum);
+          nextSeparators.push(sep);
+          curCells = [];
+          curUsed = 0;
+        } else {
+          curCells.push(intCell);
+          curUsed += needed;
+        }
+      }
+
+      const lastInt = this.allocate();
+      writeIndexInteriorPage(lastInt.page, curCells, levelChildren[levelChildren.length - 1]);
+      interiorPages.push(lastInt.pageNum);
+      nextChildren.push(lastInt.pageNum);
+
+      levelChildren = nextChildren;
+      separators = nextSeparators;
+    }
+
+    return {
+      rootPage: levelChildren[0],
+      minPage,
+      maxPage: this.pageCount,
+      hasOverflow,
+      interiorPages,
+    };
+  }
+
+  /**
    * Streams table rows directly into Table Leaf (0x0d) pages using forward-packed
    * 4 KB scratch pages (1 memcpy per leaf page) and zero per-row allocations for inline cells.
    * When `rowids === null`, streams optimistically assuming strictly ascending rowids and
@@ -1011,7 +1401,7 @@ function writeIndexInteriorPage(
   writeUint32BE(page, 8, rightMostChild);
 }
 
-interface AutoIndexColSpec {
+export interface AutoIndexColSpec {
   colIdx: number;
   desc: boolean;
 }
@@ -1021,7 +1411,7 @@ interface AutoIndexColSpec {
  * single- or multi-column) in exact SQL declaration order, matching SQLite's
  * `sqlite_autoindex_<table>_<n>` generation and deduplication rules.
  */
-function findAutoIndexColumnGroups(
+export function findAutoIndexColumnGroups(
   createSql: string,
   columns: ColumnInfo[],
   rowidAliasIdx: number
@@ -1196,8 +1586,24 @@ export function serializeSqliteDatabaseWithMetadata(
 
       if (rt.layout) {
         newTableLayout = allocator.copyContiguousBTree(sourceBytes, rt.layout);
+        if (rt.patchedLeafPages && rt.patchedLeafPages.length > 0) {
+          const delta = newTableLayout.minPage - rt.layout.minPage;
+          for (let pi = 0; pi < rt.patchedLeafPages.length; pi++) {
+            const p = rt.patchedLeafPages[pi];
+            allocator.buffer.set(p.pageBytes, (p.oldPageNum + delta - 1) * PAGE_SIZE);
+          }
+        }
       } else {
         newTableLayout = allocator.copyGeneralBTree(sourceBytes, rt.rootPage, generalPageMap!);
+        if (rt.patchedLeafPages && rt.patchedLeafPages.length > 0) {
+          for (let pi = 0; pi < rt.patchedLeafPages.length; pi++) {
+            const p = rt.patchedLeafPages[pi];
+            const newPage = generalPageMap![p.oldPageNum];
+            if (newPage >= 2) {
+              allocator.buffer.set(p.pageBytes, (newPage - 1) * PAGE_SIZE);
+            }
+          }
+        }
       }
 
       masterEntries.push(['table', rt.name, rt.name, newTableLayout.rootPage, rt.sql]);
@@ -1306,7 +1712,6 @@ export function serializeSqliteDatabaseWithMetadata(
     for (let idxNum = 0; idxNum < autoIndexGroups.length; idxNum++) {
       const group = autoIndexGroups[idxNum];
       const kLen = group.length;
-      const idxMinPage = allocator.pageCount + 1;
 
       // Map position p (0..rowCount-1) -> source row index and its SQLite rowid
       const idxOrder = new Int32Array(rowCount);
@@ -1348,36 +1753,14 @@ export function serializeSqliteDatabaseWithMetadata(
         }
       }
 
-      let idxHasOverflow = false;
-      const indexCells = new Array<Uint8Array>(rowCount);
-      const keyTuple = new Array<CellValue>(kLen + 1);
-
-      for (let i = 0; i < rowCount; i++) {
-        const pos = idxOrder[i];
-        const srcIdx = order ? order[pos] : pos;
-        const r = rows[srcIdx];
-        for (let g = 0; g < kLen; g++) {
-          keyTuple[g] = r[group[g].colIdx];
-        }
-        keyTuple[kLen] = getRowidAt(pos);
-
-        const recLen = prepareEncodedRecord(keyTuple, -1);
-        if (recLen <= INDEX_MAX_LOCAL) {
-          const pLen = recLen < 0x80 ? 1 : varintByteLen(recLen);
-          const cellBytes = new Uint8Array(pLen + recLen);
-          const off = writeVarintInto(cellBytes, 0, recLen);
-          writePreparedRecordInto(cellBytes, off);
-          indexCells[i] = cellBytes;
-        } else {
-          const rec = new Uint8Array(recLen);
-          writePreparedRecordInto(rec, 0);
-          const built = allocator.buildIndexCell(rec);
-          if (built.hasOverflow) idxHasOverflow = true;
-          indexCells[i] = built.cellBytes;
-        }
-      }
-
-      const idxLayout = allocator.buildIndexBTree(indexCells, idxMinPage, idxHasOverflow);
+      const idxLayout = allocator.buildIndexBTreeStreaming(
+        rows,
+        group,
+        idxOrder,
+        order,
+        rowids,
+        rowidAliasIdx
+      );
       const idxName = `sqlite_autoindex_${table.name}_${idxNum + 1}`;
       masterEntries.push(['index', idxName, table.name, idxLayout.rootPage, null]);
       autoIndexRootPages.set(idxName.toLowerCase(), idxLayout.rootPage);

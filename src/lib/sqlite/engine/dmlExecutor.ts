@@ -517,6 +517,8 @@ export function executeUpdate(
     // Ultra-fast single-pass UPDATE when no LIMIT/constraints/triggers/RETURNING
     if (stmt.limit === undefined && !canThrow && !hasGenCols && !hasReturning) {
       let updated = 0;
+      const updatedRowIndices: number[] = [];
+      let tooManyForPatch = false;
       const aLen = assignFns.length;
       for (let ri = 0; ri < rows.length; ri++) {
         const oldRow = rows[ri];
@@ -529,8 +531,15 @@ export function executeUpdate(
         }
         rows[ri] = newRow;
         updated++;
+        if (!tooManyForPatch) {
+          if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
+          else tooManyForPatch = true;
+        }
       }
-      if (updated > 0) ctx.markTableDirty(stmt.table);
+      if (updated > 0) {
+        if (tooManyForPatch) ctx.markTableDirty(stmt.table);
+        else ctx.markTableRowsPatched(stmt.table, updatedRowIndices, modifiedColIndices);
+      }
       return {
         columns: [],
         values: [],
@@ -560,6 +569,8 @@ export function executeUpdate(
     const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
     const backups: { rowIdx: number; oldRow: CellValue[] }[] = [];
     let updated = 0;
+    const updatedRowIndices: number[] = [];
+    let tooManyForPatch = false;
     const returnedRows: CellValue[][] = [];
 
     try {
@@ -606,6 +617,10 @@ export function executeUpdate(
         if (ctx.foreignKeysEnabled) enforceParentUpdateFk(ctx, stmt.table, cols, oldRow, newRow);
         if (hasTriggers) fireTriggers(ctx, 'AFTER', 'UPDATE', stmt.table, cols, oldRow, newRow);
         updated++;
+        if (!tooManyForPatch) {
+          if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
+          else tooManyForPatch = true;
+        }
         if (hasReturning) returnedRows.push(newRow.slice());
       }
     } catch (err) {
@@ -620,7 +635,10 @@ export function executeUpdate(
       throw err;
     }
 
-    if (updated > 0) ctx.markTableDirty(stmt.table);
+    if (updated > 0) {
+      if (tooManyForPatch || hasGenCols) ctx.markTableDirty(stmt.table);
+      else ctx.markTableRowsPatched(stmt.table, updatedRowIndices, modifiedColIndices);
+    }
 
     if (hasReturning) {
       const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);

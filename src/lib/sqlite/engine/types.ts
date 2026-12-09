@@ -17,6 +17,9 @@ export interface DatabaseSnapshot {
   tableCache: Map<string, TableData>;
   autoIncSeq: Map<string, number>;
   dirtyTables: Set<string>;
+  patchedTableRows: Map<string, Set<number>>;
+  fullRebuildTables: Set<string>;
+  tableBinaryRowids: Map<string, number[] | 'contiguous'>;
   schemaDirty: boolean;
   isDirty: boolean;
   tablePageLayouts: Map<string, CachedTableLayout>;
@@ -90,6 +93,9 @@ export interface EngineContext {
   masterRows: MasterRow[];
   isDirty: boolean;
   dirtyTables: Set<string>;
+  patchedTableRows: Map<string, Set<number>>;
+  fullRebuildTables: Set<string>;
+  tableBinaryRowids: Map<string, number[] | 'contiguous'>;
   schemaDirty: boolean;
   tablePageLayouts: Map<string, CachedTableLayout>;
   cteStack: Map<string, { columns: string[]; rows: CellValue[][] }>[];
@@ -113,6 +119,7 @@ export interface EngineContext {
   schemaVersion: number;
 
   markTableDirty(tableName: string): void;
+  markTableRowsPatched(tableName: string, rowIndices: number[], modifiedColIndices: Set<number>): void;
   markSchemaDirty(): void;
   getTableColumns(name: string): ColumnInfo[];
   getSourceColumnNames(name: string): string[];

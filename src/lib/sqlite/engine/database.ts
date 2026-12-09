@@ -8,19 +8,23 @@ import type {
 } from '../core/types';
 import { parseSqliteHeader } from '../binary/header';
 import { countTableBTreeRows, findTableRowidExtreme, readSqliteMaster } from '../binary/tableBTree';
-import { readTableRowsDirect } from '../binary/tableScanner';
+import { readTableRowsDirect, type RowidTracker } from '../binary/tableScanner';
 import type { MasterRow, SqliteHeader } from '../binary/types';
 import {
+  findAutoIndexColumnGroups,
+  preparePatchedLeafPages,
   serializeSqliteDatabase,
   serializeSqliteDatabaseWithMetadata,
+  tryPatchDatabaseInPlace,
   type CachedTableLayout,
   type ReusableTableSource,
   type SerializableTable,
+  type TablePatchSpec,
 } from '../binary/writer';
 import type { RowScope, TableData } from '../core/types';
 import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
 import { parseCreateTableColumns, parseIndexLeadingColumn } from '../schema/ddlParser';
-import { formatColumnDefSql } from '../schema/sqlFormat';
+import { formatColumnDefSql, splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
 import type { SelectStatement } from '../sql/ast';
 import { bindSqlParams } from '../sql/params';
 import { SqlParser } from '../sql/parser';
@@ -84,6 +88,9 @@ export class CustomSqliteDatabase implements EngineContext {
   masterRows: MasterRow[];
   private _isDirty = false;
   dirtyTables = new Set<string>();
+  patchedTableRows = new Map<string, Set<number>>();
+  fullRebuildTables = new Set<string>();
+  tableBinaryRowids = new Map<string, number[] | 'contiguous'>();
   schemaDirty = false;
   tablePageLayouts = new Map<string, CachedTableLayout>();
   cteStack: Map<string, { columns: string[]; rows: CellValue[][] }>[] = [];
@@ -122,17 +129,132 @@ export class CustomSqliteDatabase implements EngineContext {
     }
   }
 
-  markTableDirty(tableName: string): void {
-    const key = tableName.toLowerCase();
-    this.dirtyTables.add(key);
-    this.tablePageLayouts.delete(key);
-    this._isDirty = true;
+  private invalidateDerivedCaches(): void {
     if (this.viewCache.size > 0) this.viewCache.clear();
     if (this.lazyViewCache.size > 0) this.lazyViewCache.clear();
     if (this.streamingJoinViewCache.size > 0) this.streamingJoinViewCache.clear();
     if (this.tableRowCountCache.size > 0) this.tableRowCountCache.clear();
     if (this.projectedTableCache.size > 0) this.projectedTableCache.clear();
     this.tableIndexMap = null;
+  }
+
+  private getEffectiveRowidAliasIndex(cols: ColumnInfo[], tableSql: string): number {
+    let aliasIdx = getRowidAliasIndex(cols);
+    if (
+      aliasIdx >= 0 &&
+      (/\bPRIMARY\s+KEY\s+DESC\b/i.test(tableSql) ||
+        /\bPRIMARY\s+KEY\s*\([^)]*\bDESC\b[^)]*\)/i.test(tableSql))
+    ) {
+      aliasIdx = -1;
+    }
+    return aliasIdx;
+  }
+
+  private getIndexedColumnsForTable(
+    tableKey: string,
+    tableSql: string,
+    cols: ColumnInfo[],
+    effectiveRowidAliasIdx: number
+  ): Set<number> | 'all' {
+    const indexed = new Set<number>();
+    if (effectiveRowidAliasIdx >= 0) indexed.add(effectiveRowidAliasIdx);
+
+    const autoGroups = findAutoIndexColumnGroups(tableSql, cols, effectiveRowidAliasIdx);
+    for (let i = 0; i < autoGroups.length; i++) {
+      const g = autoGroups[i];
+      for (let j = 0; j < g.length; j++) indexed.add(g[j].colIdx);
+    }
+
+    let colByLower: Map<string, number> | null = null;
+    for (let i = 0; i < this.masterRows.length; i++) {
+      const m = this.masterRows[i];
+      if (m.type !== 'index' || m.sql === null || m.rootpage < 2) continue;
+      if (m.tbl_name.toLowerCase() !== tableKey) continue;
+      if (/\bWHERE\b/i.test(m.sql)) return 'all';
+      const match = m.sql.match(
+        /\bON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([\s\S]+)\)\s*;?\s*$/i
+      );
+      if (!match) return 'all';
+      if (!colByLower) {
+        colByLower = new Map<string, number>();
+        for (let c = 0; c < cols.length; c++) colByLower.set(cols[c].name.toLowerCase(), cols[c].cid);
+      }
+      const items = splitTopLevelCommas(match[1]);
+      for (let k = 0; k < items.length; k++) {
+        const item = items[k].trim();
+        if (!item || item.includes('(')) return 'all';
+        const cm = item.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)/);
+        if (!cm) return 'all';
+        const cid = colByLower.get(unquoteIdent(cm[1]).toLowerCase());
+        if (cid === undefined) return 'all';
+        indexed.add(cid);
+      }
+    }
+    return indexed;
+  }
+
+  markTableDirty(tableName: string): void {
+    const key = tableName.toLowerCase();
+    this.dirtyTables.add(key);
+    this.fullRebuildTables.add(key);
+    this.patchedTableRows.delete(key);
+    this.tablePageLayouts.delete(key);
+    this._isDirty = true;
+    this.invalidateDerivedCaches();
+  }
+
+  markTableRowsPatched(
+    tableName: string,
+    rowIndices: number[],
+    modifiedColIndices: Set<number>
+  ): void {
+    const key = tableName.toLowerCase();
+    this.dirtyTables.add(key);
+    this._isDirty = true;
+    this.invalidateDerivedCaches();
+
+    if (this.fullRebuildTables.has(key)) return;
+
+    const master = this.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+    if (!master || master.rootpage < 2 || !master.sql) {
+      this.fullRebuildTables.add(key);
+      this.patchedTableRows.delete(key);
+      this.tablePageLayouts.delete(key);
+      return;
+    }
+
+    const cols = this.getTableColumns(master.name);
+    const effectiveAlias = this.getEffectiveRowidAliasIndex(cols, master.sql);
+    const indexedCols = this.getIndexedColumnsForTable(key, master.sql, cols, effectiveAlias);
+    if (indexedCols === 'all') {
+      this.fullRebuildTables.add(key);
+      this.patchedTableRows.delete(key);
+      this.tablePageLayouts.delete(key);
+      return;
+    }
+    for (const colIdx of modifiedColIndices) {
+      if (indexedCols.has(colIdx)) {
+        this.fullRebuildTables.add(key);
+        this.patchedTableRows.delete(key);
+        this.tablePageLayouts.delete(key);
+        return;
+      }
+    }
+
+    let set = this.patchedTableRows.get(key);
+    if (!set) {
+      set = new Set<number>();
+      this.patchedTableRows.set(key, set);
+    }
+    for (let i = 0; i < rowIndices.length; i++) {
+      set.add(rowIndices[i]);
+      if (set.size > 512) {
+        this.fullRebuildTables.add(key);
+        this.patchedTableRows.delete(key);
+        this.tablePageLayouts.delete(key);
+        return;
+      }
+    }
   }
 
   markSchemaDirty(): void {
@@ -492,10 +614,25 @@ export class CustomSqliteDatabase implements EngineContext {
 
     const colInfos = this.getTableColumns(master.name);
     const rowidAliasIdx = getRowidAliasIndex(colInfos);
+    const effectiveAlias = master.sql ? this.getEffectiveRowidAliasIndex(colInfos, master.sql) : rowidAliasIdx;
+    const rowidTracker: RowidTracker | undefined =
+      master.rootpage > 0 && effectiveAlias < 0 ? { contiguous: true, rowids: null } : undefined;
     const rows: CellValue[][] =
       master.rootpage > 0
-        ? readTableRowsDirect(this.rawBytes, this.header, master.rootpage, colInfos.length, rowidAliasIdx)
+        ? readTableRowsDirect(
+            this.rawBytes,
+            this.header,
+            master.rootpage,
+            colInfos.length,
+            rowidAliasIdx,
+            undefined,
+            undefined,
+            rowidTracker
+          )
         : [];
+    if (rowidTracker) {
+      this.tableBinaryRowids.set(key, rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!);
+    }
 
     const colNames =
       colInfos.length > 0
@@ -524,7 +661,7 @@ export class CustomSqliteDatabase implements EngineContext {
     nextRow[colIndex] = newValue;
     data.rows[rowIndex] = nextRow;
     this.pkIndexCache.delete(tableName.toLowerCase());
-    this.markTableDirty(tableName);
+    this.markTableRowsPatched(tableName, [rowIndex], new Set([colIndex]));
   }
 
   insertRow(tableName: string, values: CellValue[]): void {
@@ -699,6 +836,45 @@ export class CustomSqliteDatabase implements EngineContext {
   // Serialization, Prepared Statements & Lifecycle
   // --------------------------------------------------------------------------
 
+  private buildTablePatchSpec(key: string, master: MasterRow): TablePatchSpec | null {
+    if (master.rootpage < 2 || !master.sql) return null;
+    if (this.fullRebuildTables.has(key)) return null;
+    const patchedIndices = this.patchedTableRows.get(key);
+    if (!patchedIndices || patchedIndices.size === 0) return null;
+    const data = this.tableCache.get(key);
+    if (!data) return null;
+
+    const cols = this.getTableColumns(master.name);
+    const effectiveAlias = this.getEffectiveRowidAliasIndex(cols, master.sql);
+    const binaryRowids = effectiveAlias < 0 ? this.tableBinaryRowids.get(key) : undefined;
+    if (effectiveAlias < 0 && !binaryRowids) return null;
+
+    const patchRows: { rowid: number; values: CellValue[] }[] = [];
+    for (const ri of patchedIndices) {
+      if (ri < 0 || ri >= data.rows.length) return null;
+      const row = data.rows[ri];
+      let rowid: number;
+      if (effectiveAlias >= 0) {
+        const v = row[effectiveAlias];
+        if (typeof v !== 'number' || !Number.isInteger(v)) return null;
+        rowid = v;
+      } else if (binaryRowids === 'contiguous') {
+        rowid = ri + 1;
+      } else {
+        if (ri >= binaryRowids!.length) return null;
+        rowid = binaryRowids![ri];
+      }
+      patchRows.push({ rowid, values: row });
+    }
+
+    return {
+      rootPage: master.rootpage,
+      columns: cols,
+      rowidAliasIdx: effectiveAlias,
+      rows: patchRows,
+    };
+  }
+
   exportBytes(forceFullRebuild = false): Uint8Array {
     if (!this.isDirty && !forceFullRebuild) {
       return this.rawBytes;
@@ -709,6 +885,63 @@ export class CustomSqliteDatabase implements EngineContext {
       this.header.pageSize === 4096 &&
       this.header.reservedSpace === 0 &&
       this.header.textEncoding === 'UTF-8';
+
+    // Fast Path 0: No dirty tables and no schema changes (e.g. header PRAGMA or manual isDirty) ->
+    // clone rawBytes in a single memcpy and update header fields without PageAllocator overhead.
+    if (canReuseBinaryPages && !this.schemaDirty && this.dirtyTables.size === 0) {
+      const out = this.rawBytes.slice();
+      const hv = new DataView(out.buffer, out.byteOffset, 100);
+      const nextCounter = (hv.getUint32(24, false) + 1) >>> 0;
+      hv.setUint32(24, nextCounter, false);
+      hv.setUint32(60, this.userVersion >>> 0, false);
+      hv.setUint32(68, this.applicationId >>> 0, false);
+      hv.setUint32(92, nextCounter, false);
+      this.rawBytes = out;
+      this.header = parseSqliteHeader(out);
+      this._isDirty = false;
+      return out;
+    }
+
+    // Fast Path 1: All dirty tables have small in-place UPDATEs only & no schema changes ->
+    // validate & repack only the touched 4 KB leaf pages and clone rawBytes in a single memcpy.
+    if (
+      canReuseBinaryPages &&
+      !this.schemaDirty &&
+      this.dirtyTables.size > 0 &&
+      this.fullRebuildTables.size === 0
+    ) {
+      const patchSpecs: TablePatchSpec[] = [];
+      let allPatchable = true;
+      for (const dirtyKey of this.dirtyTables) {
+        const master = this.masterRows.find(
+          (r) => r.type === 'table' && r.name.toLowerCase() === dirtyKey
+        );
+        const spec = master ? this.buildTablePatchSpec(dirtyKey, master) : null;
+        if (!spec) {
+          allPatchable = false;
+          break;
+        }
+        patchSpecs.push(spec);
+      }
+      if (allPatchable && patchSpecs.length > 0) {
+        const patched = tryPatchDatabaseInPlace(
+          this.rawBytes,
+          patchSpecs,
+          this.userVersion,
+          this.applicationId
+        );
+        if (patched !== null) {
+          this.rawBytes = patched;
+          this.header = parseSqliteHeader(patched);
+          this.dirtyTables.clear();
+          this.patchedTableRows.clear();
+          this.fullRebuildTables.clear();
+          this.schemaDirty = false;
+          this._isDirty = false;
+          return patched;
+        }
+      }
+    }
 
     const tables: SerializableTable[] = [];
     const reusableTables: ReusableTableSource[] = [];
@@ -738,52 +971,74 @@ export class CustomSqliteDatabase implements EngineContext {
       return existingSeqMap.get(tableName.toLowerCase()) ?? 0;
     };
 
+    const collectAutoIndexEntries = (key: string): { name: string; rootPage: number }[] => {
+      const autoIndexEntries: { name: string; rootPage: number }[] = [];
+      for (let i = 0; i < this.masterRows.length; i++) {
+        const m = this.masterRows[i];
+        if (
+          m.type === 'index' &&
+          m.sql === null &&
+          m.rootpage >= 2 &&
+          m.tbl_name.toLowerCase() === key
+        ) {
+          autoIndexEntries.push({ name: m.name, rootPage: m.rootpage });
+        }
+      }
+      return autoIndexEntries;
+    };
+
+    const resolveAutoIncSeq = (key: string, row: MasterRow): number | undefined => {
+      if (!row.sql || !/\bAUTOINCREMENT\b/i.test(row.sql)) return undefined;
+      const tracked = this.autoIncSeq.get(key) ?? 0;
+      const fromSeqTable = getExistingSeq(row.name);
+      const extreme = findTableRowidExtreme(this.rawBytes, this.header, row.rootpage, true) ?? 0;
+      const seqVal = Math.max(tracked, fromSeqTable, extreme);
+      return seqVal > 0 ? seqVal : undefined;
+    };
+
     for (const row of this.masterRows) {
       if (row.name.startsWith('sqlite_')) continue;
       if (row.type === 'table' && row.sql) {
         const key = row.name.toLowerCase();
         tableNameByKey.set(key, row.name);
         if (canReuseBinaryPages && !this.dirtyTables.has(key) && row.rootpage >= 2) {
-          const autoIndexEntries: { name: string; rootPage: number }[] = [];
-          for (let i = 0; i < this.masterRows.length; i++) {
-            const m = this.masterRows[i];
-            if (
-              m.type === 'index' &&
-              m.sql === null &&
-              m.rootpage >= 2 &&
-              m.tbl_name.toLowerCase() === key
-            ) {
-              autoIndexEntries.push({ name: m.name, rootPage: m.rootpage });
-            }
-          }
-
-          let autoIncSeq: number | undefined;
-          if (/\bAUTOINCREMENT\b/i.test(row.sql)) {
-            const tracked = this.autoIncSeq.get(key) ?? 0;
-            const fromSeqTable = getExistingSeq(row.name);
-            const extreme = findTableRowidExtreme(this.rawBytes, this.header, row.rootpage, true) ?? 0;
-            const seqVal = Math.max(tracked, fromSeqTable, extreme);
-            if (seqVal > 0) autoIncSeq = seqVal;
-          }
-
           reusableTables.push({
             name: row.name,
             sql: row.sql,
             rootPage: row.rootpage,
             layout: this.tablePageLayouts.get(key),
-            autoIndexEntries,
-            autoIncSeq,
+            autoIndexEntries: collectAutoIndexEntries(key),
+            autoIncSeq: resolveAutoIncSeq(key, row),
           });
         } else {
-          const data = this.readTableData(row.name);
-          const cols = this.getTableColumns(row.name);
-          tables.push({
-            name: row.name,
-            sql: row.sql,
-            columns: cols,
-            rows: data.rows,
-          });
-          rebuiltTableKeys.add(key);
+          // Fast Path 2 (hybrid): If this dirty table only has in-place UPDATEs, copy & patch it
+          // while other tables rebuild.
+          const patchSpec =
+            canReuseBinaryPages && row.rootpage >= 2 ? this.buildTablePatchSpec(key, row) : null;
+          const patchedLeafPages = patchSpec
+            ? preparePatchedLeafPages(this.rawBytes, patchSpec)
+            : null;
+          if (patchedLeafPages !== null) {
+            reusableTables.push({
+              name: row.name,
+              sql: row.sql,
+              rootPage: row.rootpage,
+              layout: this.tablePageLayouts.get(key),
+              autoIndexEntries: collectAutoIndexEntries(key),
+              autoIncSeq: resolveAutoIncSeq(key, row),
+              patchedLeafPages,
+            });
+          } else {
+            const data = this.readTableData(row.name);
+            const cols = this.getTableColumns(row.name);
+            tables.push({
+              name: row.name,
+              sql: row.sql,
+              columns: cols,
+              rows: data.rows,
+            });
+            rebuiltTableKeys.add(key);
+          }
         }
       } else if (row.type === 'view') {
         views.push(row);
@@ -811,6 +1066,15 @@ export class CustomSqliteDatabase implements EngineContext {
       this.masterRows = this.masterRows.filter(
         (r) => !(r.type === 'index' && r.sql === null && rebuiltTableKeys.has(r.tbl_name.toLowerCase()))
       );
+      for (const key of rebuiltTableKeys) {
+        const master = this.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+        if (master && master.sql) {
+          const cols = this.getTableColumns(master.name);
+          if (this.getEffectiveRowidAliasIndex(cols, master.sql) < 0) {
+            this.tableBinaryRowids.set(key, 'contiguous');
+          }
+        }
+      }
     }
     const existingAutoIndexKeys = new Set<string>();
     for (let i = 0; i < this.masterRows.length; i++) {
@@ -847,6 +1111,8 @@ export class CustomSqliteDatabase implements EngineContext {
 
     this.tableIndexMap = null;
     this.dirtyTables.clear();
+    this.patchedTableRows.clear();
+    this.fullRebuildTables.clear();
     this.schemaDirty = false;
     this.isDirty = false;
     return res.bytes;

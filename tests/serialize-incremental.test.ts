@@ -360,4 +360,137 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       expect(nativeDb.query('SELECT v FROM sibling WHERE id = 1').get()).toEqual({ v: 's2' });
     });
   });
+
+  test('in-place leaf-page patching handles same-size, growing, shrinking, NULL, and non-contiguous rowid updates', () => {
+    // Create external DB with non-contiguous rowids (gaps from DELETEs) on a composite-PK table
+    const src = new NativeSqlite(':memory:');
+    src.exec(`
+      CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, score REAL);
+      CREATE TABLE comp_items (a INTEGER NOT NULL, b INTEGER NOT NULL, note TEXT, PRIMARY KEY (a, b));
+    `);
+    const insItems = src.prepare('INSERT INTO items VALUES (?, ?, ?)');
+    const insComp = src.prepare('INSERT INTO comp_items VALUES (?, ?, ?)');
+    src.transaction(() => {
+      for (let i = 1; i <= 300; i++) {
+        insItems.run(i, `item_${i}`, i * 1.5);
+        insComp.run(Math.floor(i / 10), i % 10, `note_${i}`);
+      }
+    })();
+    // Create rowid gaps in comp_items so binary rowids are non-contiguous!
+    src.exec('DELETE FROM comp_items WHERE a IN (2, 5, 11)');
+    const initialBytes = src.serialize();
+    src.close();
+
+    const db = new CustomSqliteDatabase(initialBytes);
+
+    // 1. Update growing text, shrinking text, NULL, and composite-PK non-indexed column
+    db.exec(`UPDATE items SET label = 'much_longer_label_value_1234567890', score = NULL WHERE id = 50`);
+    db.exec(`UPDATE items SET label = 'x', score = 999.25 WHERE id = 250`);
+    db.exec(`UPDATE comp_items SET note = 'patched_non_contiguous_rowid' WHERE a = 20 AND b = 5`);
+
+    expect(db.fullRebuildTables.size).toBe(0);
+    expect(db.patchedTableRows.has('items')).toBe(true);
+    expect(db.patchedTableRows.has('comp_items')).toBe(true);
+
+    const patchedBytes = db.serialize();
+    // Direct in-place patch keeps exact same file size (no pages added or removed)
+    expect(patchedBytes.byteLength).toBe(initialBytes.byteLength);
+
+    verifyWithNative(patchedBytes, (nativeDb) => {
+      expect(nativeDb.query('SELECT label, score FROM items WHERE id = 50').get()).toEqual({
+        label: 'much_longer_label_value_1234567890',
+        score: null,
+      });
+      expect(nativeDb.query('SELECT label, score FROM items WHERE id = 250').get()).toEqual({
+        label: 'x',
+        score: 999.25,
+      });
+      expect(nativeDb.query('SELECT note FROM comp_items WHERE a = 20 AND b = 5').get()).toEqual({
+        note: 'patched_non_contiguous_rowid',
+      });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM comp_items').get()).toEqual({ c: 270 });
+    });
+
+    // 2. Updating an indexed / UNIQUE / PK column must trigger full rebuild and keep autoindex valid
+    db.exec(`UPDATE comp_items SET b = 99 WHERE a = 20 AND b = 5`);
+    expect(db.fullRebuildTables.has('comp_items')).toBe(true);
+    const rebuiltBytes = db.serialize();
+    verifyWithNative(rebuiltBytes, (nativeDb) => {
+      expect(nativeDb.query('SELECT note FROM comp_items WHERE a = 20 AND b = 99').get()).toEqual({
+        note: 'patched_non_contiguous_rowid',
+      });
+    });
+  });
+
+  test('in-place patching safely falls back to full rebuild on overflow and leaf-page split', () => {
+    const db = CustomSqliteDatabase.createEmpty();
+    db.exec(`
+      CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);
+      CREATE TABLE sibling (id INTEGER PRIMARY KEY, v TEXT);
+    `);
+    const ins = db.prepare('INSERT INTO docs VALUES (?, ?)');
+    // Pack ~200-byte rows so leaf pages are nearly full
+    for (let i = 1; i <= 60; i++) {
+      ins.run(i, `row_${i}_${'a'.repeat(180)}`);
+    }
+    db.exec(`INSERT INTO sibling VALUES (1, 's1')`);
+    db.serialize();
+
+    // 1. Growing a cell past 4061 bytes (overflow) must fall back cleanly
+    const huge = 'Z'.repeat(6000);
+    db.exec(`UPDATE docs SET body = '${huge}' WHERE id = 10`);
+    const bOverflow = db.serialize();
+    verifyWithNative(bOverflow, (nativeDb) => {
+      expect(nativeDb.query('SELECT length(body) AS len FROM docs WHERE id = 10').get()).toEqual({ len: 6000 });
+    });
+
+    // 2. Shrinking an already-overflowing cell back inline must fall back cleanly (zero orphaned overflow pages)
+    db.exec(`UPDATE docs SET body = 'tiny' WHERE id = 10`);
+    const bShrunk = db.serialize();
+    verifyWithNative(bShrunk, (nativeDb) => {
+      expect(nativeDb.query('SELECT body FROM docs WHERE id = 10').get()).toEqual({ body: 'tiny' });
+    });
+
+    // 3. Growing multiple rows on the same packed leaf page until > 4096 bytes triggers leaf-split fallback
+    db.exec(`UPDATE docs SET body = '${'M'.repeat(900)}' WHERE id BETWEEN 1 AND 5`);
+    const bSplit = db.serialize();
+    verifyWithNative(bSplit, (nativeDb) => {
+      expect(nativeDb.query('SELECT length(body) AS len FROM docs WHERE id = 3').get()).toEqual({ len: 900 });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM docs').get()).toEqual({ c: 60 });
+    });
+
+    // 4. Hybrid commit: 1-row patch on docs + INSERT on sibling in the same serialize()
+    db.exec(`UPDATE docs SET body = 'hybrid_patched' WHERE id = 40`);
+    db.exec(`INSERT INTO sibling VALUES (2, 's2')`);
+    const bHybrid = db.serialize();
+    verifyWithNative(bHybrid, (nativeDb) => {
+      expect(nativeDb.query('SELECT body FROM docs WHERE id = 40').get()).toEqual({ body: 'hybrid_patched' });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM sibling').get()).toEqual({ c: 2 });
+    });
+  });
+
+  test('in-place patch state rolls back cleanly on ROLLBACK and SAVEPOINT', () => {
+    const db = CustomSqliteDatabase.createEmpty();
+    db.exec(`
+      CREATE TABLE kv (id INTEGER PRIMARY KEY, val TEXT);
+      INSERT INTO kv VALUES (1, 'orig1'), (2, 'orig2');
+    `);
+    db.serialize();
+
+    db.exec('BEGIN');
+    db.exec(`UPDATE kv SET val = 'tx1' WHERE id = 1`);
+    db.exec('SAVEPOINT sp1');
+    db.exec(`UPDATE kv SET val = 'tx2' WHERE id = 2`);
+    db.exec('ROLLBACK TO sp1');
+    db.exec('RELEASE sp1');
+    db.exec('COMMIT');
+
+    const bytes = db.serialize();
+    verifyWithNative(bytes, (nativeDb) => {
+      expect(nativeDb.query('SELECT id, val FROM kv ORDER BY id').all()).toEqual([
+        { id: 1, val: 'tx1' },
+        { id: 2, val: 'orig2' },
+      ]);
+    });
+  });
 });
