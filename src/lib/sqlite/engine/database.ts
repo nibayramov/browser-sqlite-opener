@@ -1,11 +1,3 @@
-import type {
-  CellValue,
-  CollationName,
-  ColumnInfo,
-  NewColumnDraft,
-  QueryResult,
-  SchemaItem,
-} from '../core/types';
 import { parseSqliteHeader } from '../binary/header';
 import { countTableBTreeRows, findTableRowidExtreme, readSqliteMaster } from '../binary/tableBTree';
 import { readTableRowsDirect, type RowidTracker } from '../binary/tableScanner';
@@ -21,15 +13,40 @@ import {
   type SerializableTable,
   type TablePatchSpec,
 } from '../binary/writer';
-import type { RowScope, TableData } from '../core/types';
+import { constants } from '../core/constants';
+import { SQLiteError, wrapSQLiteError } from '../core/error';
+import type {
+  AggregateOptions,
+  CellValue,
+  Changes,
+  CollationName,
+  ColumnInfo,
+  DatabaseOptions,
+  FunctionOptions,
+  NewColumnDraft,
+  QueryResult,
+  RowScope,
+  SchemaItem,
+  SQLFunctionResult,
+  SQLQueryBindings,
+  TableData,
+  UpdateHook,
+} from '../core/types';
+import {
+  popCustomRegistry,
+  pushCustomRegistry,
+  type CustomAggregateFunction,
+  type CustomFunctionRegistry,
+  type CustomScalarFunction,
+} from '../eval/customFunctions';
+import { parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions';
 import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
 import { parseCreateTableColumns, parseIndexLeadingColumn } from '../schema/ddlParser';
 import { formatColumnDefSql, splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
 import type { SelectStatement } from '../sql/ast';
-import { bindSqlParams } from '../sql/params';
+import { bindSqlParams, scanSqlParams } from '../sql/params';
 import { SqlParser } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
-import { parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions';
 import {
   addColumnFromSql,
   createTable as ddlCreateTable,
@@ -62,7 +79,7 @@ import {
   executeSelectCore as runSelectCore,
 } from './selectExecutor';
 import { prepareSelectTuples as planSelectTuples } from './selectPlanner';
-import { CustomSqliteStatement } from './statement';
+import { Statement, type StatementHost } from './statement';
 import {
   beginTransaction,
   commitTransaction,
@@ -82,7 +99,142 @@ import type {
 } from './types';
 import { getViewColumnInfos, getViewColumnNames } from './viewPlanner';
 
-export class CustomSqliteDatabase implements EngineContext {
+export interface SyncFileHooks {
+  existsSync(path: string): boolean;
+  readFileSync(path: string): Uint8Array;
+  writeFileSync(path: string, bytes: Uint8Array): void;
+}
+
+let syncFileHooks: SyncFileHooks | null = null;
+
+/**
+ * Register synchronous filesystem hooks (called automatically by `./node`).
+ * Enables `new Database("path/to/file.db")` to load and persist files synchronously.
+ */
+export function registerSyncFileHooks(hooks: SyncFileHooks): void {
+  syncFileHooks = hooks;
+}
+
+let nextDatabaseHandle = 1;
+const MAX_CACHED_SQL_BYTES = 64 * 1024;
+
+function isBinaryInput(val: unknown): val is ArrayBufferView | ArrayBufferLike {
+  if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) return true;
+  if (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer) return true;
+  return false;
+}
+
+function toUint8ArrayCopy(input: ArrayBufferView | ArrayBufferLike): Uint8Array {
+  if (input instanceof Uint8Array) {
+    return input.slice();
+  }
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength).slice();
+  }
+  return new Uint8Array(input).slice();
+}
+
+function createEmptyBytes(): Uint8Array {
+  return serializeSqliteDatabase({ tables: [], views: [], triggers: [] });
+}
+
+interface ResolvedOpenOptions {
+  readonly: boolean;
+  create: boolean;
+  safeIntegers: boolean;
+  strict: boolean;
+}
+
+function resolveOpenOptions(options?: number | DatabaseOptions): ResolvedOpenOptions {
+  if (options === undefined) {
+    return { readonly: false, create: true, safeIntegers: false, strict: false };
+  }
+  if (typeof options === 'number') {
+    const isRo = (options & constants.SQLITE_OPEN_READONLY) !== 0;
+    const isRw = (options & constants.SQLITE_OPEN_READWRITE) !== 0;
+    const isCreate = (options & constants.SQLITE_OPEN_CREATE) !== 0;
+    if (isRo && (isRw || isCreate)) {
+      throw new TypeError(
+        'Cannot combine SQLITE_OPEN_READONLY with SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE'
+      );
+    }
+    return {
+      readonly: isRo,
+      create: isCreate,
+      safeIntegers: false,
+      strict: false,
+    };
+  }
+
+  const hasReadonly = options.readonly !== undefined;
+  const hasReadwrite = options.readwrite !== undefined;
+  const hasCreate = options.create !== undefined;
+
+  if (options.readonly === true && (options.create === true || options.readwrite === true)) {
+    throw new TypeError(
+      'Cannot open database with readonly: true alongside create: true or readwrite: true'
+    );
+  }
+
+  let readonly = false;
+  let create = true;
+
+  if (!hasReadonly && !hasReadwrite && !hasCreate) {
+    readonly = false;
+    create = true;
+  } else if (options.readonly === true || options.readwrite === false) {
+    readonly = true;
+    create = false;
+  } else {
+    readonly = false;
+    if (hasCreate) {
+      create = Boolean(options.create);
+    } else if (options.readwrite === true) {
+      create = false;
+    } else {
+      create = true;
+    }
+  }
+
+  return {
+    readonly,
+    create,
+    safeIntegers: Boolean(options.safeIntegers),
+    strict: Boolean(options.strict),
+  };
+}
+
+function isWriteSqlStatement(sql: string): boolean {
+  try {
+    const parsed = scanSqlParams(sql);
+    const probe = bindSqlParams(sql, parsed, [], { strict: false, safeIntegers: false });
+    const ast = new SqlParser(tokenize(probe), probe).parseSingle();
+    if (!ast) return false;
+    switch (ast.kind) {
+      case 'select':
+      case 'begin':
+      case 'commit':
+      case 'rollback':
+      case 'savepoint':
+      case 'release':
+        return false;
+      case 'pragma':
+        return ast.value !== undefined;
+      default:
+        return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+export class Database implements EngineContext, Disposable {
+  static MAX_QUERY_CACHE_SIZE = 20;
+
+  readonly filename: string;
+  readonly handle: number;
+
+  // EngineContext state
   rawBytes: Uint8Array;
   header: SqliteHeader;
   masterRows: MasterRow[];
@@ -120,18 +272,225 @@ export class CustomSqliteDatabase implements EngineContext {
     schemaName: string
   ) => void;
 
+  // bun:sqlite connection state
+  private readonly _readonly: boolean;
+  private readonly _strict: boolean;
+  private readonly _safeIntegers: boolean;
+  private readonly _filePath: string | null;
+  private _closed = false;
+  private _busyDepth = 0;
+
+  private readonly queryCache = new Map<string, Statement<any, any>>();
+  private readonly openStatements = new Set<Statement<any, any>>();
+
+  private readonly scalarFuncs = new Map<string, Map<number, CustomScalarFunction>>();
+  private readonly aggFuncs = new Map<string, Map<number, CustomAggregateFunction>>();
+
+  private _onInsert: UpdateHook | null = null;
+  private _onUpdate: UpdateHook | null = null;
+  private _onDelete: UpdateHook | null = null;
+
+  private readonly funcRegistry: CustomFunctionRegistry;
+  private readonly stmtHost: StatementHost;
+
+  constructor(
+    filename?: string | ArrayBufferView | ArrayBufferLike,
+    options?: number | DatabaseOptions
+  ) {
+    this.handle = nextDatabaseHandle++;
+
+    let initialBytes: Uint8Array;
+    if (isBinaryInput(filename)) {
+      const opts = resolveOpenOptions(options);
+      this.filename = ':memory:';
+      this._readonly = opts.readonly;
+      this._strict = opts.strict;
+      this._safeIntegers = opts.safeIntegers;
+      this._filePath = null;
+      const copy = toUint8ArrayCopy(filename);
+      initialBytes = copy.byteLength > 0 ? copy : createEmptyBytes();
+    } else {
+      const opts = resolveOpenOptions(options);
+      const rawName = filename ?? ':memory:';
+      this.filename = rawName === '' ? ':memory:' : rawName;
+      this._readonly = opts.readonly;
+      this._strict = opts.strict;
+      this._safeIntegers = opts.safeIntegers;
+
+      const isMemory = rawName === '' || rawName === ':memory:' || rawName === undefined;
+      if (isMemory) {
+        this._filePath = null;
+        initialBytes = createEmptyBytes();
+      } else {
+        this._filePath = rawName;
+        if (syncFileHooks) {
+          if (syncFileHooks.existsSync(rawName)) {
+            const diskBytes = syncFileHooks.readFileSync(rawName);
+            initialBytes = diskBytes.byteLength > 0 ? diskBytes : createEmptyBytes();
+          } else if (opts.create && !opts.readonly) {
+            initialBytes = createEmptyBytes();
+            syncFileHooks.writeFileSync(rawName, initialBytes);
+          } else {
+            throw new SQLiteError(
+              `unable to open database file: ${rawName}`,
+              14,
+              'SQLITE_CANTOPEN'
+            );
+          }
+        } else {
+          if (!opts.create || opts.readonly) {
+            throw new SQLiteError(
+              `unable to open database file: ${rawName}`,
+              14,
+              'SQLITE_CANTOPEN'
+            );
+          }
+          initialBytes = createEmptyBytes();
+        }
+      }
+    }
+
+    try {
+      this.rawBytes = initialBytes;
+      this.header = parseSqliteHeader(initialBytes);
+      this.masterRows = readSqliteMaster(initialBytes, this.header);
+      this.userVersion = this.header.userVersion;
+      this.applicationId = this.header.applicationId;
+    } catch (err) {
+      wrapSQLiteError(err);
+    }
+
+    const self = this;
+
+    this.funcRegistry = {
+      findScalar(name: string, argCount: number): CustomScalarFunction | undefined {
+        const byArity = self.scalarFuncs.get(name.toLowerCase());
+        if (!byArity) return undefined;
+        return byArity.get(argCount) ?? byArity.get(-1);
+      },
+      findAggregate(name: string, argCount: number): CustomAggregateFunction | undefined {
+        const byArity = self.aggFuncs.get(name.toLowerCase());
+        if (!byArity) return undefined;
+        return byArity.get(argCount) ?? byArity.get(-1);
+      },
+      hasAggregateName(name: string): boolean {
+        return self.aggFuncs.has(name.toLowerCase());
+      },
+      enterBusy(): void {
+        self._busyDepth++;
+      },
+      exitBusy(): void {
+        self._busyDepth--;
+      },
+    };
+
+    this.onRowChange = (op, tableName, rowid, schemaName) => {
+      const hook =
+        op === 'insert'
+          ? this._onInsert
+          : op === 'update'
+            ? this._onUpdate
+            : this._onDelete;
+      if (!hook) return;
+      const formattedRowid = this._safeIntegers
+        ? typeof rowid === 'bigint'
+          ? rowid
+          : BigInt(Math.trunc(rowid))
+        : typeof rowid === 'bigint'
+          ? Number(rowid)
+          : rowid;
+      this._busyDepth++;
+      try {
+        hook.call(this, this, tableName, formattedRowid, schemaName);
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      } finally {
+        this._busyDepth--;
+      }
+    };
+
+    this.stmtHost = {
+      get isClosed() {
+        return self._closed;
+      },
+      get isReadonly() {
+        return self._readonly;
+      },
+      get isStrict() {
+        return self._strict;
+      },
+      get defaultSafeIntegers() {
+        return self._safeIntegers;
+      },
+      get hasRowHooks() {
+        return self._onInsert !== null || self._onUpdate !== null || self._onDelete !== null;
+      },
+      engineContext: self,
+      assertUsable() {
+        self.assertNotBusy();
+      },
+      execSingleInternal(sql: string, isWrite: boolean): QueryResult {
+        return self.execSingleWithContext(sql, isWrite);
+      },
+      afterDirectWrite() {
+        self.flushFileIfNeeded();
+      },
+      getLastInsertRowid(): number | bigint {
+        return self.lastInsertRowid;
+      },
+      getTableColumns(tableName: string) {
+        return self.getTableColumns(tableName);
+      },
+      getSourceColumnNames(name: string) {
+        return self.getSourceColumnNames(name);
+      },
+    };
+  }
+
+  static open(filename?: string, options?: number | DatabaseOptions): Database {
+    return new Database(filename, options);
+  }
+
+  static deserialize(
+    serialized: ArrayBufferView | ArrayBufferLike,
+    isReadOnly?: boolean
+  ): Database;
+  static deserialize(
+    serialized: ArrayBufferView | ArrayBufferLike,
+    options?: Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>
+  ): Database;
+  static deserialize(
+    serialized: ArrayBufferView | ArrayBufferLike,
+    optionsOrReadOnly?: boolean | Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>
+  ): Database {
+    const opts: DatabaseOptions =
+      typeof optionsOrReadOnly === 'boolean'
+        ? { readonly: optionsOrReadOnly }
+        : (optionsOrReadOnly ?? {});
+    return new Database(serialized, opts);
+  }
+
+  static createEmpty(): Database {
+    return new Database(':memory:');
+  }
+
+  static setCustomSQLite(_path: string): boolean {
+    return false;
+  }
+
+  // --------------------------------------------------------------------------
+  // Dirty Tracking & Cache Invalidation
+  // --------------------------------------------------------------------------
+
   get isDirty(): boolean {
     return this._isDirty;
   }
   set isDirty(value: boolean) {
     this._isDirty = value;
     if (value) {
-      if (this.viewCache.size > 0) this.viewCache.clear();
-      if (this.lazyViewCache.size > 0) this.lazyViewCache.clear();
-      if (this.streamingJoinViewCache.size > 0) this.streamingJoinViewCache.clear();
-      if (this.tableRowCountCache.size > 0) this.tableRowCountCache.clear();
-      if (this.projectedTableCache.size > 0) this.projectedTableCache.clear();
-      this.tableIndexMap = null;
+      this.invalidateDerivedCaches();
     }
   }
 
@@ -268,21 +627,64 @@ export class CustomSqliteDatabase implements EngineContext {
     this.isDirty = true;
   }
 
-  constructor(bytes: Uint8Array) {
-    this.rawBytes = bytes;
-    this.header = parseSqliteHeader(bytes);
-    this.masterRows = readSqliteMaster(bytes, this.header);
-    this.userVersion = this.header.userVersion;
-    this.applicationId = this.header.applicationId;
+  // --------------------------------------------------------------------------
+  // Internal Guards & File Flush
+  // --------------------------------------------------------------------------
+
+  private assertNotBusy(): void {
+    if (this._busyDepth > 0) {
+      throw new TypeError('This database connection is busy executing a query');
+    }
   }
 
-  static createEmpty(): CustomSqliteDatabase {
-    const emptyBytes = serializeSqliteDatabase({ tables: [], views: [], triggers: [] });
-    return new CustomSqliteDatabase(emptyBytes);
+  /** @internal */
+  assertOpen(): void {
+    this.assertNotBusy();
+    if (this._closed) {
+      throw new SQLiteError('Database has closed', 21, 'SQLITE_MISUSE');
+    }
+  }
+
+  private flushFileIfNeeded(): void {
+    if (
+      this._filePath &&
+      !this._readonly &&
+      syncFileHooks &&
+      this._isDirty &&
+      this.txBaseSnapshot === null
+    ) {
+      syncFileHooks.writeFileSync(this._filePath, this.exportBytes());
+    }
+  }
+
+  private execSingleWithContext(sql: string, isWrite: boolean): QueryResult {
+    this.assertNotBusy();
+    if (isWrite && this._readonly) {
+      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+    }
+    pushCustomRegistry(this.funcRegistry);
+    try {
+      const results = this.execRaw(sql);
+      if (isWrite || this._isDirty) {
+        this.flushFileIfNeeded();
+      }
+      return (
+        results[0] ?? {
+          columns: [],
+          values: [],
+          executionTimeMs: 0,
+          rowsAffected: 0,
+        }
+      );
+    } catch (err) {
+      wrapSQLiteError(err);
+    } finally {
+      popCustomRegistry();
+    }
   }
 
   // --------------------------------------------------------------------------
-  // Internal EngineContext Helpers
+  // EngineContext Helpers
   // --------------------------------------------------------------------------
 
   getActiveCte(name: string): { columns: string[]; rows: CellValue[][] } | undefined {
@@ -463,10 +865,11 @@ export class CustomSqliteDatabase implements EngineContext {
   }
 
   // --------------------------------------------------------------------------
-  // Schema & Read Methods
+  // Schema & Fast Table/View Pagination Methods
   // --------------------------------------------------------------------------
 
   getSchema(): SchemaItem[] {
+    this.assertOpen();
     const typeOrder: Record<string, number> = {
       table: 1,
       view: 2,
@@ -604,7 +1007,7 @@ export class CustomSqliteDatabase implements EngineContext {
       if (!asMatch) {
         throw new Error(`Could not parse view SQL for "${name}".`);
       }
-      const results = this.exec(asMatch[1]);
+      const results = this.execRaw(asMatch[1]);
       const first = results[0];
       const viewData: TableData = {
         columns: first?.columns ?? [],
@@ -616,7 +1019,9 @@ export class CustomSqliteDatabase implements EngineContext {
 
     const colInfos = this.getTableColumns(master.name);
     const rowidAliasIdx = getRowidAliasIndex(colInfos);
-    const effectiveAlias = master.sql ? this.getEffectiveRowidAliasIndex(colInfos, master.sql) : rowidAliasIdx;
+    const effectiveAlias = master.sql
+      ? this.getEffectiveRowidAliasIndex(colInfos, master.sql)
+      : rowidAliasIdx;
     const rowidTracker: RowidTracker | undefined =
       master.rootpage > 0 && effectiveAlias < 0 ? { contiguous: true, rowids: null } : undefined;
     const rows: CellValue[][] =
@@ -633,7 +1038,10 @@ export class CustomSqliteDatabase implements EngineContext {
           )
         : [];
     if (rowidTracker) {
-      this.tableBinaryRowids.set(key, rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!);
+      this.tableBinaryRowids.set(
+        key,
+        rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!
+      );
     }
 
     const colNames =
@@ -648,7 +1056,7 @@ export class CustomSqliteDatabase implements EngineContext {
   }
 
   // --------------------------------------------------------------------------
-  // Direct UI Mutation APIs
+  // Direct UI Mutation Helpers
   // --------------------------------------------------------------------------
 
   updateCell(tableName: string, rowIndex: number, colIndex: number, newValue: CellValue): void {
@@ -725,10 +1133,10 @@ export class CustomSqliteDatabase implements EngineContext {
   }
 
   // --------------------------------------------------------------------------
-  // SQL Execution
+  // Internal Raw SQL Execution
   // --------------------------------------------------------------------------
 
-  exec(sql: string): QueryResult[] {
+  execRaw(sql: string): QueryResult[] {
     const rawParts = splitSqlStatements(sql);
     const results: QueryResult[] = [];
 
@@ -757,23 +1165,48 @@ export class CustomSqliteDatabase implements EngineContext {
           break;
         case 'begin':
           beginTransaction(this);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'commit':
           commitTransaction(this);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'rollback':
           rollbackTransaction(this, stmt.savepoint);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'savepoint':
           createSavepoint(this, stmt.name);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'release':
           releaseSavepoint(this, stmt.name);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'createTable':
           results.push(executeCreateTable(this, stmt, start));
@@ -789,44 +1222,94 @@ export class CustomSqliteDatabase implements EngineContext {
           break;
         case 'alterAddColumn':
           addColumnFromSql(this, stmt.table, stmt.columnDefSql);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'alterRenameTable':
           ddlRenameTable(this, stmt.table, stmt.newName);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'alterRenameColumn':
           ddlRenameColumn(this, stmt.table, stmt.oldCol, stmt.newCol);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'alterDropColumn':
           ddlDropColumn(this, stmt.table, stmt.column);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'createIndex':
           executeCreateIndex(this, stmt);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'dropIndex':
           executeDropIndex(this, stmt);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'createTrigger':
           executeCreateTrigger(this, stmt);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'dropTrigger':
           executeDropTrigger(this, stmt);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'vacuum':
           this.exportBytes(true);
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
         case 'reindex':
         case 'analyze':
           this.tableIndexMap = null;
-          results.push({ columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 });
+          results.push({
+            columns: [],
+            values: [],
+            executionTimeMs: performance.now() - start,
+            rowsAffected: 0,
+          });
           break;
       }
     }
@@ -835,7 +1318,311 @@ export class CustomSqliteDatabase implements EngineContext {
   }
 
   // --------------------------------------------------------------------------
-  // Serialization, Prepared Statements & Lifecycle
+  // bun:sqlite Public API
+  // --------------------------------------------------------------------------
+
+  get inTransaction(): boolean {
+    this.assertNotBusy();
+    return this.txBaseSnapshot !== null;
+  }
+
+  get onInsert(): UpdateHook | null {
+    return this._onInsert;
+  }
+  set onInsert(hook: UpdateHook | null | undefined) {
+    this._onInsert = hook ?? null;
+  }
+
+  get onUpdate(): UpdateHook | null {
+    return this._onUpdate;
+  }
+  set onUpdate(hook: UpdateHook | null | undefined) {
+    this._onUpdate = hook ?? null;
+  }
+
+  get onDelete(): UpdateHook | null {
+    return this._onDelete;
+  }
+  set onDelete(hook: UpdateHook | null | undefined) {
+    this._onDelete = hook ?? null;
+  }
+
+  run<ParamsType extends SQLQueryBindings[]>(sql: string, ...bindings: ParamsType): Changes {
+    this.assertOpen();
+    const parts = splitSqlStatements(sql);
+    let totalChanges = 0;
+
+    pushCustomRegistry(this.funcRegistry);
+    try {
+      for (let i = 0; i < parts.length; i++) {
+        let partSql = parts[i];
+        if (i === 0) {
+          const parsed = scanSqlParams(partSql);
+          if (parsed.tokens.length > 0) {
+            partSql = bindSqlParams(partSql, parsed, bindings, {
+              strict: this._strict,
+              safeIntegers: this._safeIntegers,
+            });
+          }
+        }
+        if (this._readonly && isWriteSqlStatement(partSql)) {
+          throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+        }
+        const results = this.execRaw(partSql);
+        for (let r = 0; r < results.length; r++) {
+          if (results[r].rowsAffected !== undefined) {
+            totalChanges += results[r].rowsAffected!;
+          }
+        }
+      }
+      this.flushFileIfNeeded();
+    } catch (err) {
+      wrapSQLiteError(err);
+    } finally {
+      popCustomRegistry();
+    }
+
+    const rawRowid = this.lastInsertRowid;
+    const lastInsertRowid = this._safeIntegers ? BigInt(Math.trunc(rawRowid)) : rawRowid;
+    return { changes: totalChanges, lastInsertRowid };
+  }
+
+  exec<ParamsType extends SQLQueryBindings[]>(sql: string, ...bindings: ParamsType): Changes {
+    return this.run(sql, ...bindings);
+  }
+
+  prepare<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+    sql: string,
+    params?: ParamsType
+  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+    this.assertOpen();
+    const initialParams =
+      params === undefined ? undefined : Array.isArray(params) ? [params] : [params];
+    const stmt = new Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]>(
+      this.stmtHost,
+      sql,
+      initialParams
+    );
+    this.openStatements.add(stmt);
+    return stmt;
+  }
+
+  query<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+    sql: string
+  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+    this.assertOpen();
+    const cached = this.queryCache.get(sql);
+    if (cached && !cached.isFinalized) {
+      this.queryCache.delete(sql);
+      this.queryCache.set(sql, cached);
+      return cached as Statement<
+        ReturnType,
+        ParamsType extends any[] ? ParamsType : [ParamsType]
+      >;
+    }
+
+    const stmt = new Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]>(
+      this.stmtHost,
+      sql
+    );
+
+    const maxCache = Math.max(0, Database.MAX_QUERY_CACHE_SIZE);
+    if (maxCache > 0 && sql.length <= MAX_CACHED_SQL_BYTES) {
+      while (this.queryCache.size >= maxCache) {
+        const oldestKey = this.queryCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const evicted = this.queryCache.get(oldestKey);
+        this.queryCache.delete(oldestKey);
+        evicted?.finalize();
+      }
+      this.queryCache.set(sql, stmt);
+    }
+
+    return stmt;
+  }
+
+  clearQueryCache(): void {
+    this.assertNotBusy();
+    for (const stmt of this.queryCache.values()) {
+      stmt.finalize();
+    }
+    this.queryCache.clear();
+  }
+
+  transaction<A extends any[], T>(
+    insideTransaction: (...args: A) => T
+  ): {
+    (...args: A): T;
+    deferred: (...args: A) => T;
+    immediate: (...args: A) => T;
+    exclusive: (...args: A) => T;
+  } {
+    if (typeof insideTransaction !== 'function') {
+      throw new TypeError('Database.transaction() expects a function');
+    }
+    const db = this;
+
+    const makeRunner = (beginSql: string) => {
+      return function (this: unknown, ...args: A): T {
+        db.assertOpen();
+        const nested = db.inTransaction;
+        const spName = nested
+          ? `__bun_tx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+          : '';
+        if (nested) {
+          db.run(`SAVEPOINT ${spName}`);
+        } else {
+          db.run(beginSql);
+        }
+
+        const rollback = () => {
+          if (nested) {
+            db.run(`ROLLBACK TO SAVEPOINT ${spName}`);
+            db.run(`RELEASE SAVEPOINT ${spName}`);
+          } else {
+            db.run('ROLLBACK');
+          }
+        };
+
+        const commit = () => {
+          if (nested) {
+            db.run(`RELEASE SAVEPOINT ${spName}`);
+          } else {
+            db.run('COMMIT');
+          }
+        };
+
+        let result: T;
+        try {
+          result = insideTransaction.apply(this, args);
+        } catch (err) {
+          rollback();
+          throw err;
+        }
+
+        if (
+          result !== null &&
+          typeof result === 'object' &&
+          typeof (result as any).then === 'function'
+        ) {
+          let isSyncRejected = false;
+          const inspect = (globalThis as any).Bun?.peek;
+          if (typeof inspect === 'function') {
+            const status = (globalThis as any).Bun.peek.status(result);
+            if (status === 'rejected') {
+              isSyncRejected = true;
+            }
+          }
+          if (isSyncRejected) {
+            rollback();
+            return result;
+          }
+        }
+
+        commit();
+        return result;
+      };
+    };
+
+    const fn = makeRunner('BEGIN') as {
+      (...args: A): T;
+      deferred: (...args: A) => T;
+      immediate: (...args: A) => T;
+      exclusive: (...args: A) => T;
+    };
+    fn.deferred = makeRunner('BEGIN DEFERRED');
+    fn.immediate = makeRunner('BEGIN IMMEDIATE');
+    fn.exclusive = makeRunner('BEGIN EXCLUSIVE');
+    return fn;
+  }
+
+  function(name: string, fn: (...args: any[]) => SQLFunctionResult): this;
+  function(name: string, options: FunctionOptions, fn: (...args: any[]) => SQLFunctionResult): this;
+  function(
+    name: string,
+    optionsOrFn: FunctionOptions | ((...args: any[]) => SQLFunctionResult),
+    maybeFn?: (...args: any[]) => SQLFunctionResult
+  ): this {
+    this.assertOpen();
+    let opts: FunctionOptions;
+    let fn: (...args: any[]) => SQLFunctionResult;
+    if (typeof optionsOrFn === 'function') {
+      opts = {};
+      fn = optionsOrFn;
+    } else {
+      opts = optionsOrFn ?? {};
+      if (typeof maybeFn !== 'function') {
+        throw new TypeError('Database.function() requires a function callback');
+      }
+      fn = maybeFn;
+    }
+
+    const key = name.toLowerCase();
+    const arity = opts.varargs ? -1 : fn.length;
+    let byArity = this.scalarFuncs.get(key);
+    if (!byArity) {
+      byArity = new Map();
+      this.scalarFuncs.set(key, byArity);
+    }
+    byArity.set(arity, {
+      name,
+      arity,
+      deterministic: Boolean(opts.deterministic),
+      directOnly: Boolean(opts.directOnly),
+      safeIntegers: opts.safeIntegers ?? this._safeIntegers,
+      fn,
+    });
+    return this;
+  }
+
+  aggregate<T = any>(name: string, options: AggregateOptions<T>): this {
+    this.assertOpen();
+    if (!options || typeof options.step !== 'function') {
+      throw new TypeError('Database.aggregate() requires a step function');
+    }
+    const key = name.toLowerCase();
+    const arity = options.varargs ? -1 : Math.max(0, options.step.length - 1);
+    let byArity = this.aggFuncs.get(key);
+    if (!byArity) {
+      byArity = new Map();
+      this.aggFuncs.set(key, byArity);
+    }
+    byArity.set(arity, {
+      name,
+      arity,
+      deterministic: Boolean(options.deterministic),
+      directOnly: Boolean(options.directOnly),
+      safeIntegers: options.safeIntegers ?? this._safeIntegers,
+      start: options.start,
+      step: options.step,
+      inverse: options.inverse ?? null,
+      result: options.result ?? null,
+    });
+    return this;
+  }
+
+  fileControl(op: number, arg?: ArrayBufferView | number | null): number;
+  fileControl(zDbName: string, op: number, arg?: ArrayBufferView | number | null): number;
+  fileControl(
+    _zDbNameOrOp: string | number,
+    _opOrArg?: number | ArrayBufferView | null,
+    _arg?: ArrayBufferView | number | null
+  ): number {
+    this.assertOpen();
+    return 12;
+  }
+
+  loadExtension(extension: string, _entryPoint?: string): void {
+    this.assertOpen();
+    throw new SQLiteError(
+      `SQLite extensions are not supported in pure-JS runtime (attempted to load "${extension}")`,
+      1,
+      'SQLITE_ERROR'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Serialization & Incremental Export
   // --------------------------------------------------------------------------
 
   private buildTablePatchSpec(key: string, master: MasterRow): TablePatchSpec | null {
@@ -893,8 +1680,6 @@ export class CustomSqliteDatabase implements EngineContext {
       this.header.reservedSpace === 0 &&
       this.header.textEncoding === 'UTF-8';
 
-    // Fast Path 0: No dirty tables and no schema changes (e.g. header PRAGMA or manual isDirty) ->
-    // clone rawBytes in a single memcpy and update header fields without PageAllocator overhead.
     if (canReuseBinaryPages && !this.schemaDirty && this.dirtyTables.size === 0) {
       const out = this.rawBytes.slice();
       const hv = new DataView(out.buffer, out.byteOffset, 100);
@@ -914,8 +1699,6 @@ export class CustomSqliteDatabase implements EngineContext {
       };
     }
 
-    // Fast Path 1: All dirty tables have small in-place UPDATEs only & no schema changes ->
-    // validate & repack only the touched 4 KB leaf pages and clone rawBytes in a single memcpy.
     if (
       canReuseBinaryPages &&
       !this.schemaDirty &&
@@ -987,10 +1770,17 @@ export class CustomSqliteDatabase implements EngineContext {
       if (existingSeqMap === null) {
         existingSeqMap = new Map<string, number>();
         const seqMaster = this.masterRows.find(
-          (r) => r.type === 'table' && r.name.toLowerCase() === 'sqlite_sequence' && r.rootpage >= 2
+          (r) =>
+            r.type === 'table' && r.name.toLowerCase() === 'sqlite_sequence' && r.rootpage >= 2
         );
         if (seqMaster) {
-          const seqRows = readTableRowsDirect(this.rawBytes, this.header, seqMaster.rootpage, 2, -1);
+          const seqRows = readTableRowsDirect(
+            this.rawBytes,
+            this.header,
+            seqMaster.rootpage,
+            2,
+            -1
+          );
           for (let i = 0; i < seqRows.length; i++) {
             const nm = seqRows[i][0];
             const sq = seqRows[i][1];
@@ -1057,7 +1847,12 @@ export class CustomSqliteDatabase implements EngineContext {
         const key = row.name.toLowerCase();
         tableNameByKey.set(key, row.name);
         const pendingUserIdx = hasUnserializedUserIndex(key);
-        if (canReuseBinaryPages && !this.dirtyTables.has(key) && !pendingUserIdx && row.rootpage >= 2) {
+        if (
+          canReuseBinaryPages &&
+          !this.dirtyTables.has(key) &&
+          !pendingUserIdx &&
+          row.rootpage >= 2
+        ) {
           reusableTables.push({
             name: row.name,
             sql: row.sql,
@@ -1067,8 +1862,6 @@ export class CustomSqliteDatabase implements EngineContext {
             autoIncSeq: resolveAutoIncSeq(key, row),
           });
         } else {
-          // Fast Path 2 (hybrid): If this dirty table only has in-place UPDATEs, copy & patch it
-          // while other tables rebuild.
           const patchSpec =
             canReuseBinaryPages && !pendingUserIdx && row.rootpage >= 2
               ? this.buildTablePatchSpec(key, row)
@@ -1121,13 +1914,15 @@ export class CustomSqliteDatabase implements EngineContext {
     this.header = parseSqliteHeader(res.bytes);
     this.tablePageLayouts = res.tableLayouts;
 
-    // Sync masterRows rootpages so subsequent lazy reads and incremental exports stay consistent
     if (rebuiltTableKeys.size > 0) {
       this.masterRows = this.masterRows.filter(
-        (r) => !(r.type === 'index' && r.sql === null && rebuiltTableKeys.has(r.tbl_name.toLowerCase()))
+        (r) =>
+          !(r.type === 'index' && r.sql === null && rebuiltTableKeys.has(r.tbl_name.toLowerCase()))
       );
       for (const key of rebuiltTableKeys) {
-        const master = this.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+        const master = this.masterRows.find(
+          (r) => r.type === 'table' && r.name.toLowerCase() === key
+        );
         if (master && master.sql) {
           const cols = this.getTableColumns(master.name);
           if (this.getEffectiveRowidAliasIndex(cols, master.sql) < 0) {
@@ -1178,60 +1973,16 @@ export class CustomSqliteDatabase implements EngineContext {
     return res.bytes;
   }
 
-  serialize(): Uint8Array {
-    return this.exportBytes();
-  }
-
-  prepare(sql: string): CustomSqliteStatement {
-    return new CustomSqliteStatement(this, sql);
-  }
-
-  query(sql: string): CustomSqliteStatement {
-    return new CustomSqliteStatement(this, sql);
-  }
-
-  run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number } {
-    const bound = params.length > 0 ? bindSqlParams(sql, params) : sql;
-    const results = this.exec(bound);
-    let changes = 0;
-    for (const r of results) {
-      if (r.rowsAffected !== undefined) changes += r.rowsAffected;
+  serialize(_name?: string): Buffer {
+    this.assertOpen();
+    const bytes = this.exportBytes();
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
-    return { changes, lastInsertRowid: this.lastInsertRowid };
+    return bytes as unknown as Buffer;
   }
 
-  transaction<T extends (...args: any[]) => any>(fn: T): T {
-    const db = this;
-    const wrapped = function (this: unknown, ...args: Parameters<T>): ReturnType<T> {
-      const nested = db.txBaseSnapshot !== null;
-      const spName = nested ? `__tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : '';
-      if (nested) {
-        db.exec(`SAVEPOINT ${spName}`);
-      } else {
-        db.exec('BEGIN');
-      }
-      try {
-        const res = fn.apply(this, args);
-        if (nested) {
-          db.exec(`RELEASE SAVEPOINT ${spName}`);
-        } else {
-          db.exec('COMMIT');
-        }
-        return res;
-      } catch (err) {
-        if (nested) {
-          db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
-          db.exec(`RELEASE SAVEPOINT ${spName}`);
-        } else {
-          db.exec('ROLLBACK');
-        }
-        throw err;
-      }
-    };
-    return wrapped as T;
-  }
-
-  close(): void {
+  private clearEngineCaches(): void {
     this.tableCache.clear();
     this.projectedTableCache.clear();
     this.viewCache.clear();
@@ -1244,4 +1995,44 @@ export class CustomSqliteDatabase implements EngineContext {
     this.pkIndexCache.clear();
     this.schemaVersion++;
   }
+
+  close(throwOnError = false): void {
+    this.assertNotBusy();
+    if (this._closed) return;
+
+    this.flushFileIfNeeded();
+
+    for (const stmt of this.queryCache.values()) {
+      stmt._markFinalizedByClose();
+    }
+    this.queryCache.clear();
+
+    if (throwOnError) {
+      for (const stmt of this.openStatements) {
+        stmt._markFinalizedByClose();
+      }
+      this.openStatements.clear();
+      this._closed = true;
+      this.clearEngineCaches();
+    } else {
+      this._closed = true;
+      let hasLivePrepared = false;
+      for (const stmt of this.openStatements) {
+        if (!stmt.isFinalized) {
+          hasLivePrepared = true;
+          break;
+        }
+      }
+      if (!hasLivePrepared) {
+        this.openStatements.clear();
+        this.clearEngineCaches();
+      }
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.close(true);
+  }
 }
+
+export default Database;

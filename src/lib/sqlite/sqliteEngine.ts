@@ -1,31 +1,23 @@
 import type { CellValue, ColumnInfo, QueryResult, SchemaItem } from './core/types';
 import { selectTopKRowIndices } from './core/topKHeap';
 import { compareCellForSort } from './core/values';
-import { Database, getDatabaseEngine } from './bun/database';
-import { CustomSqliteDatabase } from './engine/database';
+import { Database } from './engine/database';
 
-export { CustomSqliteDatabase as SqliteDatabase };
-
-export type QueryableDatabase = CustomSqliteDatabase | Database;
-
-function resolveEngine(db: QueryableDatabase): CustomSqliteDatabase {
-  return db instanceof Database ? getDatabaseEngine(db) : db;
+export async function openDatabaseFromBytes(bytes: Uint8Array): Promise<Database> {
+  return Database.deserialize(bytes);
 }
 
-export async function openDatabaseFromBytes(bytes: Uint8Array): Promise<CustomSqliteDatabase> {
-  return new CustomSqliteDatabase(bytes);
+export function createEmptyDatabase(): Database {
+  return new Database(':memory:');
 }
 
-export function createEmptyDatabase(): CustomSqliteDatabase {
-  return CustomSqliteDatabase.createEmpty();
+export function readSchema(db: Database): SchemaItem[] {
+  return db.getSchema();
 }
 
-export function readSchema(db: QueryableDatabase): SchemaItem[] {
-  return resolveEngine(db).getSchema();
-}
-
-export function executeSql(db: QueryableDatabase, sql: string): QueryResult[] {
-  return resolveEngine(db).exec(sql);
+export function executeSql(db: Database, sql: string): QueryResult[] {
+  db.assertOpen();
+  return db.execRaw(sql);
 }
 
 interface PageIndexCacheEntry {
@@ -37,10 +29,10 @@ interface PageIndexCacheEntry {
   indices: Int32Array | number[];
 }
 
-const pageIndexCache = new WeakMap<CustomSqliteDatabase, PageIndexCacheEntry>();
+const pageIndexCache = new WeakMap<Database, PageIndexCacheEntry>();
 
 export function queryTablePage(
-  db: QueryableDatabase,
+  db: Database,
   tableName: string,
   options: {
     limit: number;
@@ -51,15 +43,15 @@ export function queryTablePage(
     columns?: ColumnInfo[];
   }
 ): { result: QueryResult; totalRows: number } {
+  db.assertOpen();
   const start = performance.now();
-  const engine = resolveEngine(db);
   const { limit, offset, sortColumn, sortDirection, searchTerm } = options;
   const trimmedSearch = searchTerm ? searchTerm.trim() : '';
   const hasSearch = trimmedSearch !== '';
 
   // Fast path: when browsing an uncached table/view with no filter/sort, only decode the visible page!
   if (!hasSearch && !sortColumn) {
-    const fast = engine.readTablePageFast(tableName, offset, limit);
+    const fast = db.readTablePageFast(tableName, offset, limit);
     if (fast) {
       return {
         result: {
@@ -73,9 +65,9 @@ export function queryTablePage(
     }
   }
 
-  // Fast path: when searching an uncached physical table with no sort, stream B-Tree leaf pages directly!
+  // Fast path: when searching an uncached table/view with no sort, stream B-Tree leaf pages directly!
   if (hasSearch && !sortColumn) {
-    const fastSearch = engine.searchTablePageFast(tableName, trimmedSearch, offset, limit);
+    const fastSearch = db.searchTablePageFast(tableName, trimmedSearch, offset, limit);
     if (fastSearch) {
       return {
         result: {
@@ -92,7 +84,7 @@ export function queryTablePage(
   // Fast path: when sorting (with or without search) an uncached physical table/view for an early page,
   // stream single-pass Top-K directly off the B-Tree!
   if (sortColumn && sortDirection && offset + limit <= 500) {
-    const fastSort = engine.sortTablePageFast(
+    const fastSort = db.sortTablePageFast(
       tableName,
       sortColumn,
       sortDirection,
@@ -113,7 +105,7 @@ export function queryTablePage(
     }
   }
 
-  const data = engine.readTableData(tableName);
+  const data = db.readTableData(tableName);
   const rows = data.rows;
   const rowCount = rows.length;
 
@@ -139,7 +131,7 @@ export function queryTablePage(
   const normSortDir: 'ASC' | 'DESC' | '' = sortColumn && sortDirection ? sortDirection : '';
 
   // Check cached full index array (valid while DB is not mutated and rowCount matches)
-  const cached = !engine.isDirty ? pageIndexCache.get(engine) : undefined;
+  const cached = !db.isDirty ? pageIndexCache.get(db) : undefined;
   if (
     cached &&
     cached.tableName === tableName &&
@@ -232,8 +224,8 @@ export function queryTablePage(
         return c !== 0 ? c : ia - ib;
       });
 
-      if (!engine.isDirty) {
-        pageIndexCache.set(engine, {
+      if (!db.isDirty) {
+        pageIndexCache.set(db, {
           tableName,
           rowCount,
           searchTerm: trimmedSearch,
@@ -266,8 +258,8 @@ export function queryTablePage(
   }
 
   // Search-only (unsorted): cache matchedIndices for instant subsequent page turns
-  if (matchedIndices && !engine.isDirty) {
-    pageIndexCache.set(engine, {
+  if (matchedIndices && !db.isDirty) {
+    pageIndexCache.set(db, {
       tableName,
       rowCount,
       searchTerm: trimmedSearch,

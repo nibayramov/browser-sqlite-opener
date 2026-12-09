@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { registerSyncFileHooks } from './bun/database';
+import { registerSyncFileHooks } from './engine/database';
 
 registerSyncFileHooks({
   existsSync(path: string): boolean {

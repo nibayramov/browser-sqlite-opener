@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { access, mkdir, open as openFile, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { CustomSqliteDatabase } from '../engine/database';
+import { Database } from '../engine/database';
 import { PersistentSqliteDatabase } from './persistentDatabase';
 import type { OpenPersistentOptions, PageWrite, SqliteStorageAdapter } from './types';
 
@@ -205,25 +205,25 @@ export async function openFileDatabase(
 export function openFileDatabaseSync(
   filePath: string,
   options: { create?: boolean } = {}
-): CustomSqliteDatabase {
+): Database {
   const create = options.create ?? true;
   if (existsSync(filePath)) {
     const buf = readFileSync(filePath);
     if (buf.byteLength > 0) {
-      return new CustomSqliteDatabase(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+      return new Database(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
     }
   }
   if (!create) {
     throw new Error(`SQLite database file not found: ${filePath}`);
   }
-  return CustomSqliteDatabase.createEmpty();
+  return Database.createEmpty();
 }
 
 /**
- * Synchronously persist a CustomSqliteDatabase to disk via atomic temp-file + rename.
+ * Synchronously persist a Database to disk via atomic temp-file + rename.
  */
 export function saveFileDatabaseSync(
-  db: CustomSqliteDatabase,
+  db: Database,
   filePath: string,
   forceFullRebuild = false
 ): Uint8Array {

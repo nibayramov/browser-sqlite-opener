@@ -1,21 +1,7 @@
-export { Database, default, registerSyncFileHooks, type SyncFileHooks } from './bun/database';
-export { Statement } from './bun/statement';
-export { SQLiteError } from './bun/error';
-export { constants } from './bun/constants';
-export type {
-  AggregateOptions,
-  Changes,
-  ColumnTypeName,
-  DatabaseOptions,
-  FunctionOptions,
-  SQLFunctionResult,
-  SQLQueryBindings,
-  TypedArrayLike,
-  UpdateHook,
-} from './bun/types';
-
-export { CustomSqliteDatabase, CustomSqliteDatabase as SqliteDatabase } from './engine/database';
-export { CustomSqliteStatement } from './engine/statement';
+export { Database, default, registerSyncFileHooks, type SyncFileHooks } from './engine/database';
+export { Statement } from './engine/statement';
+export { SQLiteError } from './core/error';
+export { constants } from './core/constants';
 export { PersistentSqliteDatabase } from './adapters/persistentDatabase';
 export {
   createEmptyDatabase,
@@ -29,14 +15,23 @@ export {
   serializeSqliteDatabaseWithMetadata,
 } from './binary/writer';
 export type {
+  AggregateOptions,
   CellValue,
+  Changes,
   CollationName,
   ColumnInfo,
+  ColumnTypeName,
+  DatabaseOptions,
+  FunctionOptions,
   NewColumnDraft,
   QueryResult,
   SchemaItem,
   SchemaObjectType,
+  SQLFunctionResult,
+  SQLQueryBindings,
   TableData,
+  TypedArrayLike,
+  UpdateHook,
 } from './core/types';
 export type { MasterRow, SqliteHeader } from './binary/types';
 export type {

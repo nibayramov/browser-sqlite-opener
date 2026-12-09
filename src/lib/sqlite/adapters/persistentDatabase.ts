@@ -1,10 +1,10 @@
-import type { QueryResult, SchemaItem } from '../core/types';
-import { CustomSqliteDatabase } from '../engine/database';
-import type { CustomSqliteStatement } from '../engine/statement';
+import type { Changes, QueryResult, SchemaItem, SQLQueryBindings } from '../core/types';
+import { Database } from '../engine/database';
+import type { Statement } from '../engine/statement';
 import type { OpenPersistentOptions, SqliteStorageAdapter } from './types';
 
 export class PersistentSqliteDatabase {
-  private _db: CustomSqliteDatabase;
+  private _db: Database;
   readonly adapter: SqliteStorageAdapter;
   readonly readonly: boolean;
   private readonly autoSave: boolean;
@@ -16,7 +16,7 @@ export class PersistentSqliteDatabase {
   private closed = false;
 
   private constructor(
-    db: CustomSqliteDatabase,
+    db: Database,
     adapter: SqliteStorageAdapter,
     options: OpenPersistentOptions,
     persistedByteLength: number | null
@@ -36,13 +36,13 @@ export class PersistentSqliteDatabase {
     const create = options.create ?? true;
     const existing = await adapter.load();
 
-    let db: CustomSqliteDatabase;
+    let db: Database;
     let persistedByteLength: number | null = null;
     if (existing && existing.byteLength > 0) {
-      db = new CustomSqliteDatabase(existing);
+      db = new Database(existing);
       persistedByteLength = existing.byteLength;
     } else if (create) {
-      db = CustomSqliteDatabase.createEmpty();
+      db = Database.createEmpty();
     } else {
       throw new Error('SQLite database does not exist and create is false.');
     }
@@ -50,7 +50,7 @@ export class PersistentSqliteDatabase {
     return new PersistentSqliteDatabase(db, adapter, options, persistedByteLength);
   }
 
-  get db(): CustomSqliteDatabase {
+  get db(): Database {
     return this._db;
   }
 
@@ -66,14 +66,14 @@ export class PersistentSqliteDatabase {
 
   exec(sql: string): QueryResult[] {
     this.assertOpen();
-    const res = this._db.exec(sql);
+    const res = this._db.execRaw(sql);
     if (this.autoSave && !this.readonly && this._db.isDirty && this._db.txBaseSnapshot === null) {
       this.scheduleSave();
     }
     return res;
   }
 
-  run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number } {
+  run<ParamsType extends SQLQueryBindings[]>(sql: string, ...params: ParamsType): Changes {
     this.assertOpen();
     const res = this._db.run(sql, ...params);
     if (this.autoSave && !this.readonly && this._db.isDirty && this._db.txBaseSnapshot === null) {
@@ -82,12 +82,17 @@ export class PersistentSqliteDatabase {
     return res;
   }
 
-  prepare(sql: string): CustomSqliteStatement {
+  prepare<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+    sql: string,
+    params?: ParamsType
+  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
     this.assertOpen();
-    return this._db.prepare(sql);
+    return this._db.prepare(sql, params);
   }
 
-  query(sql: string): CustomSqliteStatement {
+  query<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+    sql: string
+  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
     this.assertOpen();
     return this._db.query(sql);
   }
@@ -228,10 +233,10 @@ export class PersistentSqliteDatabase {
     const bytes = await this.adapter.load();
     this._db.close();
     if (bytes && bytes.byteLength > 0) {
-      this._db = new CustomSqliteDatabase(bytes);
+      this._db = new Database(bytes);
       this.persistedByteLength = bytes.byteLength;
     } else {
-      this._db = CustomSqliteDatabase.createEmpty();
+      this._db = Database.createEmpty();
       this.persistedByteLength = null;
     }
   }

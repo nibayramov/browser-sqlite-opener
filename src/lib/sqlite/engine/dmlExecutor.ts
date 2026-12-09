@@ -82,7 +82,7 @@ export function fireTriggers(
     }
 
     const substitutedBody = substituteTriggerRefs(bodySql, cols, oldRow, newRow);
-    ctx.exec(substitutedBody);
+    ctx.execRaw(substitutedBody);
   }
 }
 

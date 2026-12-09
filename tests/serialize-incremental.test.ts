@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Database as NativeSqlite } from 'bun:sqlite';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/engine/database';
 
 function verifyWithNative(
   bytes: Uint8Array,
@@ -64,7 +64,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const initialBytes = src.serialize();
     src.close();
 
-    const db = new CustomSqliteDatabase(initialBytes);
+    const db = new Database(initialBytes);
     // Edit only small_editable; never touch big_untouched or overflow_untouched
     db.exec(`INSERT INTO small_editable (name, val) VALUES ('gamma', 30)`);
 
@@ -126,14 +126,14 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     });
 
     // Lazy read on untouched table AFTER rootpages shifted during serialize() must still work
-    const lazyRes = db.exec('SELECT COUNT(*), MIN(id), MAX(id) FROM big_untouched');
+    const lazyRes = db.execRaw('SELECT COUNT(*), MIN(id), MAX(id) FROM big_untouched');
     expect(lazyRes[0].values).toEqual([[399, 1, 399]]);
-    const lazyOv = db.exec('SELECT LENGTH(big_text) FROM overflow_untouched WHERE id = 1');
+    const lazyOv = db.execRaw('SELECT LENGTH(big_text) FROM overflow_untouched WHERE id = 1');
     expect(lazyOv[0].values).toEqual([[12000]]);
   });
 
   test('multi-page UNIQUE autoindex (including >999-byte overflow index keys) passes integrity_check', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE indexed_items (
         id INTEGER PRIMARY KEY,
@@ -173,7 +173,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('transactions, ROLLBACK, mid-TX serialize, and nested SAVEPOINTs preserve dirty state cleanly', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT);
       CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT);
@@ -190,7 +190,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec('ROLLBACK');
     expect(db.isDirty).toBe(false);
     expect(db.dirtyTables.size).toBe(0);
-    expect(db.serialize()).toBe(baseline);
+    expect(db.serialize().buffer).toBe(baseline.buffer);
 
     // Mid-TX serialize followed by ROLLBACK
     db.exec('BEGIN');
@@ -230,7 +230,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('DDL (ALTER TABLE, DROP TABLE, VACUUM) and header PRAGMAs round-trip cleanly', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT UNIQUE, extra TEXT);
       CREATE TABLE t2 (id INTEGER PRIMARY KEY, val INTEGER);
@@ -286,7 +286,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const bytes1024 = src.serialize();
     src.close();
 
-    const db = new CustomSqliteDatabase(bytes1024);
+    const db = new Database(bytes1024);
     expect(db.header.pageSize).toBe(1024);
     db.exec(`INSERT INTO t1 VALUES (3, 'added')`);
     const exported = db.serialize();
@@ -306,7 +306,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('composite PRIMARY KEY, non-INTEGER PK, multi-column UNIQUE, and PK DESC emit valid autoindexes', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE comp_pk (
         order_id INTEGER NOT NULL,
@@ -381,7 +381,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const initialBytes = src.serialize();
     src.close();
 
-    const db = new CustomSqliteDatabase(initialBytes);
+    const db = new Database(initialBytes);
 
     // 1. Update growing text, shrinking text, NULL, and composite-PK non-indexed column
     db.exec(`UPDATE items SET label = 'much_longer_label_value_1234567890', score = NULL WHERE id = 50`);
@@ -423,7 +423,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('in-place patching safely falls back to full rebuild on overflow and leaf-page split', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);
       CREATE TABLE sibling (id INTEGER PRIMARY KEY, v TEXT);
@@ -470,7 +470,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('in-place patch state rolls back cleanly on ROLLBACK and SAVEPOINT', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE kv (id INTEGER PRIMARY KEY, val TEXT);
       INSERT INTO kv VALUES (1, 'orig1'), (2, 'orig2');
@@ -495,7 +495,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('in-place overflow cell patching reuses overflow page chain when page count is unchanged', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`CREATE TABLE media (id INTEGER PRIMARY KEY, caption TEXT, payload BLOB);`);
     const blob = new Uint8Array(10500);
     for (let i = 0; i < blob.length; i++) blob[i] = (i * 7) & 0xff;
@@ -533,7 +533,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
   });
 
   test('serializes user CREATE [UNIQUE] INDEX B-trees, preserves them incrementally, and cleans up on DROP', () => {
-    const db = CustomSqliteDatabase.createEmpty();
+    const db = Database.createEmpty();
     db.exec(`
       CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, country TEXT, age INTEGER);
       CREATE TABLE sibling (id INTEGER PRIMARY KEY, v TEXT);

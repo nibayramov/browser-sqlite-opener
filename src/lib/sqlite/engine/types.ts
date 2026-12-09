@@ -136,7 +136,7 @@ export interface EngineContext {
   readTableData(name: string): TableData;
   readTableRowsForQuery(name: string, neededCols?: Set<number>): CellValue[][];
   ensureMutableTable(tableName: string): { master: MasterRow; data: TableData; cols: ColumnInfo[] };
-  exec(sql: string): QueryResult[];
+  execRaw(sql: string): QueryResult[];
   executeSelect(stmt: SelectStatement, start: number, outerScope?: RowScope): QueryResult;
   executeSelectCore(
     stmt: SelectStatement,

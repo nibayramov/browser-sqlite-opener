@@ -2,13 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CustomSqliteDatabase } from '../src/lib/sqlite/engine/database';
+import { Database } from '../src/lib/sqlite/engine/database';
 
 const dbPath = join(import.meta.dir, '..', 'public', 'test.sqlite');
 const rawBytes = new Uint8Array(readFileSync(dbPath));
 
 describe('Custom zero-dependency SQLite3 parser & query engine', () => {
-  const db = new CustomSqliteDatabase(rawBytes);
+  const db = new Database(rawBytes);
 
   test('parses SQLite3 100-byte binary header', () => {
     expect(db.header.pageSize).toBeGreaterThanOrEqual(512);
@@ -71,7 +71,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('executes SELECT with WHERE, LIKE, ORDER BY, LIMIT/OFFSET', () => {
-    const [res] = db.exec(`
+    const [res] = db.execRaw(`
       SELECT username, role
       FROM users
       WHERE role = 'engineer' OR username LIKE 'leyla%'
@@ -86,19 +86,19 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('executes PRAGMA table_info and PRAGMA header', () => {
-    const [info] = db.exec(`PRAGMA table_info("tasks");`);
+    const [info] = db.execRaw(`PRAGMA table_info("tasks");`);
     expect(info.columns).toEqual(['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk']);
     expect(info.values.length).toBe(8);
     expect(info.values[0][1]).toBe('id');
     expect(info.values[0][5]).toBe(1);
 
-    const [hdr] = db.exec(`PRAGMA header;`);
+    const [hdr] = db.execRaw(`PRAGMA header;`);
     expect(hdr.columns).toEqual(['property', 'value']);
     expect(hdr.values.length).toBeGreaterThan(5);
   });
 
   test('full editing workflow (create table, add column, insert, edit, delete) exports valid SQLite binary readable by native bun:sqlite', () => {
-    const editable = new CustomSqliteDatabase(rawBytes);
+    const editable = new Database(rawBytes);
 
     // 1. Edit existing cell
     editable.updateCell('users', 0, 1, 'leyla_updated');
@@ -170,7 +170,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('creates an empty database from scratch and exports valid SQLite binary', () => {
-    const fresh = CustomSqliteDatabase.createEmpty();
+    const fresh = Database.createEmpty();
     fresh.exec(`
       CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, price REAL);
       INSERT INTO items (label, price) VALUES ('Coffee', 4.5), ('Tea', 2.25);
@@ -186,7 +186,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('supports creating, editing, querying, dropping views via API and SQL, and round-trips to native bun:sqlite', () => {
-    const editable = new CustomSqliteDatabase(rawBytes);
+    const editable = new Database(rawBytes);
 
     // 1. Create view via direct API
     editable.createView(
@@ -212,7 +212,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
       CREATE VIEW v_high_budget AS SELECT name, budget FROM projects WHERE budget > 10000;
       DROP VIEW IF EXISTS v_nonexistent;
     `);
-    const [hb] = editable.exec(`SELECT name FROM v_high_budget ORDER BY budget DESC;`);
+    const [hb] = editable.execRaw(`SELECT name FROM v_high_budget ORDER BY budget DESC;`);
     expect(hb.values.length).toBeGreaterThan(0);
 
     // 4. Export binary and verify in native bun:sqlite
@@ -237,9 +237,9 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('supports BETWEEN, DATETIME/DATE/STRFTIME, and invalidates view cache on mutations', () => {
-    const editable = new CustomSqliteDatabase(rawBytes);
+    const editable = new Database(rawBytes);
 
-    const [betweenRes] = editable.exec(`
+    const [betweenRes] = editable.execRaw(`
       SELECT name, budget
       FROM projects
       WHERE budget BETWEEN 10000 AND 20000
@@ -251,7 +251,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
       expect(Number(row[1])).toBeLessThanOrEqual(20000);
     }
 
-    const [dtRes] = editable.exec(`
+    const [dtRes] = editable.execRaw(`
       SELECT DATETIME('1997-01-01') AS dt, DATE('1997-05-12 14:30:00') AS d, STRFTIME('%Y', '2026-12-09') AS yr;
     `);
     expect(dtRes.values).toEqual([['1997-01-01 00:00:00', '1997-05-12', '2026']]);
@@ -265,7 +265,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   });
 
   test('supports BLOB literals, HEX/ZEROBLOB/QUOTE, CAST, type affinity coercion, and BLOB comparisons', () => {
-    const fresh = CustomSqliteDatabase.createEmpty();
+    const fresh = Database.createEmpty();
     fresh.exec(`
       CREATE TABLE typed_items (
         id INTEGER PRIMARY KEY,
@@ -282,7 +282,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
         (NULL, NULL, 'not_a_num', NULL, x'000102');
     `);
 
-    const [rows] = fresh.exec(`
+    const [rows] = fresh.execRaw(`
       SELECT
         int_col, TYPEOF(int_col),
         real_col, TYPEOF(real_col),
@@ -321,19 +321,19 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
       SET int_col = '456', text_col = 777
       WHERE blob_col = X'48656C6C6F';
     `);
-    const [updated] = fresh.exec(`
+    const [updated] = fresh.execRaw(`
       SELECT int_col, text_col FROM typed_items WHERE blob_col = X'48656C6C6F';
     `);
     expect(updated.values).toEqual([[456, '777']]);
 
     // BLOB byte-by-byte ORDER BY
-    const [orderedBlobs] = fresh.exec(`
+    const [orderedBlobs] = fresh.execRaw(`
       SELECT HEX(blob_col) FROM typed_items ORDER BY blob_col ASC;
     `);
     expect(orderedBlobs.values).toEqual([['00000000'], ['000102'], ['48656C6C6F']]);
 
     // CAST expressions (INTEGER, NUMERIC, TEXT, BLOB)
-    const [castRes] = fresh.exec(`
+    const [castRes] = fresh.execRaw(`
       SELECT
         CAST('42' AS INTEGER),
         CAST('3.5' AS NUMERIC),

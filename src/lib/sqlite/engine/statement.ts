@@ -1,17 +1,36 @@
-import type { CellValue, ColumnInfo, QueryResult, TableData } from '../core/types';
-import { coerceByAffinity, getColumnAffinity, type SqliteAffinity } from '../core/values';
+import { SQLiteError, wrapSQLiteError } from '../core/error';
+import type {
+  CellValue,
+  Changes,
+  ColumnInfo,
+  ColumnTypeName,
+  QueryResult,
+  SQLQueryBindings,
+  TableData,
+} from '../core/types';
+import { coerceByAffinity, getColumnAffinity, UTF8_ENCODER, type SqliteAffinity } from '../core/values';
+import { defaultColumnLabel, parseDefaultLiteral } from '../eval/expressions';
 import { getRowidAliasIndex } from '../schema/constraints';
-import type { InsertStatement, SelectStatement, Statement } from '../sql/ast';
-import { bindSqlParams } from '../sql/params';
+import type { InsertStatement, SelectStatement, Statement as AstStatement } from '../sql/ast';
+import { bindSqlParams, scanSqlParams, type ParsedSqlParams } from '../sql/params';
 import { SqlParser } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
-import { parseDefaultLiteral } from '../eval/expressions';
 import { getOrBuildPkIndex, getTableConstraints } from './constraintsEnforcer';
 import type { EngineContext, PkIndexEntry } from './types';
 
-export interface StatementDatabase {
-  exec(sql: string): QueryResult[];
-  run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number };
+export interface StatementHost {
+  readonly isClosed: boolean;
+  readonly isReadonly: boolean;
+  readonly isStrict: boolean;
+  readonly defaultSafeIntegers: boolean;
+  readonly hasRowHooks: boolean;
+  readonly engineContext: EngineContext;
+  assertUsable(): void;
+  execSingleInternal(sql: string, isWrite: boolean): QueryResult;
+  afterDirectWrite(): void;
+  getLastInsertRowid(): number | bigint;
+  getTableColumns(tableName: string): { name: string; type: string }[];
+  getSourceColumnNames(name: string): string[];
 }
 
 type ParamSlot =
@@ -28,7 +47,6 @@ interface FastInsertPlan {
   pkIdx: PkIndexEntry | null;
   rowidIdx: number;
   defaultTemplate: CellValue[];
-  /** For each value slot in VALUES(...): target column index, affinity, and either param index or static value */
   bindings: { colIdx: number; affinity: SqliteAffinity; paramSlotIdx: number; staticVal: CellValue }[];
   notNullIndices: number[];
   pkColName: string;
@@ -127,7 +145,7 @@ function extractParamTemplate(sql: string): { templateSql: string; slots: ParamS
       }
       if ((ch === '$' || ch === ':' || ch === '@') && i + 1 < len && /[A-Za-z_]/.test(sql[i + 1])) {
         let j = i + 1;
-        while (j < len && /[A-Za-z0-9_]/.test(sql[j])) j++;
+        while (j < len && /[A-Za-z0-9_$]/.test(sql[j])) j++;
         const fullKey = sql.slice(i, j);
         const bareKey = sql.slice(i + 1, j);
         const slotIdx = slots.length;
@@ -157,69 +175,227 @@ function getSentinelSlotIndex(val: CellValue): number {
   return -1;
 }
 
-function normalizeParamCell(val: unknown): CellValue {
-  if (val === null || val === undefined) return null;
-  if (typeof val === 'boolean') return val ? 1 : 0;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  if (typeof val === 'bigint') return Number(val);
-  if (val instanceof Uint8Array) return val;
-  return String(val);
+function normalizeFastParamCell(val: unknown): { ok: boolean; value: CellValue } {
+  if (val === null || val === undefined) return { ok: true, value: null };
+  if (typeof val === 'boolean') return { ok: true, value: val ? 1 : 0 };
+  if (typeof val === 'number') return { ok: true, value: Number.isFinite(val) ? val : null };
+  if (typeof val === 'string') return { ok: true, value: val };
+  if (val instanceof Uint8Array) return { ok: true, value: val };
+  return { ok: false, value: null };
 }
 
-function resolveParamValue(slots: ParamSlot[], slotIdx: number, params: unknown[]): CellValue {
+function resolveFastParamValue(
+  slots: ParamSlot[],
+  slotIdx: number,
+  params: unknown[]
+): { ok: boolean; value: CellValue } {
   const slot = slots[slotIdx];
-  if (!slot) return null;
+  if (!slot) return { ok: true, value: null };
   if (slot.kind === 'pos') {
     const positional = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
-    return normalizeParamCell(positional[slot.idx]);
+    return normalizeFastParamCell(positional[slot.idx]);
   }
   const namedObj =
     params.length === 1 &&
     params[0] !== null &&
     typeof params[0] === 'object' &&
     !(params[0] instanceof Uint8Array) &&
+    !ArrayBuffer.isView(params[0]) &&
+    !(params[0] instanceof ArrayBuffer) &&
     !Array.isArray(params[0])
       ? (params[0] as Record<string, unknown>)
       : null;
-  if (!namedObj) return null;
-  if (slot.fullKey in namedObj) return normalizeParamCell(namedObj[slot.fullKey]);
-  if (slot.bareKey in namedObj) return normalizeParamCell(namedObj[slot.bareKey]);
+  if (!namedObj) return { ok: false, value: null };
+  if (Object.prototype.hasOwnProperty.call(namedObj, slot.fullKey)) {
+    return normalizeFastParamCell(namedObj[slot.fullKey]);
+  }
+  if (Object.prototype.hasOwnProperty.call(namedObj, slot.bareKey)) {
+    return normalizeFastParamCell(namedObj[slot.bareKey]);
+  }
+  return { ok: true, value: null };
+}
+
+function isWriteAst(ast: AstStatement | null): boolean {
+  if (!ast) return false;
+  switch (ast.kind) {
+    case 'select':
+    case 'begin':
+    case 'commit':
+    case 'rollback':
+    case 'savepoint':
+    case 'release':
+      return false;
+    case 'pragma':
+      return ast.value !== undefined;
+    default:
+      return true;
+  }
+}
+
+function isReaderAst(ast: AstStatement | null): boolean {
+  if (!ast) return false;
+  switch (ast.kind) {
+    case 'select':
+      return true;
+    case 'insert':
+    case 'update':
+    case 'delete':
+      return Boolean(ast.returning && ast.returning.length > 0);
+    case 'pragma':
+      return ast.value === undefined;
+    default:
+      return false;
+  }
+}
+
+function convertCellValue(
+  val: CellValue,
+  safeIntegers: boolean
+): string | bigint | number | Uint8Array | null {
+  if (val === null || val === undefined) return null;
+  if (val instanceof Uint8Array) return val;
+  if (typeof val === 'bigint') {
+    return safeIntegers ? val : Number(val);
+  }
+  if (typeof val === 'number') {
+    if (safeIntegers && Number.isInteger(val) && !Object.is(val, -0)) {
+      return BigInt(val);
+    }
+    return val;
+  }
+  return val;
+}
+
+function cellToRawBytes(val: CellValue): Uint8Array | null {
+  if (val === null || val === undefined) return null;
+  if (val instanceof Uint8Array) return val.slice();
+  if (typeof val === 'string') return UTF8_ENCODER.encode(val);
+  if (typeof val === 'bigint') {
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setBigInt64(0, BigInt.asIntN(64, val), true);
+    return new Uint8Array(buf);
+  }
+  if (typeof val === 'number') {
+    const buf = new ArrayBuffer(8);
+    const view = new DataView(buf);
+    if (
+      Number.isInteger(val) &&
+      !Object.is(val, -0) &&
+      val >= -9007199254740991 &&
+      val <= 9007199254740991
+    ) {
+      view.setBigInt64(0, BigInt(val), true);
+    } else {
+      view.setFloat64(0, val, true);
+    }
+    return new Uint8Array(buf);
+  }
+  return UTF8_ENCODER.encode(String(val));
+}
+
+function inferRuntimeColumnType(val: CellValue): ColumnTypeName {
+  if (val === null || val === undefined) return 'NULL';
+  if (val instanceof Uint8Array) return 'BLOB';
+  if (typeof val === 'bigint') return 'INTEGER';
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && !Object.is(val, -0) ? 'INTEGER' : 'FLOAT';
+  }
+  if (typeof val === 'string') return 'TEXT';
   return null;
 }
 
-function isEngineContext(db: StatementDatabase): db is StatementDatabase & EngineContext {
-  return 'tableCache' in db && 'pkIndexCache' in db && 'schemaVersion' in db;
-}
+export class Statement<
+  ReturnType = unknown,
+  ParamsType extends SQLQueryBindings[] = any[],
+> implements Disposable {
+  private readonly host: StatementHost;
+  private readonly sql: string;
+  private readonly parsedParams: ParsedSqlParams;
+  private readonly parsedAst: AstStatement | null;
+  private readonly _reader: boolean;
+  private readonly _readonly: boolean;
+  private _finalized = false;
+  private _closedByDb = false;
+  private _safeIntegers: boolean;
+  private _rowClass: (new (...args: any[]) => any) | null = null;
+  private _lastParams: unknown[] = [];
+  private _cursorGeneration = 0;
 
-export class CustomSqliteStatement {
-  private db: StatementDatabase;
-  private sql: string;
-  private finalized = false;
-  private parsedTemplateStmt: Statement | null | undefined = undefined;
+  private parsedTemplateStmt: AstStatement | null | undefined = undefined;
   private paramSlots: ParamSlot[] = [];
   private fastPlan: PreparedFastPlan | null = null;
   private fastPlanCheckedVersion = -1;
 
-  constructor(db: StatementDatabase, sql: string) {
-    this.db = db;
-    this.sql = sql;
-  }
+  readonly native: any;
 
-  private assertNotFinalized(): void {
-    if (this.finalized) {
-      throw new Error('Statement has been finalized.');
+  constructor(hostOrNative: StatementHost | any, sql?: string, initialParams?: unknown[]) {
+    if (!hostOrNative || typeof hostOrNative.execSingleInternal !== 'function') {
+      throw new TypeError(
+        'Statement constructor is internal; use Database.prepare() or Database.query()'
+      );
     }
+    this.host = hostOrNative as StatementHost;
+    const rawSql = sql ?? '';
+    // bun:sqlite compiles only the first statement and ignores the rest
+    const parts = splitSqlStatements(rawSql);
+    this.sql = parts.length > 0 ? parts[0] : rawSql.trim();
+    this.parsedParams = scanSqlParams(this.sql);
+    this._safeIntegers = this.host.defaultSafeIntegers;
+
+    let ast: AstStatement | null = null;
+    if (this.sql.length > 0) {
+      try {
+        const probeSql = bindSqlParams(this.sql, this.parsedParams, [], {
+          strict: false,
+          safeIntegers: false,
+        });
+        const tokens = tokenize(probeSql);
+        ast = new SqlParser(tokens, probeSql).parseSingle();
+      } catch (err) {
+        wrapSQLiteError(err);
+      }
+    }
+    this.parsedAst = ast;
+    this._reader = isReaderAst(ast);
+    this._readonly = !isWriteAst(ast);
+
+    if (initialParams && initialParams.length > 0) {
+      this._lastParams = initialParams;
+    }
+
+    this.native = this;
   }
 
-  private ensureParsedTemplate(): Statement | null {
+  /** @internal */
+  _markFinalizedByClose(): void {
+    this._finalized = true;
+    this._closedByDb = true;
+    this._cursorGeneration++;
+    this.fastPlan = null;
+  }
+
+  private assertActive(): void {
+    if (this._closedByDb) {
+      throw new SQLiteError('Database has closed', 21, 'SQLITE_MISUSE');
+    }
+    if (this._finalized) {
+      throw new SQLiteError('Statement has finalized', 21, 'SQLITE_MISUSE');
+    }
+    this.host.assertUsable();
+  }
+
+  private resolveParams(params: unknown[]): unknown[] {
+    if (params.length > 0) {
+      this._lastParams = params;
+      return params;
+    }
+    return this._lastParams;
+  }
+
+  private ensureParsedTemplate(): AstStatement | null {
     if (this.parsedTemplateStmt !== undefined) return this.parsedTemplateStmt;
     try {
-      const parts = splitSqlStatements(this.sql);
-      if (parts.length !== 1) {
-        this.parsedTemplateStmt = null;
-        return null;
-      }
-      const { templateSql, slots } = extractParamTemplate(parts[0]);
+      const { templateSql, slots } = extractParamTemplate(this.sql);
       this.paramSlots = slots;
       const tokens = tokenize(templateSql);
       this.parsedTemplateStmt = new SqlParser(tokens, templateSql).parseSingle();
@@ -230,11 +406,9 @@ export class CustomSqliteStatement {
   }
 
   private tryBuildFastPlan(): PreparedFastPlan | null {
-    if (!isEngineContext(this.db)) return null;
-    const ctx = this.db;
+    const ctx = this.host.engineContext;
     if (this.fastPlanCheckedVersion === ctx.schemaVersion) {
       if (this.fastPlan && ctx.tableCache.has(this.fastPlan.tblKey)) {
-        // Ensure pkIdx is still valid if needed
         if (this.fastPlan.kind === 'pkSelect') {
           if (ctx.pkIndexCache.get(this.fastPlan.tblKey) === this.fastPlan.pkIdx) {
             return this.fastPlan;
@@ -283,11 +457,15 @@ export class CustomSqliteStatement {
       return null;
     }
     const tblKey = stmt.table.toLowerCase();
-    // Skip if table has triggers or foreign keys enabled
     for (let i = 0; i < ctx.masterRows.length; i++) {
       const m = ctx.masterRows[i];
       if (m.type === 'trigger' && m.tbl_name.toLowerCase() === tblKey && m.sql) return null;
-      if (m.type === 'index' && m.tbl_name.toLowerCase() === tblKey && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
+      if (
+        m.type === 'index' &&
+        m.tbl_name.toLowerCase() === tblKey &&
+        m.sql &&
+        /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)
+      ) {
         return null;
       }
     }
@@ -336,7 +514,9 @@ export class CustomSqliteStatement {
     if (stmt.columns) {
       if (stmt.columns.length !== valRow.length) return null;
       for (let i = 0; i < stmt.columns.length; i++) {
-        const colIdx = cols.findIndex((c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase());
+        const colIdx = cols.findIndex(
+          (c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase()
+        );
         if (colIdx === -1) return null;
         const val = valRow[i];
         const affinity = getColumnAffinity(cols[colIdx].type);
@@ -385,7 +565,10 @@ export class CustomSqliteStatement {
     };
   }
 
-  private tryBuildFastPkSelectPlan(ctx: EngineContext, stmt: SelectStatement): FastPkSelectPlan | null {
+  private tryBuildFastPkSelectPlan(
+    ctx: EngineContext,
+    stmt: SelectStatement
+  ): FastPkSelectPlan | null {
     if (
       !stmt.from ||
       stmt.from.subquery ||
@@ -427,10 +610,16 @@ export class CustomSqliteStatement {
       litExpr = stmt.where.left;
     }
     if (!colExpr || !litExpr) return null;
-    if (colExpr.table && colExpr.table.toLowerCase() !== alias && colExpr.table.toLowerCase() !== tblKey) {
+    if (
+      colExpr.table &&
+      colExpr.table.toLowerCase() !== alias &&
+      colExpr.table.toLowerCase() !== tblKey
+    ) {
       return null;
     }
-    const whereColIdx = cols.findIndex((c) => c.name.toLowerCase() === colExpr!.name.toLowerCase());
+    const whereColIdx = cols.findIndex(
+      (c) => c.name.toLowerCase() === colExpr!.name.toLowerCase()
+    );
     if (whereColIdx !== pkIdx.colIdx) return null;
 
     const projColIndices: number[] = [];
@@ -443,10 +632,16 @@ export class CustomSqliteStatement {
           projColNames.push(cols[c].name);
         }
       } else if (it.expr.kind === 'column') {
-        if (it.expr.table && it.expr.table.toLowerCase() !== alias && it.expr.table.toLowerCase() !== tblKey) {
+        if (
+          it.expr.table &&
+          it.expr.table.toLowerCase() !== alias &&
+          it.expr.table.toLowerCase() !== tblKey
+        ) {
           return null;
         }
-        const ci = cols.findIndex((c) => c.name.toLowerCase() === (it.expr as { name: string }).name.toLowerCase());
+        const ci = cols.findIndex(
+          (c) => c.name.toLowerCase() === (it.expr as { name: string }).name.toLowerCase()
+        );
         if (ci === -1) return null;
         projColIndices.push(ci);
         projColNames.push(it.alias ?? cols[ci].name);
@@ -470,12 +665,19 @@ export class CustomSqliteStatement {
     };
   }
 
-  private lookupFastPkRow(plan: FastPkSelectPlan, params: unknown[]): CellValue[] | null {
-    const keyVal =
-      plan.paramSlotIdx >= 0
-        ? resolveParamValue(plan.paramSlots, plan.paramSlotIdx, params)
-        : plan.staticKey;
-    if (keyVal === null || keyVal === undefined) return null;
+  private lookupFastPkRow(
+    plan: FastPkSelectPlan,
+    params: unknown[]
+  ): { ok: boolean; row: CellValue[] | null } {
+    let keyVal: CellValue;
+    if (plan.paramSlotIdx >= 0) {
+      const resolved = resolveFastParamValue(plan.paramSlots, plan.paramSlotIdx, params);
+      if (!resolved.ok) return { ok: false, row: null };
+      keyVal = resolved.value;
+    } else {
+      keyVal = plan.staticKey;
+    }
+    if (keyVal === null || keyVal === undefined) return { ok: true, row: null };
     const normKey = keyVal === 0 ? 0 : keyVal;
     let ri = plan.pkIdx.map.get(normKey);
     if (ri === undefined && typeof normKey === 'string') {
@@ -485,157 +687,536 @@ export class CustomSqliteStatement {
         if (!Number.isNaN(num)) ri = plan.pkIdx.map.get(num === 0 ? 0 : num);
       }
     }
-    return ri !== undefined ? plan.data.rows[ri] : null;
+    return { ok: true, row: ri !== undefined ? plan.data.rows[ri] : null };
   }
 
-  get columnNames(): string[] {
-    this.assertNotFinalized();
-    const bound = bindSqlParams(this.sql, [{}]);
-    const tokens = tokenize(bound);
-    const stmt = new SqlParser(tokens, bound).parseSingle();
-    if (!stmt || stmt.kind !== 'select') return [];
-    const res = this.db.exec(bound);
-    return res[0]?.columns ?? [];
-  }
-
-  all(...params: unknown[]): Record<string, CellValue>[] {
-    this.assertNotFinalized();
-    const plan = this.tryBuildFastPlan();
-    if (plan && plan.kind === 'pkSelect') {
-      const row = this.lookupFastPkRow(plan, params);
-      if (!row) return [];
-      const obj: Record<string, CellValue> = {};
-      for (let c = 0; c < plan.projColIndices.length; c++) {
-        obj[plan.projColNames[c]] = row[plan.projColIndices[c]];
-      }
-      return [obj];
+  private executeInternal(params: unknown[]): QueryResult {
+    this.assertActive();
+    this._cursorGeneration++;
+    const effectiveParams = this.resolveParams(params);
+    if (!this._readonly && this.host.isReadonly) {
+      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
     }
-    const bound = params.length > 0 ? bindSqlParams(this.sql, params) : this.sql;
-    const [res] = this.db.exec(bound);
-    if (!res) return [];
-    const cols = res.columns;
-    const colLen = cols.length;
-    const out = new Array<Record<string, CellValue>>(res.values.length);
-    for (let r = 0; r < res.values.length; r++) {
-      const row = res.values[r];
-      const obj: Record<string, CellValue> = {};
-      for (let c = 0; c < colLen; c++) {
-        obj[cols[c]] = row[c];
+    const boundSql = bindSqlParams(this.sql, this.parsedParams, effectiveParams, {
+      strict: this.host.isStrict,
+      safeIntegers: this._safeIntegers,
+    });
+    return this.host.execSingleInternal(boundSql, !this._readonly);
+  }
+
+  private buildRowObject(columns: string[], row: CellValue[]): ReturnType {
+    const obj: Record<string, unknown> = this._rowClass
+      ? Object.create(this._rowClass.prototype)
+      : {};
+    for (let c = 0; c < columns.length; c++) {
+      obj[columns[c]] = convertCellValue(row[c], this._safeIntegers);
+    }
+    return obj as ReturnType;
+  }
+
+  all(...params: ParamsType): ReturnType[] {
+    this.assertActive();
+    if (!this.host.isStrict) {
+      const plan = this.tryBuildFastPlan();
+      if (plan && plan.kind === 'pkSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastPkRow(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          if (!lookup.row) return [];
+          const projRow = new Array<CellValue>(plan.projColIndices.length);
+          for (let c = 0; c < plan.projColIndices.length; c++) {
+            projRow[c] = lookup.row[plan.projColIndices[c]];
+          }
+          return [this.buildRowObject(plan.projColNames, projRow)];
+        }
       }
-      out[r] = obj;
+    }
+    const res = this.executeInternal(params);
+    const cols = res.columns;
+    const rows = res.values;
+    const out = new Array<ReturnType>(rows.length);
+    for (let r = 0; r < rows.length; r++) {
+      out[r] = this.buildRowObject(cols, rows[r]);
     }
     return out;
   }
 
-  get(...params: unknown[]): Record<string, CellValue> | null {
-    this.assertNotFinalized();
-    const plan = this.tryBuildFastPlan();
-    if (plan && plan.kind === 'pkSelect') {
-      const row = this.lookupFastPkRow(plan, params);
-      if (!row) return null;
-      const obj: Record<string, CellValue> = {};
-      for (let c = 0; c < plan.projColIndices.length; c++) {
-        obj[plan.projColNames[c]] = row[plan.projColIndices[c]];
+  get(...params: ParamsType): ReturnType | null {
+    this.assertActive();
+    if (!this.host.isStrict) {
+      const plan = this.tryBuildFastPlan();
+      if (plan && plan.kind === 'pkSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastPkRow(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          if (!lookup.row) return null;
+          const projRow = new Array<CellValue>(plan.projColIndices.length);
+          for (let c = 0; c < plan.projColIndices.length; c++) {
+            projRow[c] = lookup.row[plan.projColIndices[c]];
+          }
+          return this.buildRowObject(plan.projColNames, projRow);
+        }
       }
-      return obj;
     }
-    const bound = params.length > 0 ? bindSqlParams(this.sql, params) : this.sql;
-    const [res] = this.db.exec(bound);
-    if (!res || res.values.length === 0) return null;
-    const row = res.values[0];
-    const obj: Record<string, CellValue> = {};
-    for (let c = 0; c < res.columns.length; c++) {
-      obj[res.columns[c]] = row[c];
-    }
-    return obj;
+    const res = this.executeInternal(params);
+    if (res.values.length === 0) return null;
+    return this.buildRowObject(res.columns, res.values[0]);
   }
 
-  values(...params: unknown[]): CellValue[][] {
-    this.assertNotFinalized();
-    const plan = this.tryBuildFastPlan();
-    if (plan && plan.kind === 'pkSelect') {
-      const row = this.lookupFastPkRow(plan, params);
-      if (!row) return [];
-      const proj = new Array<CellValue>(plan.projColIndices.length);
-      for (let c = 0; c < plan.projColIndices.length; c++) {
-        proj[c] = row[plan.projColIndices[c]];
+  values(...params: ParamsType): Array<Array<string | bigint | number | Uint8Array | null>> {
+    this.assertActive();
+    if (!this.host.isStrict) {
+      const plan = this.tryBuildFastPlan();
+      if (plan && plan.kind === 'pkSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastPkRow(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          if (!lookup.row) return [];
+          const proj = new Array<string | bigint | number | Uint8Array | null>(
+            plan.projColIndices.length
+          );
+          for (let c = 0; c < plan.projColIndices.length; c++) {
+            proj[c] = convertCellValue(lookup.row[plan.projColIndices[c]], this._safeIntegers);
+          }
+          return [proj];
+        }
       }
-      return [proj];
     }
-    const bound = params.length > 0 ? bindSqlParams(this.sql, params) : this.sql;
-    const [res] = this.db.exec(bound);
-    return res ? res.values : [];
+    const res = this.executeInternal(params);
+    const rows = res.values;
+    const out = new Array<Array<string | bigint | number | Uint8Array | null>>(rows.length);
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const converted = new Array<string | bigint | number | Uint8Array | null>(row.length);
+      for (let c = 0; c < row.length; c++) {
+        converted[c] = convertCellValue(row[c], this._safeIntegers);
+      }
+      out[r] = converted;
+    }
+    return out;
   }
 
-  run(...params: unknown[]): { changes: number; lastInsertRowid: number } {
-    this.assertNotFinalized();
-    const plan = this.tryBuildFastPlan();
-    if (plan && plan.kind === 'insert' && isEngineContext(this.db)) {
-      const ctx = this.db;
-      const row = plan.defaultTemplate.slice();
-      const bindings = plan.bindings;
-      for (let i = 0; i < bindings.length; i++) {
-        const b = bindings[i];
-        row[b.colIdx] =
-          b.paramSlotIdx >= 0
-            ? coerceByAffinity(
-                resolveParamValue(plan.paramSlots, b.paramSlotIdx, params),
-                b.affinity
-              )
-            : b.staticVal;
+  raw(...params: ParamsType): Array<Array<Uint8Array | null>> {
+    const res = this.executeInternal(params);
+    const rows = res.values;
+    const out = new Array<Array<Uint8Array | null>>(rows.length);
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const rawRow = new Array<Uint8Array | null>(row.length);
+      for (let c = 0; c < row.length; c++) {
+        rawRow[c] = cellToRawBytes(row[c]);
       }
+      out[r] = rawRow;
+    }
+    return out;
+  }
 
-      if (plan.rowidIdx >= 0) {
-        let rid = row[plan.rowidIdx];
-        if (rid === null || rid === undefined) {
-          let maxId = ctx.autoIncSeq.get(plan.tblKey) ?? 0;
-          if (maxId === 0 && plan.data.rows.length > 0) {
-            for (let ri = 0; ri < plan.data.rows.length; ri++) {
-              const v = plan.data.rows[ri][plan.rowidIdx];
-              if (typeof v === 'number' && v > maxId) maxId = v;
+  run(...params: ParamsType): Changes {
+    this.assertActive();
+    if (
+      !this.host.isReadonly &&
+      !this.host.isStrict &&
+      !this.host.hasRowHooks &&
+      !this._safeIntegers
+    ) {
+      const plan = this.tryBuildFastPlan();
+      if (plan && plan.kind === 'insert') {
+        const effectiveParams = this.resolveParams(params);
+        const row = plan.defaultTemplate.slice();
+        const bindings = plan.bindings;
+        let allResolved = true;
+        for (let i = 0; i < bindings.length; i++) {
+          const b = bindings[i];
+          if (b.paramSlotIdx >= 0) {
+            const resolved = resolveFastParamValue(
+              plan.paramSlots,
+              b.paramSlotIdx,
+              effectiveParams
+            );
+            if (!resolved.ok) {
+              allResolved = false;
+              break;
+            }
+            row[b.colIdx] = coerceByAffinity(resolved.value, b.affinity);
+          } else {
+            row[b.colIdx] = b.staticVal;
+          }
+        }
+
+        if (allResolved) {
+          this._cursorGeneration++;
+          const ctx = this.host.engineContext;
+          if (plan.rowidIdx >= 0) {
+            let rid = row[plan.rowidIdx];
+            if (rid === null || rid === undefined) {
+              let maxId = ctx.autoIncSeq.get(plan.tblKey) ?? 0;
+              if (maxId === 0 && plan.data.rows.length > 0) {
+                for (let ri = 0; ri < plan.data.rows.length; ri++) {
+                  const v = plan.data.rows[ri][plan.rowidIdx];
+                  if (typeof v === 'number' && v > maxId) maxId = v;
+                }
+              }
+              rid = maxId + 1;
+              row[plan.rowidIdx] = rid;
+            }
+            if (typeof rid === 'number') {
+              const curSeq = ctx.autoIncSeq.get(plan.tblKey) ?? 0;
+              if (rid > curSeq) ctx.autoIncSeq.set(plan.tblKey, rid);
             }
           }
-          rid = maxId + 1;
-          row[plan.rowidIdx] = rid;
-        }
-        if (typeof rid === 'number') {
-          const curSeq = ctx.autoIncSeq.get(plan.tblKey) ?? 0;
-          if (rid > curSeq) ctx.autoIncSeq.set(plan.tblKey, rid);
-        }
-      }
 
-      const nn = plan.notNullIndices;
-      for (let i = 0; i < nn.length; i++) {
-        const ci = nn[i];
-        if (row[ci] === null || row[ci] === undefined) {
-          throw new Error(`NOT NULL constraint failed: ${plan.tableName}.${plan.cols[ci].name}`);
-        }
-      }
-
-      if (plan.pkIdx) {
-        const pkVal = row[plan.pkIdx.colIdx];
-        if (pkVal !== null && pkVal !== undefined) {
-          const normPk = pkVal === 0 ? 0 : pkVal;
-          if (plan.pkIdx.map.has(normPk)) {
-            throw new Error(`PRIMARY KEY constraint failed: ${plan.tableName}.${plan.pkColName}`);
+          const nn = plan.notNullIndices;
+          for (let i = 0; i < nn.length; i++) {
+            const ci = nn[i];
+            if (row[ci] === null || row[ci] === undefined) {
+              throw new SQLiteError(
+                `NOT NULL constraint failed: ${plan.tableName}.${plan.cols[ci].name}`,
+                1299,
+                'SQLITE_CONSTRAINT_NOTNULL'
+              );
+            }
           }
-          plan.pkIdx.map.set(normPk, plan.data.rows.length);
+
+          if (plan.pkIdx) {
+            const pkVal = row[plan.pkIdx.colIdx];
+            if (pkVal !== null && pkVal !== undefined) {
+              const normPk = pkVal === 0 ? 0 : pkVal;
+              if (plan.pkIdx.map.has(normPk)) {
+                throw new SQLiteError(
+                  `PRIMARY KEY constraint failed: ${plan.tableName}.${plan.pkColName}`,
+                  1555,
+                  'SQLITE_CONSTRAINT_PRIMARYKEY'
+                );
+              }
+              plan.pkIdx.map.set(normPk, plan.data.rows.length);
+            }
+          }
+
+          plan.data.rows.push(row);
+          ctx.lastInsertRowid =
+            plan.rowidIdx >= 0 && typeof row[plan.rowidIdx] === 'number'
+              ? (row[plan.rowidIdx] as number)
+              : plan.data.rows.length;
+          ctx.markTableDirty(plan.tblKey);
+          this.host.afterDirectWrite();
+          return { changes: 1, lastInsertRowid: ctx.lastInsertRowid };
         }
       }
-
-      plan.data.rows.push(row);
-      ctx.lastInsertRowid =
-        plan.rowidIdx >= 0 && typeof row[plan.rowidIdx] === 'number'
-          ? (row[plan.rowidIdx] as number)
-          : plan.data.rows.length;
-      ctx.markTableDirty(plan.tblKey);
-      return { changes: 1, lastInsertRowid: ctx.lastInsertRowid };
     }
-    return this.db.run(this.sql, ...params);
+
+    const res = this.executeInternal(params);
+    const rawRowid = this.host.getLastInsertRowid();
+    const lastInsertRowid = this._safeIntegers
+      ? typeof rawRowid === 'bigint'
+        ? rawRowid
+        : BigInt(Math.trunc(rawRowid))
+      : typeof rawRowid === 'bigint'
+        ? Number(rawRowid)
+        : rawRowid;
+    return {
+      changes: res.rowsAffected ?? 0,
+      lastInsertRowid,
+    };
+  }
+
+  iterate(...params: ParamsType): IterableIterator<ReturnType> {
+    const res = this.executeInternal(params);
+    const myGen = this._cursorGeneration;
+    const cols = res.columns;
+    const rows = res.values;
+    let idx = 0;
+    const self = this;
+
+    const iterator: IterableIterator<ReturnType> = {
+      [Symbol.iterator]() {
+        return iterator;
+      },
+      next(): IteratorResult<ReturnType> {
+        if (self._finalized) {
+          throw new SQLiteError(
+            self._closedByDb ? 'Database has closed' : 'Statement has finalized',
+            21,
+            'SQLITE_MISUSE'
+          );
+        }
+        if (self._cursorGeneration !== myGen) {
+          throw new SQLiteError(
+            'Statement iterator was invalidated by another query on the same Statement',
+            21,
+            'SQLITE_MISUSE'
+          );
+        }
+        if (idx >= rows.length) {
+          return { done: true, value: undefined };
+        }
+        return { done: false, value: self.buildRowObject(cols, rows[idx++]) };
+      },
+      return(): IteratorResult<ReturnType> {
+        idx = rows.length;
+        return { done: true, value: undefined };
+      },
+    };
+    return iterator;
+  }
+
+  [Symbol.iterator](): IterableIterator<ReturnType> {
+    return this.iterate(...([] as unknown as ParamsType));
+  }
+
+  private resolveSelectMetadata(): { names: string[]; declared: Array<string | null> } | null {
+    const ast = this.parsedAst;
+    if (!ast) return { names: [], declared: [] };
+
+    if (ast.kind === 'select') {
+      return this.resolveSelectAstMetadata(ast);
+    }
+
+    if (
+      (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete') &&
+      ast.returning &&
+      ast.returning.length > 0
+    ) {
+      const tableCols = this.host.getTableColumns(ast.table);
+      const colTypeMap = new Map<string, string>();
+      for (const c of tableCols) colTypeMap.set(c.name.toLowerCase(), c.type || '');
+      const names: string[] = [];
+      const declared: Array<string | null> = [];
+      for (let i = 0; i < ast.returning.length; i++) {
+        const it = ast.returning[i];
+        if (it.expr.kind === 'star') {
+          for (const c of tableCols) {
+            names.push(c.name);
+            declared.push(c.type || null);
+          }
+        } else {
+          names.push(it.alias ?? defaultColumnLabel(it.expr, i));
+          if (it.expr.kind === 'column') {
+            const dt = colTypeMap.get(it.expr.name.toLowerCase());
+            declared.push(dt && dt.length > 0 ? dt : null);
+          } else {
+            declared.push(null);
+          }
+        }
+      }
+      return { names, declared };
+    }
+
+    return null;
+  }
+
+  private resolveSelectAstMetadata(
+    ast: SelectStatement
+  ): { names: string[]; declared: Array<string | null> } {
+    const sourceTables: {
+      alias: string;
+      tableName: string;
+      cols: { name: string; type: string }[];
+    }[] = [];
+    const addSource = (ref: SelectStatement['from']) => {
+      if (!ref) return;
+      const alias = (ref.alias ?? ref.name).toLowerCase();
+      if (ref.subquery) {
+        const sub = this.resolveSelectAstMetadata(ref.subquery);
+        sourceTables.push({
+          alias,
+          tableName: ref.name.toLowerCase(),
+          cols: sub.names.map((n, i) => ({ name: n, type: sub.declared[i] ?? '' })),
+        });
+      } else {
+        const tableCols = this.host.getTableColumns(ref.name);
+        if (tableCols.length > 0) {
+          sourceTables.push({ alias, tableName: ref.name.toLowerCase(), cols: tableCols });
+        } else {
+          try {
+            const colNames = this.host.getSourceColumnNames(ref.name);
+            sourceTables.push({
+              alias,
+              tableName: ref.name.toLowerCase(),
+              cols: colNames.map((n) => ({ name: n, type: '' })),
+            });
+          } catch {
+            // CTE or unresolved source
+          }
+        }
+      }
+    };
+
+    addSource(ast.from);
+    for (const j of ast.joins) addSource(j.table);
+
+    const names: string[] = [];
+    const declared: Array<string | null> = [];
+
+    for (let i = 0; i < ast.items.length; i++) {
+      const it = ast.items[i];
+      if (it.expr.kind === 'star') {
+        const tblFilter = it.expr.table?.toLowerCase();
+        const seenNaturalCols = new Set<string>();
+        for (let sIdx = 0; sIdx < sourceTables.length; sIdx++) {
+          const src = sourceTables[sIdx];
+          if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+          const joinClause = sIdx > 0 ? ast.joins[sIdx - 1] : undefined;
+          const skipCols = new Set<string>();
+          if (!tblFilter && joinClause) {
+            if (joinClause.using && joinClause.using.length > 0) {
+              for (const u of joinClause.using) skipCols.add(u.toLowerCase());
+            } else if (joinClause.natural) {
+              for (const prevCol of seenNaturalCols) skipCols.add(prevCol);
+            }
+          }
+          for (const c of src.cols) {
+            const cLower = c.name.toLowerCase();
+            if (skipCols.has(cLower)) continue;
+            seenNaturalCols.add(cLower);
+            names.push(c.name);
+            declared.push(c.type && c.type.length > 0 ? c.type : null);
+          }
+        }
+      } else {
+        names.push(it.alias ?? defaultColumnLabel(it.expr, i));
+        if (it.expr.kind === 'column') {
+          const colLower = it.expr.name.toLowerCase();
+          const tblFilter = it.expr.table?.toLowerCase();
+          let foundType: string | null = null;
+          for (const src of sourceTables) {
+            if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+            const hit = src.cols.find((c) => c.name.toLowerCase() === colLower);
+            if (hit) {
+              foundType = hit.type && hit.type.length > 0 ? hit.type : null;
+              break;
+            }
+          }
+          declared.push(foundType);
+        } else {
+          declared.push(null);
+        }
+      }
+    }
+
+    return { names, declared };
+  }
+
+  get columnNames(): string[] {
+    this.assertActive();
+    if (!this._reader) return [];
+    const meta = this.resolveSelectMetadata();
+    if (meta && meta.names.length > 0) return meta.names;
+    const boundSql = bindSqlParams(this.sql, this.parsedParams, this._lastParams, {
+      strict: false,
+      safeIntegers: this._safeIntegers,
+    });
+    const res = this.host.execSingleInternal(boundSql, false);
+    return res.columns.slice();
+  }
+
+  get paramsCount(): number {
+    this.assertActive();
+    return this.parsedParams.paramsCount;
+  }
+
+  get reader(): boolean {
+    this.assertActive();
+    return this._reader;
+  }
+
+  get readonly(): boolean {
+    this.assertActive();
+    return this._readonly;
+  }
+
+  get isFinalized(): boolean {
+    return this._finalized;
+  }
+
+  get columnTypes(): Array<ColumnTypeName> {
+    this.assertActive();
+    if (!this._readonly) {
+      throw new SQLiteError(
+        'columnTypes is only available for read-only statements',
+        21,
+        'SQLITE_MISUSE'
+      );
+    }
+    if (!this._reader) return [];
+    const boundSql = bindSqlParams(this.sql, this.parsedParams, this._lastParams, {
+      strict: false,
+      safeIntegers: this._safeIntegers,
+    });
+    const res = this.host.execSingleInternal(boundSql, false);
+    if (res.values.length === 0) {
+      return res.columns.map(() => 'NULL');
+    }
+    const firstRow = res.values[0];
+    return firstRow.map(inferRuntimeColumnType);
+  }
+
+  get declaredTypes(): Array<string | null> {
+    this.assertActive();
+    if (!this._reader) return [];
+    const meta = this.resolveSelectMetadata();
+    if (meta) return meta.declared;
+    return this.columnNames.map(() => null);
+  }
+
+  safeIntegers(enabled: boolean): this;
+  safeIntegers(): boolean;
+  safeIntegers(enabled?: boolean): this | boolean {
+    this.assertActive();
+    if (enabled === undefined) {
+      return this._safeIntegers;
+    }
+    this._safeIntegers = Boolean(enabled);
+    return this;
+  }
+
+  as<T = unknown>(Class: new (...args: any[]) => T): Statement<T, ParamsType> {
+    this.assertActive();
+    if (typeof Class !== 'function') {
+      throw new TypeError('Statement.as() expects a class constructor');
+    }
+    this._rowClass = Class;
+    return this as unknown as Statement<T, ParamsType>;
   }
 
   finalize(): void {
-    this.finalized = true;
+    this._finalized = true;
+    this._cursorGeneration++;
     this.fastPlan = null;
+  }
+
+  [Symbol.dispose](): void {
+    this.finalize();
+  }
+
+  toString(): string {
+    if (this._finalized) return '';
+    try {
+      return bindSqlParams(this.sql, this.parsedParams, this._lastParams, {
+        strict: false,
+        safeIntegers: this._safeIntegers,
+      });
+    } catch {
+      return this.sql;
+    }
+  }
+
+  toJSON(): { sql: string; isFinalized: boolean; paramsCount: number; columnNames: string[] } {
+    if (this._finalized) {
+      return {
+        sql: '',
+        isFinalized: true,
+        paramsCount: this.parsedParams.paramsCount,
+        columnNames: [],
+      };
+    }
+    return {
+      sql: this.toString(),
+      isFinalized: this._finalized,
+      paramsCount: this.parsedParams.paramsCount,
+      columnNames: this.columnNames,
+    };
   }
 }
