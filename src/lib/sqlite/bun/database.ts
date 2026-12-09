@@ -42,6 +42,21 @@ export function registerSyncFileHooks(hooks: SyncFileHooks): void {
 let nextDatabaseHandle = 1;
 const MAX_CACHED_SQL_BYTES = 64 * 1024;
 
+const databaseInternals = new WeakMap<
+  Database,
+  { engine: CustomSqliteDatabase; assertOpen: () => void }
+>();
+
+/** @internal */
+export function getDatabaseEngine(db: Database): CustomSqliteDatabase {
+  const entry = databaseInternals.get(db);
+  if (!entry) {
+    throw new SQLiteError('Invalid database instance', 21, 'SQLITE_MISUSE');
+  }
+  entry.assertOpen();
+  return entry.engine;
+}
+
 function isBinaryInput(val: unknown): val is ArrayBufferView | ArrayBufferLike {
   if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) return true;
   if (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer) return true;
@@ -319,6 +334,11 @@ export class Database implements Disposable {
         return self.engine.getSourceColumnNames(name);
       },
     };
+
+    databaseInternals.set(this, {
+      engine: this.engine,
+      assertOpen: () => this.assertOpen(),
+    });
   }
 
   static open(filename?: string, options?: number | DatabaseOptions): Database {

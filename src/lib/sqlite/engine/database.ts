@@ -494,7 +494,11 @@ export class CustomSqliteDatabase implements EngineContext {
         item.columns = cols;
         item.rowCount = this.getCachedRowCount(row.name, row.rootpage);
       } else if (row.type === 'view') {
-        item.columns = [];
+        try {
+          item.columns = this.getTableColumns(row.name);
+        } catch {
+          item.columns = [];
+        }
       }
 
       return item;

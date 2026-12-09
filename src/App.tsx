@@ -17,12 +17,13 @@ import { exportDatabaseBytes } from './lib/exportUtils';
 import { splitSqlStatements } from './lib/sqlSplit';
 import {
   Database,
+  queryTablePage,
+  readSchema,
   type CellValue,
   type ColumnInfo,
   type NewColumnDraft,
   type QueryResult,
   type SchemaItem,
-  type SchemaObjectType,
   type SQLQueryBindings,
 } from './lib/sqlite';
 
@@ -38,132 +39,7 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-function readSchemaFromDb(db: Database): SchemaItem[] {
-  const masterRows = db
-    .query(
-      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
-    )
-    .all() as Array<{
-    type: SchemaObjectType;
-    name: string;
-    tbl_name: string;
-    sql: string | null;
-  }>;
 
-  return masterRows.map((row) => {
-    let columns: ColumnInfo[] | undefined;
-    let rowCount: number | undefined;
-
-    if (row.type === 'table' || row.type === 'view') {
-      try {
-        const infoRows = db.query(`PRAGMA table_info(${quoteIdent(row.name)})`).all() as Array<{
-          cid: number;
-          name: string;
-          type: string;
-          notnull: number;
-          dflt_value: string | null;
-          pk: number;
-        }>;
-        if (infoRows.length > 0) {
-          columns = infoRows.map((c) => ({
-            cid: Number(c.cid),
-            name: String(c.name),
-            type: String(c.type ?? ''),
-            notnull: Boolean(c.notnull),
-            dflt_value: c.dflt_value === null ? null : String(c.dflt_value),
-            pk: Boolean(c.pk),
-          }));
-        } else {
-          const stmt = db.prepare(`SELECT * FROM ${quoteIdent(row.name)} LIMIT 0`);
-          columns = stmt.columnNames.map((name, cid) => ({
-            cid,
-            name,
-            type: '',
-            notnull: false,
-            dflt_value: null,
-            pk: false,
-          }));
-          stmt.finalize();
-        }
-      } catch {
-        columns = [];
-      }
-
-      try {
-        const cntRow = db
-          .query(`SELECT COUNT(*) AS cnt FROM ${quoteIdent(row.name)}`)
-          .get() as { cnt: number | bigint } | null;
-        rowCount = cntRow ? Number(cntRow.cnt) : 0;
-      } catch {
-        rowCount = 0;
-      }
-    }
-
-    return {
-      type: row.type,
-      name: row.name,
-      tblName: row.tbl_name,
-      sql: row.sql,
-      rowCount,
-      columns,
-    };
-  });
-}
-
-function queryTablePageFromDb(
-  db: Database,
-  tableName: string,
-  options: {
-    limit: number;
-    offset: number;
-    sortColumn?: string | null;
-    sortDirection?: 'ASC' | 'DESC';
-    searchTerm?: string;
-    columns?: ColumnInfo[];
-  }
-): { result: QueryResult; totalRows: number } {
-  const start = performance.now();
-  const { limit, offset, sortColumn, sortDirection, searchTerm, columns = [] } = options;
-  const trimmedSearch = searchTerm ? searchTerm.trim() : '';
-  const quotedTable = quoteIdent(tableName);
-
-  let whereSql = '';
-  const whereParams: SQLQueryBindings[] = [];
-  if (trimmedSearch !== '' && columns.length > 0) {
-    const pattern = `%${trimmedSearch}%`;
-    const clauses = columns.map((col) => {
-      whereParams.push(pattern);
-      return `CAST(${quoteIdent(col.name)} AS TEXT) LIKE ?`;
-    });
-    whereSql = ` WHERE ${clauses.join(' OR ')}`;
-  }
-
-  let orderSql = '';
-  if (sortColumn && sortDirection) {
-    orderSql = ` ORDER BY ${quoteIdent(sortColumn)} ${sortDirection}`;
-  }
-
-  const countStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM ${quotedTable}${whereSql}`);
-  const countRow = countStmt.get(...whereParams) as { cnt: number | bigint } | null;
-  countStmt.finalize();
-  const totalRows = countRow ? Number(countRow.cnt) : 0;
-
-  const pageSql = `SELECT * FROM ${quotedTable}${whereSql}${orderSql} LIMIT ${Math.max(0, Math.floor(limit))} OFFSET ${Math.max(0, Math.floor(offset))}`;
-  const pageStmt = db.prepare(pageSql);
-  const values = pageStmt.values(...whereParams) as CellValue[][];
-  const colNames = pageStmt.columnNames;
-  pageStmt.finalize();
-
-  return {
-    result: {
-      columns: colNames,
-      values,
-      rowIndices: values.map((_, idx) => idx),
-      executionTimeMs: performance.now() - start,
-    },
-    totalRows,
-  };
-}
 
 function executeSqlWithDb(db: Database, sql: string): { results: QueryResult[]; mutated: boolean } {
   const statements = splitSqlStatements(sql);
@@ -279,13 +155,13 @@ export function App() {
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
 
   const syncFromDb = useCallback((db: Database, markDirty = true) => {
-    setSchema(readSchemaFromDb(db));
+    setSchema(readSchema(db));
     if (markDirty) setIsDirty(true);
     setDataVersion((v) => v + 1);
   }, []);
 
   const mountDatabase = useCallback((nextDb: Database, name: string, byteLength: number) => {
-    const nextSchema = readSchemaFromDb(nextDb);
+    const nextSchema = readSchema(nextDb);
 
     if (dbRef.current) {
       dbRef.current.close();
@@ -396,7 +272,7 @@ export function App() {
     }
 
     try {
-      const { result, totalRows: total } = queryTablePageFromDb(db, selectedObject, {
+      const { result, totalRows: total } = queryTablePage(db, selectedObject, {
         limit: pageSize,
         offset: (page - 1) * pageSize,
         sortColumn,
@@ -459,7 +335,7 @@ export function App() {
     if (!db) return;
     try {
       db.run(`DROP TABLE ${quoteIdent(tableName)}`);
-      const nextSchema = readSchemaFromDb(db);
+      const nextSchema = readSchema(db);
       setSchema(nextSchema);
       setIsDirty(true);
       setDataVersion((v) => v + 1);
@@ -503,7 +379,7 @@ export function App() {
     if (!db) return;
     try {
       db.run(`DROP VIEW ${quoteIdent(viewName)}`);
-      const nextSchema = readSchemaFromDb(db);
+      const nextSchema = readSchema(db);
       setSchema(nextSchema);
       setIsDirty(true);
       setDataVersion((v) => v + 1);
@@ -520,7 +396,8 @@ export function App() {
   const handleEditCell = (rowIndex: number, colIndex: number, newValue: CellValue) => {
     const db = dbRef.current;
     const item = schema.find((s) => s.name === selectedObject);
-    const row = browseResult?.values[rowIndex];
+    const pageIdx = browseResult?.rowIndices ? browseResult.rowIndices.indexOf(rowIndex) : rowIndex;
+    const row = pageIdx >= 0 ? browseResult?.values[pageIdx] : undefined;
     if (!db || !selectedObject || !item?.columns || !row) return;
     try {
       const targetCol = item.columns[colIndex];
@@ -554,7 +431,8 @@ export function App() {
   const handleDeleteRow = (rowIndex: number) => {
     const db = dbRef.current;
     const item = schema.find((s) => s.name === selectedObject);
-    const row = browseResult?.values[rowIndex];
+    const pageIdx = browseResult?.rowIndices ? browseResult.rowIndices.indexOf(rowIndex) : rowIndex;
+    const row = pageIdx >= 0 ? browseResult?.values[pageIdx] : undefined;
     if (!db || !selectedObject || !item?.columns || !row) return;
     try {
       const { whereSql, params, needsLimit } = buildRowWhereClause(item.columns, row);
@@ -592,7 +470,7 @@ export function App() {
         ...prev.slice(0, 29),
       ]);
 
-      const nextSchema = readSchemaFromDb(db);
+      const nextSchema = readSchema(db);
       setSchema(nextSchema);
       if (mutated) setIsDirty(true);
       setDataVersion((v) => v + 1);
