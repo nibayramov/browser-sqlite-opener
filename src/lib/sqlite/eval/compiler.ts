@@ -26,6 +26,7 @@ import {
   type AggExprNode,
   type SubqueryExecutor,
 } from './expressions';
+import { evalJsonArrow } from './jsonFunctions';
 import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
 import type { WinExprNode } from './windows';
 
@@ -324,6 +325,7 @@ export function compileTupleExpr(
       return (t, o, a) => {
         const v = inner(t, o, a);
         if (v === null) return null;
+        if (typeof v === 'bigint') return -v;
         const num = typeof v === 'number' ? v : toSqliteNumber(v);
         return num === 0 ? 0 : -num;
       };
@@ -599,6 +601,10 @@ export function compileTupleExpr(
           return l === null || r === null ? null : `${l}${r}`;
         };
       }
+      if (op === '->' || op === '->>') {
+        const extractText = op === '->>';
+        return (t, o, a) => evalJsonArrow(leftFn(t, o, a), rightFn(t, o, a), extractText);
+      }
       if (op === '+' || op === '-' || op === '*' || op === '/' || op === '%') {
         if (!outputAliases) {
           const singleArith = tryCompileSingleSourceRowArith(expr, sources);
@@ -703,6 +709,11 @@ export function compileTupleExpr(
             const l = leftFn(t, o, a);
             const r = rightFn(t, o, a);
             if (l === null || r === null) return null;
+            if (typeof l === 'bigint' || typeof r === 'bigint') {
+              const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+              const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+              if (lb !== null && rb !== null) return lb + rb;
+            }
             return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
           };
         }
@@ -711,6 +722,11 @@ export function compileTupleExpr(
             const l = leftFn(t, o, a);
             const r = rightFn(t, o, a);
             if (l === null || r === null) return null;
+            if (typeof l === 'bigint' || typeof r === 'bigint') {
+              const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+              const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+              if (lb !== null && rb !== null) return lb - rb;
+            }
             return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
           };
         }
@@ -719,6 +735,11 @@ export function compileTupleExpr(
             const l = leftFn(t, o, a);
             const r = rightFn(t, o, a);
             if (l === null || r === null) return null;
+            if (typeof l === 'bigint' || typeof r === 'bigint') {
+              const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+              const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+              if (lb !== null && rb !== null) return lb * rb;
+            }
             return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
           };
         }
@@ -727,6 +748,11 @@ export function compileTupleExpr(
             const l = leftFn(t, o, a);
             const r = rightFn(t, o, a);
             if (l === null || r === null) return null;
+            if (typeof l === 'bigint' || typeof r === 'bigint') {
+              const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+              const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+              if (lb !== null && rb !== null) return rb === 0n ? null : lb / rb;
+            }
             const rn = typeof r === 'number' ? r : toSqliteNumber(r);
             return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
           };
@@ -735,6 +761,11 @@ export function compileTupleExpr(
           const l = leftFn(t, o, a);
           const r = rightFn(t, o, a);
           if (l === null || r === null) return null;
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return rb === 0n ? null : lb % rb;
+          }
           const rn = Math.trunc(typeof r === 'number' ? r : toSqliteNumber(r));
           if (rn === 0) return null;
           const res = Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;

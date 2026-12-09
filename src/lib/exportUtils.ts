@@ -30,7 +30,12 @@ export function exportAsJson(result: QueryResult, filename: string): void {
     const obj: Record<string, string | number | null> = {};
     result.columns.forEach((col, i) => {
       const val = row[i];
-      obj[col] = val instanceof Uint8Array ? `<BLOB ${val.byteLength} bytes>` : val;
+      obj[col] =
+        val instanceof Uint8Array
+          ? `<BLOB ${val.byteLength} bytes>`
+          : typeof val === 'bigint'
+            ? val.toString()
+            : val;
     });
     return obj;
   });

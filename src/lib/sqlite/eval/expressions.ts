@@ -13,6 +13,7 @@ import {
 } from '../core/values';
 import type { Expr, OrderByItem, SelectStatement, WindowSpec } from '../sql/ast';
 import { parseSqlExpr } from '../sql/parser';
+import { evalJsonArrow } from './jsonFunctions';
 import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
 
 export const AGG_FUNCS = new Set(['COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'TOTAL', 'GROUP_CONCAT']);
@@ -177,6 +178,7 @@ export function evalExpr(
       if (v === null) return null;
       if (expr.op === '~') return fromInt64(~toInt64(v));
       if (expr.op === '+') return v;
+      if (typeof v === 'bigint') return -v;
       const num = typeof v === 'number' ? v : toSqliteNumber(v);
       return num === 0 ? 0 : -num;
     }
@@ -294,6 +296,9 @@ export function evalExpr(
         if (l === null || r === null) return null;
         return `${l}${r}`;
       }
+      if (expr.op === '->' || expr.op === '->>') {
+        return evalJsonArrow(l, r, expr.op === '->>');
+      }
 
       if (l === null || r === null) return null;
 
@@ -321,16 +326,41 @@ export function evalExpr(
         case '>>':
           return sqliteBitShiftRight(l, r);
         case '+':
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return lb + rb;
+          }
           return (typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r));
         case '-':
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return lb - rb;
+          }
           return (typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r));
         case '*':
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return lb * rb;
+          }
           return (typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r));
         case '/': {
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return rb === 0n ? null : lb / rb;
+          }
           const rn = typeof r === 'number' ? r : toSqliteNumber(r);
           return rn === 0 ? null : (typeof l === 'number' ? l : toSqliteNumber(l)) / rn;
         }
         case '%': {
+          if (typeof l === 'bigint' || typeof r === 'bigint') {
+            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
+            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            if (lb !== null && rb !== null) return rb === 0n ? null : lb % rb;
+          }
           const rn = Math.trunc(typeof r === 'number' ? r : toSqliteNumber(r));
           if (rn === 0) return null;
           const res = Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;

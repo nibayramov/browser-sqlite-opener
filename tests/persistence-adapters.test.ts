@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   IndexedDbStorageAdapter,
   OpfsStorageAdapter,
+  OpfsSyncStorageAdapter,
   createBrowserStorageAdapter,
   openBrowserDatabase,
   type OpfsDirectoryHandleLike,
@@ -368,6 +369,146 @@ describe('Server & Browser Persistence Adapters', () => {
 
       await adapter.remove!();
       expect(await adapter.exists!()).toBe(false);
+    });
+
+    test('NodeFileStorageAdapter uses random-access savePages on in-place updates and enforces file locks', async () => {
+      const dir = makeTempDir();
+      const dbPath = join(dir, 'paged.sqlite');
+      const adapter = new NodeFileStorageAdapter(dbPath, { lockTimeoutMs: 500, staleLockMs: 50 });
+
+      let fullSaveCalls = 0;
+      let pageSaveCalls = 0;
+      const origSave = adapter.save.bind(adapter);
+      const origSavePages = adapter.savePages.bind(adapter);
+      adapter.save = async (bytes) => {
+        fullSaveCalls++;
+        return origSave(bytes);
+      };
+      adapter.savePages = async (writes, total) => {
+        pageSaveCalls++;
+        return origSavePages(writes, total);
+      };
+
+      const db = await PersistentSqliteDatabase.open(adapter);
+      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, val INTEGER);');
+      for (let i = 1; i <= 100; i++) {
+        db.run('INSERT INTO items VALUES (?, ?, ?)', i, `item-${i}`, i * 10);
+      }
+      await db.save();
+      expect(fullSaveCalls).toBe(1);
+      expect(pageSaveCalls).toBe(0);
+
+      // In-place UPDATE should use savePages (random-access pwrite) without a full file rewrite!
+      db.run('UPDATE items SET label = ?, val = ? WHERE id = 42', 'patched-42', 4242);
+      await db.save();
+      expect(fullSaveCalls).toBe(1);
+      expect(pageSaveCalls).toBe(1);
+      await db.close();
+
+      const native = new NativeBunSqlite(dbPath, { readonly: true });
+      expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
+      expect(native.query('SELECT label, val FROM items WHERE id = 42').values()).toEqual([['patched-42', 4242]]);
+      native.close();
+
+      // Verify stale .lock recovery
+      const lockPath = `${dbPath}.lock`;
+      writeFileSync(lockPath, 'stale');
+      const past = new Date(Date.now() - 5000);
+      utimesSync(lockPath, past, past);
+      const res = await adapter.withLock(async () => 'acquired');
+      expect(res).toBe('acquired');
+    });
+
+    test('OpfsSyncStorageAdapter supports random-access savePages in Dedicated Web Workers', async () => {
+      const files = new Map<string, Uint8Array>();
+      const makeNotFound = () => {
+        const err = new Error('File not found');
+        err.name = 'NotFoundError';
+        return err;
+      };
+      const syncRoot: OpfsDirectoryHandleLike = {
+        async getFileHandle(name, options) {
+          if (!files.has(name)) {
+            if (!options?.create) throw makeNotFound();
+            files.set(name, new Uint8Array(0));
+          }
+          return {
+            async getFile() {
+              const data = files.get(name) ?? new Uint8Array(0);
+              const copy = data.slice();
+              return { async arrayBuffer() { return copy.buffer; } };
+            },
+            async createWritable() {
+              throw new Error('createWritable should not be called by OpfsSyncStorageAdapter');
+            },
+            async createSyncAccessHandle() {
+              return {
+                getSize() {
+                  return (files.get(name) ?? new Uint8Array(0)).byteLength;
+                },
+                read(buffer, opts) {
+                  const data = files.get(name) ?? new Uint8Array(0);
+                  const at = opts?.at ?? 0;
+                  const target = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                  const slice = data.subarray(at, at + target.byteLength);
+                  target.set(slice, 0);
+                  return slice.byteLength;
+                },
+                write(buffer, opts) {
+                  const at = opts?.at ?? 0;
+                  const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                  let data = files.get(name) ?? new Uint8Array(0);
+                  if (at + src.byteLength > data.byteLength) {
+                    const grown = new Uint8Array(at + src.byteLength);
+                    grown.set(data);
+                    data = grown;
+                  }
+                  data.set(src, at);
+                  files.set(name, data);
+                  return src.byteLength;
+                },
+                truncate(newSize) {
+                  const data = files.get(name) ?? new Uint8Array(0);
+                  const next = new Uint8Array(newSize);
+                  next.set(data.subarray(0, Math.min(data.byteLength, newSize)));
+                  files.set(name, next);
+                },
+                flush() {},
+                close() {},
+              };
+            },
+          };
+        },
+        async removeEntry(name) {
+          if (!files.has(name)) throw makeNotFound();
+          files.delete(name);
+        },
+      };
+
+      const adapter = new OpfsSyncStorageAdapter('worker.sqlite', async () => syncRoot);
+      let pageWritesCount = 0;
+      const origSavePages = adapter.savePages.bind(adapter);
+      adapter.savePages = async (writes, total) => {
+        pageWritesCount++;
+        return origSavePages(writes, total);
+      };
+
+      const db = await PersistentSqliteDatabase.open(adapter);
+      db.exec('CREATE TABLE logs (id INTEGER PRIMARY KEY, msg TEXT);');
+      db.run('INSERT INTO logs VALUES (1, ?), (2, ?)', 'first', 'second');
+      await db.save();
+      expect(pageWritesCount).toBe(0);
+
+      db.run('UPDATE logs SET msg = ? WHERE id = 2', 'updated-in-place');
+      await db.save();
+      expect(pageWritesCount).toBe(1);
+      await db.close();
+
+      const raw = await adapter.load();
+      const native = NativeBunSqlite.deserialize(raw!);
+      expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
+      expect(native.query('SELECT msg FROM logs ORDER BY id').values()).toEqual([['first'], ['updated-in-place']]);
+      native.close();
     });
   });
 });

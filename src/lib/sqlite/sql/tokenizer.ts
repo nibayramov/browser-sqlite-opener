@@ -189,9 +189,17 @@ export function tokenize(sql: string): Token[] {
       continue;
     }
 
-    // Operators (two-char and single-char)
+    // Operators (three-char, two-char, and single-char)
     const c2 = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
+    const c3 = i + 2 < n ? sql.charCodeAt(i + 2) : 0;
+    if (c === 45 && c2 === 62 && c3 === 62) {
+      // ->>
+      tokens.push({ type: 'op', value: '->>', upper: '->>' });
+      i += 3;
+      continue;
+    }
     if (
+      (c === 45 && c2 === 62) || // ->
       (c === 33 && c2 === 61) || // !=
       (c === 60 && (c2 === 62 || c2 === 61 || c2 === 60)) || // <>, <=, <<
       (c === 62 && (c2 === 61 || c2 === 62)) || // >=, >>

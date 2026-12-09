@@ -24,6 +24,7 @@ export interface SerializableTable {
   sql: string;
   columns: ColumnInfo[];
   rows: CellValue[][];
+  userIndexes?: { name: string; sql: string }[];
 }
 
 export interface CachedBTreeLayout {
@@ -35,7 +36,7 @@ export interface CachedBTreeLayout {
 }
 
 export interface CachedTableLayout extends CachedBTreeLayout {
-  autoIndexLayouts: { name: string; layout: CachedBTreeLayout }[];
+  autoIndexLayouts: { name: string; sql?: string | null; layout: CachedBTreeLayout }[];
 }
 
 export interface PatchedLeafPage {
@@ -55,7 +56,7 @@ export interface ReusableTableSource {
   sql: string;
   rootPage: number;
   layout?: CachedTableLayout;
-  autoIndexEntries: { name: string; rootPage: number }[];
+  autoIndexEntries: { name: string; rootPage: number; sql?: string | null }[];
   autoIncSeq?: number;
   patchedLeafPages?: PatchedLeafPage[];
 }
@@ -404,18 +405,24 @@ export function preparePatchedLeafPages(
   return result;
 }
 
+export interface InPlacePatchResult {
+  bytes: Uint8Array;
+  writes: { offset: number; bytes: Uint8Array }[];
+}
+
 /**
  * Fast in-place database patcher: validates and repacks only the modified 4 KB table leaf pages
  * (and reused overflow pages when chain length is unchanged), then clones `sourceBytes` in a single
  * memcpy and overlays the patched pages + header counters.
+ * Returns both the full updated bytes and the exact byte-range writes for page-level disk/OPFS I/O.
  * Returns null without copying `sourceBytes` if any table requires a full B-tree rebuild.
  */
-export function tryPatchDatabaseInPlace(
+export function tryPatchDatabaseInPlaceDetailed(
   sourceBytes: Uint8Array,
   tablePatches: TablePatchSpec[],
   userVersion?: number,
   applicationId?: number
-): Uint8Array | null {
+): InPlacePatchResult | null {
   const allPatchedPages: PatchedLeafPage[] = [];
   for (let i = 0; i < tablePatches.length; i++) {
     const pages = preparePatchedLeafPages(sourceBytes, tablePatches[i], true);
@@ -424,9 +431,12 @@ export function tryPatchDatabaseInPlace(
   }
 
   const out = sourceBytes.slice();
+  const writes: { offset: number; bytes: Uint8Array }[] = new Array(allPatchedPages.length + 1);
   for (let i = 0; i < allPatchedPages.length; i++) {
     const p = allPatchedPages[i];
-    out.set(p.pageBytes, (p.oldPageNum - 1) * PAGE_SIZE);
+    const offset = (p.oldPageNum - 1) * PAGE_SIZE;
+    out.set(p.pageBytes, offset);
+    writes[i] = { offset, bytes: p.pageBytes };
   }
 
   const nextChangeCounter = (readUint32BE(out, 24) + 1) >>> 0;
@@ -435,7 +445,20 @@ export function tryPatchDatabaseInPlace(
   if (userVersion !== undefined) writeUint32BE(out, 60, userVersion >>> 0);
   if (applicationId !== undefined) writeUint32BE(out, 68, applicationId >>> 0);
 
-  return out;
+  // Header write comes last so readers/crash-recovery see updated fileChangeCounter after data pages
+  writes[allPatchedPages.length] = { offset: 0, bytes: out.slice(0, 100) };
+
+  return { bytes: out, writes };
+}
+
+export function tryPatchDatabaseInPlace(
+  sourceBytes: Uint8Array,
+  tablePatches: TablePatchSpec[],
+  userVersion?: number,
+  applicationId?: number
+): Uint8Array | null {
+  const res = tryPatchDatabaseInPlaceDetailed(sourceBytes, tablePatches, userVersion, applicationId);
+  return res ? res.bytes : null;
 }
 
 function patchOverflowChainDelta(buf: Uint8Array, firstOldPage: number, delta: number): number {
@@ -1573,6 +1596,43 @@ export function findAutoIndexColumnGroups(
 }
 
 /**
+ * Extracts indexed column specs from a user `CREATE [UNIQUE] INDEX ... ON tbl (col1 [ASC|DESC], ...)` statement.
+ * Returns null for unsupported partial/expression indexes so we never emit an inconsistent B-tree.
+ */
+export function parseUserIndexColumns(
+  indexSql: string,
+  columns: ColumnInfo[]
+): AutoIndexColSpec[] | null {
+  const cleaned = indexSql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  if (/\bWHERE\b/i.test(cleaned)) return null;
+  const match = cleaned.match(
+    /\bON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([\s\S]+)\)\s*;?\s*$/i
+  );
+  if (!match) return null;
+
+  const colByLower = new Map<string, number>();
+  for (let i = 0; i < columns.length; i++) {
+    colByLower.set(columns[i].name.toLowerCase(), columns[i].cid);
+  }
+
+  const specs: AutoIndexColSpec[] = [];
+  const items = splitTopLevelCommas(match[1]);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i].trim();
+    if (!item || item.includes('(')) return null;
+    const m = item.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)([\s\S]*)$/);
+    if (!m) return null;
+    const colIdx = colByLower.get(unquoteIdent(m[1]).toLowerCase());
+    if (colIdx === undefined) return null;
+    const desc = /\bDESC\b/i.test(m[2] ?? '');
+    specs.push({ colIdx, desc });
+  }
+  return specs.length > 0 ? specs : null;
+}
+
+/**
  * Serializes tables (both dirty/rebuilt and unmodified/reused), views, and triggers
  * into a spec-compliant SQLite 3 binary file, returning updated rootpages and layouts.
  */
@@ -1674,26 +1734,38 @@ export function serializeSqliteDatabaseWithMetadata(
         sequenceRows.push({ name: rt.name, seq: rt.autoIncSeq });
       }
 
-      const newAutoIndexLayouts: { name: string; layout: CachedBTreeLayout }[] = [];
-      if (rt.layout && rt.layout.autoIndexLayouts.length === rt.autoIndexEntries.length) {
+      const newAutoIndexLayouts: { name: string; sql?: string | null; layout: CachedBTreeLayout }[] = [];
+      let canReuseContiguousIndexes =
+        !!rt.layout && rt.layout.autoIndexLayouts.length === rt.autoIndexEntries.length;
+      if (canReuseContiguousIndexes && rt.layout) {
+        for (let ai = 0; ai < rt.autoIndexEntries.length; ai++) {
+          if (rt.layout.autoIndexLayouts[ai].name !== rt.autoIndexEntries[ai].name) {
+            canReuseContiguousIndexes = false;
+            break;
+          }
+        }
+      }
+      if (canReuseContiguousIndexes && rt.layout) {
         for (let ai = 0; ai < rt.layout.autoIndexLayouts.length; ai++) {
           const entry = rt.layout.autoIndexLayouts[ai];
+          const idxSql = rt.autoIndexEntries[ai].sql ?? entry.sql ?? null;
           const copiedIdx = allocator.copyContiguousBTree(sourceBytes, entry.layout);
-          masterEntries.push(['index', entry.name, rt.name, copiedIdx.rootPage, null]);
+          masterEntries.push(['index', entry.name, rt.name, copiedIdx.rootPage, idxSql]);
           autoIndexRootPages.set(entry.name.toLowerCase(), copiedIdx.rootPage);
-          newAutoIndexLayouts.push({ name: entry.name, layout: copiedIdx });
+          newAutoIndexLayouts.push({ name: entry.name, sql: idxSql, layout: copiedIdx });
         }
       } else {
         for (let ai = 0; ai < rt.autoIndexEntries.length; ai++) {
           const entry = rt.autoIndexEntries[ai];
+          const idxSql = entry.sql ?? null;
           const copiedIdx = allocator.copyGeneralBTree(
             sourceBytes,
             entry.rootPage,
             generalPageMap ?? new Int32Array(srcPageCount + 1)
           );
-          masterEntries.push(['index', entry.name, rt.name, copiedIdx.rootPage, null]);
+          masterEntries.push(['index', entry.name, rt.name, copiedIdx.rootPage, idxSql]);
           autoIndexRootPages.set(entry.name.toLowerCase(), copiedIdx.rootPage);
-          newAutoIndexLayouts.push({ name: entry.name, layout: copiedIdx });
+          newAutoIndexLayouts.push({ name: entry.name, sql: idxSql, layout: copiedIdx });
         }
       }
 
@@ -1704,7 +1776,7 @@ export function serializeSqliteDatabaseWithMetadata(
     }
   }
 
-  // 1b. Build dirty / newly created tables (and any UNIQUE autoindexes) starting from page 2+
+  // 1b. Build dirty / newly created tables (and any UNIQUE autoindexes + user indexes) starting from page 2+
   for (let t = 0; t < input.tables.length; t++) {
     const table = input.tables[t];
     const key = table.name.toLowerCase();
@@ -1766,28 +1838,29 @@ export function serializeSqliteDatabaseWithMetadata(
       sequenceRows.push({ name: table.name, seq: streamed.maxRowid });
     }
 
-    // Build sqlite_autoindex_<table>_<n> for non-rowid-alias PRIMARY KEY and UNIQUE constraints
+    // Build sqlite_autoindex_<table>_<n> and user CREATE [UNIQUE] INDEX B-trees
     const autoIndexGroups = findAutoIndexColumnGroups(table.sql, table.columns, rowidAliasIdx);
-    const autoIndexLayouts: { name: string; layout: CachedBTreeLayout }[] = [];
+    const autoIndexLayouts: { name: string; sql?: string | null; layout: CachedBTreeLayout }[] = [];
 
-    for (let idxNum = 0; idxNum < autoIndexGroups.length; idxNum++) {
-      const group = autoIndexGroups[idxNum];
+    const getRowidAt = (pos: number): number => {
+      const srcIdx = order ? order[pos] : pos;
+      return rowids !== null
+        ? rowids[srcIdx]
+        : rowidAliasIdx >= 0
+          ? (rows[srcIdx][rowidAliasIdx] as number)
+          : pos + 1;
+    };
+
+    const emitIndexBTree = (
+      idxName: string,
+      idxSql: string | null,
+      group: AutoIndexColSpec[]
+    ): void => {
       const kLen = group.length;
-
-      // Map position p (0..rowCount-1) -> source row index and its SQLite rowid
       const idxOrder = new Int32Array(rowCount);
       for (let i = 0; i < rowCount; i++) {
         idxOrder[i] = i;
       }
-
-      const getRowidAt = (pos: number): number => {
-        const srcIdx = order ? order[pos] : pos;
-        return rowids !== null
-          ? rowids[srcIdx]
-          : rowidAliasIdx >= 0
-            ? (rows[srcIdx][rowidAliasIdx] as number)
-            : pos + 1;
-      };
 
       const comparePositions = (pa: number, pb: number): number => {
         const ra = rows[order ? order[pa] : pa];
@@ -1822,10 +1895,23 @@ export function serializeSqliteDatabaseWithMetadata(
         rowids,
         rowidAliasIdx
       );
-      const idxName = `sqlite_autoindex_${table.name}_${idxNum + 1}`;
-      masterEntries.push(['index', idxName, table.name, idxLayout.rootPage, null]);
+      masterEntries.push(['index', idxName, table.name, idxLayout.rootPage, idxSql]);
       autoIndexRootPages.set(idxName.toLowerCase(), idxLayout.rootPage);
-      autoIndexLayouts.push({ name: idxName, layout: idxLayout });
+      autoIndexLayouts.push({ name: idxName, sql: idxSql, layout: idxLayout });
+    };
+
+    for (let idxNum = 0; idxNum < autoIndexGroups.length; idxNum++) {
+      emitIndexBTree(`sqlite_autoindex_${table.name}_${idxNum + 1}`, null, autoIndexGroups[idxNum]);
+    }
+
+    if (table.userIndexes && table.userIndexes.length > 0) {
+      for (let ui = 0; ui < table.userIndexes.length; ui++) {
+        const userIdx = table.userIndexes[ui];
+        const group = parseUserIndexColumns(userIdx.sql, table.columns);
+        if (group) {
+          emitIndexBTree(userIdx.name, userIdx.sql, group);
+        }
+      }
     }
 
     tableLayouts.set(key, {

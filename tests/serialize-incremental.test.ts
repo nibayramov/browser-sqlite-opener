@@ -531,4 +531,60 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       expect(row).toEqual({ len: 20000 });
     });
   });
+
+  test('serializes user CREATE [UNIQUE] INDEX B-trees, preserves them incrementally, and cleans up on DROP', () => {
+    const db = CustomSqliteDatabase.createEmpty();
+    db.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, country TEXT, age INTEGER);
+      CREATE TABLE sibling (id INTEGER PRIMARY KEY, v TEXT);
+      INSERT INTO users VALUES
+        (1, 'alice@example.com', 'US', 30),
+        (2, 'bob@example.com', 'DE', 25),
+        (3, 'carol@example.com', 'US', 40),
+        (4, 'dave@example.com', 'AZ', 28);
+      INSERT INTO sibling VALUES (1, 's1');
+      CREATE UNIQUE INDEX idx_users_email ON users (email);
+      CREATE INDEX idx_users_country_age ON users (country ASC, age DESC);
+    `);
+
+    const b1 = db.serialize();
+    verifyWithNative(b1, (nativeDb) => {
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string; unique: number }[];
+      expect(idxList.map((i) => ({ name: i.name, unique: i.unique })).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+        { name: 'idx_users_country_age', unique: 0 },
+        { name: 'idx_users_email', unique: 1 },
+      ]);
+      expect(nativeDb.query("SELECT id FROM users WHERE email = 'carol@example.com'").get()).toEqual({ id: 3 });
+      expect(nativeDb.query("SELECT id FROM users WHERE country = 'US' ORDER BY age DESC").all()).toEqual([
+        { id: 3 },
+        { id: 1 },
+      ]);
+    });
+
+    // Mutate only sibling -> users and its user indexes must be copied cleanly
+    db.exec(`INSERT INTO sibling VALUES (2, 's2')`);
+    const b2 = db.serialize();
+    verifyWithNative(b2, (nativeDb) => {
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string }[];
+      expect(idxList.map((i) => i.name).sort()).toEqual(['idx_users_country_age', 'idx_users_email']);
+      expect(nativeDb.query("SELECT id FROM users WHERE email = 'dave@example.com'").get()).toEqual({ id: 4 });
+    });
+
+    // Add a new index on already-serialized clean table, then drop one index
+    db.exec(`CREATE INDEX idx_users_age ON users (age)`);
+    db.exec(`DROP INDEX idx_users_country_age`);
+    const b3 = db.serialize();
+    verifyWithNative(b3, (nativeDb) => {
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string }[];
+      expect(idxList.map((i) => i.name).sort()).toEqual(['idx_users_age', 'idx_users_email']);
+    });
+
+    // DROP TABLE removes all its user indexes cleanly
+    db.exec(`DROP TABLE users`);
+    const b4 = db.serialize();
+    verifyWithNative(b4, (nativeDb) => {
+      const remainingIndexes = nativeDb.query("SELECT name FROM sqlite_master WHERE type = 'index'").all();
+      expect(remainingIndexes).toEqual([]);
+    });
+  });
 });

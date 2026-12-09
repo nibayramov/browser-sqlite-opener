@@ -43,6 +43,14 @@ export function serialTypeByteLen(st: number): number {
   return (st - (st & 1 ? 13 : 12)) >>> 1;
 }
 
+const MIN_SAFE_BIGINT = -9007199254740991n;
+const MAX_SAFE_BIGINT = 9007199254740991n;
+
+export function decodeInt64Cell(view: DataView, bodyPos: number): number | bigint {
+  const v = view.getBigInt64(bodyPos, false);
+  return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
+}
+
 export function decodeSingleField(
   bytes: Uint8Array,
   view: DataView,
@@ -65,7 +73,7 @@ export function decodeSingleField(
     );
   }
   if (st === 5) return readSignedIntBE(bytes, view, bodyPos, 6);
-  if (st === 6) return Number(view.getBigInt64(bodyPos, false));
+  if (st === 6) return decodeInt64Cell(view, bodyPos);
   if (st === 7) return view.getFloat64(bodyPos, false);
   if (st === 8) return 0;
   if (st === 9) return 1;
@@ -153,7 +161,7 @@ export function decodeRecordAt(
       values[i] = readSignedIntBE(bytes, view, bodyPos, 6);
       bodyPos += 6;
     } else if (st === 6) {
-      values[i] = Number(view.getBigInt64(bodyPos, false));
+      values[i] = decodeInt64Cell(view, bodyPos);
       bodyPos += 8;
     } else if (st === 7) {
       values[i] = view.getFloat64(bodyPos, false);
@@ -305,7 +313,7 @@ export function decodeRecordAtFiltered(
       values[i] = readSignedIntBE(bytes, view, bodyPos, 6);
       bodyPos += 6;
     } else if (st === 6) {
-      values[i] = Number(view.getBigInt64(bodyPos, false));
+      values[i] = decodeInt64Cell(view, bodyPos);
       bodyPos += 8;
     } else if (st === 7) {
       values[i] = view.getFloat64(bodyPos, false);
@@ -790,6 +798,12 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         writeFloat64BE(encBodyBuf, bodyPos, val);
         bodyPos += 8;
       }
+    } else if (typeof val === 'bigint') {
+      encSerialTypes[i] = 6;
+      stTotalLen += 1;
+      if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
+      encBodyView.setBigInt64(bodyPos, BigInt.asIntN(64, val), false);
+      bodyPos += 8;
     } else if (typeof val === 'string') {
       const sLen = val.length;
       if (sLen === 0) {

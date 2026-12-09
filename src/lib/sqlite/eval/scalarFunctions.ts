@@ -8,6 +8,7 @@ import {
   evalSqliteTime,
   evalSqliteUnixEpoch,
 } from './dateTime';
+import { evalJsonFunc } from './jsonFunctions';
 
 export function likeMatch(value: CellValue, pattern: CellValue, escapeVal?: CellValue): boolean {
   if (value === null || pattern === null) return false;
@@ -119,8 +120,12 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       const rounded = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / factor;
       return Object.is(rounded, -0) ? 0 : rounded;
     }
-    case 'ABS':
-      return args[0] === null || args[0] === undefined ? null : Math.abs(toSqliteNumber(args[0]));
+    case 'ABS': {
+      const v = args[0];
+      if (v === null || v === undefined) return null;
+      if (typeof v === 'bigint') return v < 0n ? -v : v;
+      return Math.abs(toSqliteNumber(v));
+    }
     case 'SIGN': {
       const n = toStrictMathNumber(args[0]);
       if (n === null) return null;
@@ -341,6 +346,7 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       const v = args[0];
       if (v === null) return 'null';
       if (v instanceof Uint8Array) return 'blob';
+      if (typeof v === 'bigint') return 'integer';
       if (typeof v === 'number') return Number.isInteger(v) ? 'integer' : 'real';
       return 'text';
     }
@@ -358,6 +364,7 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       const v = args[0];
       if (v === null || v === undefined) return 'NULL';
       if (v instanceof Uint8Array) return `X'${bytesToHex(v)}'`;
+      if (typeof v === 'bigint') return v.toString();
       if (typeof v === 'number') return String(v);
       return `'${String(v).replace(/'/g, "''")}'`;
     }
@@ -379,7 +386,12 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       return evalSqliteTime('now');
     case 'CURRENT_TIMESTAMP':
       return evalSqliteDateTime('now');
-    default:
+    default: {
+      if (fn === 'JSON' || fn.startsWith('JSON_')) {
+        const jsonRes = evalJsonFunc(fn, args);
+        if (jsonRes !== undefined) return jsonRes;
+      }
       throw new Error(`Unsupported SQL function: ${fn}`);
+    }
   }
 }

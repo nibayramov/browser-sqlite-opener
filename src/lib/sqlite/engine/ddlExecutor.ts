@@ -97,7 +97,7 @@ export function dropTable(ctx: EngineContext, tableName: string): void {
   }
   ctx.masterRows.splice(idx, 1);
   ctx.masterRows = ctx.masterRows.filter(
-    (r) => !(r.type === 'index' && r.sql === null && r.tbl_name.toLowerCase() === key)
+    (r) => !(r.type === 'index' && r.tbl_name.toLowerCase() === key)
   );
   ctx.tableCache.delete(key);
   ctx.pkIndexCache.delete(key);

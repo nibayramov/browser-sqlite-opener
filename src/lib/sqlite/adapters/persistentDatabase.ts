@@ -9,6 +9,7 @@ export class PersistentSqliteDatabase {
   readonly readonly: boolean;
   private readonly autoSave: boolean;
   private readonly autoSaveDebounceMs: number;
+  private persistedByteLength: number | null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightSave: Promise<boolean> | null = null;
   private pendingResave = false;
@@ -17,13 +18,15 @@ export class PersistentSqliteDatabase {
   private constructor(
     db: CustomSqliteDatabase,
     adapter: SqliteStorageAdapter,
-    options: OpenPersistentOptions
+    options: OpenPersistentOptions,
+    persistedByteLength: number | null
   ) {
     this._db = db;
     this.adapter = adapter;
     this.readonly = options.readonly ?? false;
     this.autoSave = options.autoSave ?? false;
     this.autoSaveDebounceMs = Math.max(0, options.autoSaveDebounceMs ?? 0);
+    this.persistedByteLength = persistedByteLength;
   }
 
   static async open(
@@ -34,15 +37,17 @@ export class PersistentSqliteDatabase {
     const existing = await adapter.load();
 
     let db: CustomSqliteDatabase;
+    let persistedByteLength: number | null = null;
     if (existing && existing.byteLength > 0) {
       db = new CustomSqliteDatabase(existing);
+      persistedByteLength = existing.byteLength;
     } else if (create) {
       db = CustomSqliteDatabase.createEmpty();
     } else {
       throw new Error('SQLite database does not exist and create is false.');
     }
 
-    return new PersistentSqliteDatabase(db, adapter, options);
+    return new PersistentSqliteDatabase(db, adapter, options, persistedByteLength);
   }
 
   get db(): CustomSqliteDatabase {
@@ -117,7 +122,8 @@ export class PersistentSqliteDatabase {
 
   /**
    * Persist dirty changes to the backing adapter.
-   * Coalesces concurrent calls so writes never race or interleave.
+   * Uses random-access 4 KB page-level writes (`adapter.savePages`) when possible,
+   * wraps writes in `adapter.withLock` when supported, and coalesces concurrent calls.
    * Returns true if bytes were written, false if skipped because DB was clean.
    */
   async save(force = false): Promise<boolean> {
@@ -147,8 +153,31 @@ export class PersistentSqliteDatabase {
     }
 
     const doSave = async (): Promise<boolean> => {
-      const bytes = this._db.exportBytes(false);
-      await this.adapter.save(bytes);
+      const delta = this._db.exportDelta(false);
+      const writeOp = async (): Promise<void> => {
+        if (
+          delta.kind === 'pages' &&
+          delta.writes &&
+          delta.writes.length > 0 &&
+          typeof this.adapter.savePages === 'function' &&
+          this.persistedByteLength === delta.totalBytes
+        ) {
+          try {
+            await this.adapter.savePages(delta.writes, delta.totalBytes);
+            return;
+          } catch {
+            // Fall back to full atomic save if underlying file was removed or resized externally
+          }
+        }
+        await this.adapter.save(delta.bytes);
+        this.persistedByteLength = delta.totalBytes;
+      };
+
+      if (typeof this.adapter.withLock === 'function') {
+        await this.adapter.withLock(writeOp);
+      } else {
+        await writeOp();
+      }
       return true;
     };
 
@@ -198,9 +227,13 @@ export class PersistentSqliteDatabase {
     }
     const bytes = await this.adapter.load();
     this._db.close();
-    this._db = bytes && bytes.byteLength > 0
-      ? new CustomSqliteDatabase(bytes)
-      : CustomSqliteDatabase.createEmpty();
+    if (bytes && bytes.byteLength > 0) {
+      this._db = new CustomSqliteDatabase(bytes);
+      this.persistedByteLength = bytes.byteLength;
+    } else {
+      this._db = CustomSqliteDatabase.createEmpty();
+      this.persistedByteLength = null;
+    }
   }
 
   /**

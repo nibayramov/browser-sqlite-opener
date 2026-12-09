@@ -123,6 +123,7 @@ function downloadBlobFile(bytes: Uint8Array, filename: string): void {
 function detectValueType(val: CellValue, colMeta?: ColumnInfo): ValueEditType {
   if (val === null) return 'NULL';
   if (val instanceof Uint8Array) return 'BLOB';
+  if (typeof val === 'bigint') return 'INTEGER';
   if (typeof val === 'number') return Number.isInteger(val) ? 'INTEGER' : 'REAL';
   const upper = colMeta?.type.toUpperCase() ?? '';
   if (upper.includes('BLOB')) return 'BLOB';
@@ -137,7 +138,7 @@ function formatCellPreview(val: CellValue): {
 } {
   if (val === null) return { text: 'NULL', kind: 'null' };
   if (val instanceof Uint8Array) return { text: `BLOB (${val.byteLength} B)`, kind: 'blob' };
-  if (typeof val === 'number') return { text: String(val), kind: 'number' };
+  if (typeof val === 'number' || typeof val === 'bigint') return { text: String(val), kind: 'number' };
   return { text: val, kind: 'text' };
 }
 

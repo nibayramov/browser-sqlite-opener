@@ -33,6 +33,31 @@ import type {
 } from './ast';
 import { tokenize, type Token } from './tokenizer';
 
+const MIN_SAFE_BIGINT = -9007199254740991n;
+const MAX_SAFE_BIGINT = 9007199254740991n;
+const MIN_INT64_BIGINT = -9223372036854775808n;
+const MAX_INT64_BIGINT = 9223372036854775807n;
+
+function parseSqlNumericLiteral(raw: string, negative = false): number | bigint {
+  if (raw.includes('.') || raw.includes('e') || raw.includes('E')) {
+    const n = negative ? -Number(raw) : Number(raw);
+    return n === 0 ? 0 : n;
+  }
+  if (raw.length <= 15) {
+    const n = negative ? -Number(raw) : Number(raw);
+    return n === 0 ? 0 : n;
+  }
+  try {
+    const bi = negative ? -BigInt(raw) : BigInt(raw);
+    if (bi >= MIN_SAFE_BIGINT && bi <= MAX_SAFE_BIGINT) return Number(bi);
+    if (bi >= MIN_INT64_BIGINT && bi <= MAX_INT64_BIGINT) return bi;
+  } catch {
+    // fall through to float
+  }
+  const n = negative ? -Number(raw) : Number(raw);
+  return n === 0 ? 0 : n;
+}
+
 export class SqlParser {
   private pos = 0;
   private tokens: Token[];
@@ -281,7 +306,7 @@ export class SqlParser {
             const tNext = toks[this.pos + 1];
             if (t && tNext && tNext.type === 'punct' && (tNext.value === ',' || tNext.value === ')')) {
               if (t.type === 'number') {
-                rowVals.push(Number(t.value));
+                rowVals.push(parseSqlNumericLiteral(t.value, false));
                 this.pos++;
               } else if (t.type === 'string') {
                 rowVals.push(t.value);
@@ -309,7 +334,7 @@ export class SqlParser {
               toks[this.pos + 2].type === 'punct' &&
               (toks[this.pos + 2].value === ',' || toks[this.pos + 2].value === ')')
             ) {
-              rowVals.push(t.value === '-' ? -Number(tNext.value) : Number(tNext.value));
+              rowVals.push(parseSqlNumericLiteral(tNext.value, t.value === '-'));
               this.pos += 2;
             } else {
               allLiterals = false;
@@ -1263,8 +1288,18 @@ export class SqlParser {
   }
 
   private parseMul(): Expr {
-    let left = this.parseUnary();
+    let left = this.parseJsonArrow();
     while (this.peek().type === 'op' && ['*', '/', '%'].includes(this.peek().value)) {
+      const op = this.next().value;
+      const right = this.parseJsonArrow();
+      left = { kind: 'binary', op, left, right };
+    }
+    return left;
+  }
+
+  private parseJsonArrow(): Expr {
+    let left = this.parseUnary();
+    while (this.peek().type === 'op' && (this.peek().value === '->' || this.peek().value === '->>')) {
       const op = this.next().value;
       const right = this.parseUnary();
       left = { kind: 'binary', op, left, right };
@@ -1275,6 +1310,10 @@ export class SqlParser {
   private parseUnary(): Expr {
     if (this.peek().type === 'op' && (this.peek().value === '-' || this.peek().value === '+' || this.peek().value === '~')) {
       const op = this.next().value;
+      if (op === '-' && this.peek().type === 'number') {
+        const numTok = this.next();
+        return { kind: 'literal', value: parseSqlNumericLiteral(numTok.value, true) };
+      }
       return { kind: 'unary', op, expr: this.parseUnary() };
     }
     return this.parseCollate();
@@ -1332,7 +1371,7 @@ export class SqlParser {
 
     if (t.type === 'number') {
       this.next();
-      return { kind: 'literal', value: Number(t.value) };
+      return { kind: 'literal', value: parseSqlNumericLiteral(t.value, false) };
     }
     if (t.type === 'string') {
       this.next();

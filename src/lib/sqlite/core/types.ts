@@ -31,7 +31,7 @@ export interface SchemaItem {
   columns?: ColumnInfo[];
 }
 
-export type CellValue = string | number | Uint8Array | null;
+export type CellValue = string | number | bigint | Uint8Array | null;
 
 export interface QueryResult {
   columns: string[];

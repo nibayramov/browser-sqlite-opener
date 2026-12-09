@@ -3,6 +3,7 @@ import { TopKRowidHeap } from '../core/topKHeap';
 import { UTF8_DECODER } from '../core/values';
 import { readOverflowPayload } from './overflow';
 import {
+  decodeInt64Cell,
   decodeRecordAt,
   decodeRecordAtFiltered,
   decodeSingleField,
@@ -175,7 +176,7 @@ export function readTableRowsDirect(
                 values[c] = readSignedIntBE(bytes, view, bodyPos, 6);
                 bodyPos += 6;
               } else if (st === 6) {
-                values[c] = Number(view.getBigInt64(bodyPos, false));
+                values[c] = decodeInt64Cell(view, bodyPos);
                 bodyPos += 8;
               } else if (st >= 12 && (st & 1) === 0) {
                 const len = (st - 12) >>> 1;
@@ -321,7 +322,7 @@ export function readTableRowsDirect(
                 values[c] = readSignedIntBE(bytes, view, bodyPos, 6);
                 bodyPos += 6;
               } else if (st === 6) {
-                values[c] = Number(view.getBigInt64(bodyPos, false));
+                values[c] = decodeInt64Cell(view, bodyPos);
                 bodyPos += 8;
               } else if (st >= 12 && (st & 1) === 0) {
                 const len = (st - 12) >>> 1;
@@ -572,7 +573,7 @@ export function scanTableRowsDirect(
                 rowBuf[c] = readSignedIntBE(bytes, view, bodyPos, 6);
                 bodyPos += 6;
               } else if (st === 6) {
-                rowBuf[c] = Number(view.getBigInt64(bodyPos, false));
+                rowBuf[c] = decodeInt64Cell(view, bodyPos);
                 bodyPos += 8;
               } else if (st >= 12 && (st & 1) === 0) {
                 const len = (st - 12) >>> 1;
@@ -771,7 +772,7 @@ export function scanTableRowsDirect(
                 rowBuf[c] = readSignedIntBE(bytes, view, bodyPos, 6);
                 bodyPos += 6;
               } else if (st === 6) {
-                rowBuf[c] = Number(view.getBigInt64(bodyPos, false));
+                rowBuf[c] = decodeInt64Cell(view, bodyPos);
                 bodyPos += 8;
               } else if (st >= 12 && (st & 1) === 0) {
                 const len = (st - 12) >>> 1;
