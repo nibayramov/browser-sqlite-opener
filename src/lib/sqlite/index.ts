@@ -1,3 +1,19 @@
+export { Database, default, registerSyncFileHooks, type SyncFileHooks } from './bun/database';
+export { Statement } from './bun/statement';
+export { SQLiteError } from './bun/error';
+export { constants } from './bun/constants';
+export type {
+  AggregateOptions,
+  Changes,
+  ColumnTypeName,
+  DatabaseOptions,
+  FunctionOptions,
+  SQLFunctionResult,
+  SQLQueryBindings,
+  TypedArrayLike,
+  UpdateHook,
+} from './bun/types';
+
 export { CustomSqliteDatabase, CustomSqliteDatabase as SqliteDatabase } from './engine/database';
 export { CustomSqliteStatement } from './engine/statement';
 export { PersistentSqliteDatabase } from './adapters/persistentDatabase';

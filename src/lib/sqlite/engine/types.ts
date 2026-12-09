@@ -117,6 +117,12 @@ export interface EngineContext {
   tableIndexMap: Map<string, Map<string, number>> | null;
   pkIndexCache: Map<string, PkIndexEntry | null>;
   schemaVersion: number;
+  onRowChange?: (
+    op: 'insert' | 'update' | 'delete',
+    tableName: string,
+    rowid: number | bigint,
+    schemaName: string
+  ) => void;
 
   markTableDirty(tableName: string): void;
   markTableRowsPatched(tableName: string, rowIndices: number[], modifiedColIndices: Set<number>): void;

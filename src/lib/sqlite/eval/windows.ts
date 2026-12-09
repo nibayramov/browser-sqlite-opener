@@ -3,6 +3,13 @@ import type { CompiledSource, RowScope, RowTuple } from '../core/types';
 import { bytesToHex, compareValues, toSqliteNumber } from '../core/values';
 import type { Expr, WindowSpec } from '../sql/ast';
 import { compileTupleExpr } from './compiler';
+import {
+  finalizeCustomAggregateState,
+  getActiveCustomRegistry,
+  initCustomAggregateState,
+  inverseCustomAggregateState,
+  stepCustomAggregateState,
+} from './customFunctions';
 import { getExprCollation, resolveColumnRef, type SubqueryExecutor } from './expressions';
 
 export type WinExprNode = Extract<Expr, { kind: 'func' }> & { over: WindowSpec };
@@ -237,6 +244,18 @@ export function evaluateWindowNodes(
         : null;
 
     const fnName = node.name;
+    const customReg = getActiveCustomRegistry();
+    const customWinAgg = customReg ? customReg.findAggregate(fnName, node.args.length) : undefined;
+    if (customWinAgg && !customWinAgg.inverse) {
+      throw new Error(`${fnName}() may not be used as a window function`);
+    }
+    const customWinArgFns = customWinAgg
+      ? node.args.map((a) =>
+          a.kind === 'star'
+            ? () => null
+            : compileTupleExpr(a, sources, undefined, undefined, execSubquery, outerScope)
+        )
+      : null;
     const hasOrderBy = ordSpecs.length > 0;
     const effectiveFrame =
       spec.frame ??
@@ -248,6 +267,7 @@ export function evaluateWindowNodes(
       effectiveFrame.start.type === 'UNBOUNDED_PRECEDING' &&
       effectiveFrame.end.type === 'CURRENT_ROW';
     const isRunningPrefixAgg =
+      !customWinAgg &&
       isUnboundedPrecedingToCurrent &&
       (fnName === 'SUM' || fnName === 'AVG' || fnName === 'COUNT' || fnName === 'TOTAL');
 
@@ -553,6 +573,72 @@ export function evaluateWindowNodes(
             arg0Vals[p] = arg0Fn(getTuple(rIdx), undefined, getAgg(rIdx));
           }
         }
+      }
+
+      if (customWinAgg && customReg && customWinArgFns) {
+        const partArgVals: CellValue[][] = new Array(partLen);
+        for (let p = 0; p < partLen; p++) {
+          const rIdx = partIndices[p];
+          const tup = getTuple(rIdx);
+          const ag = getAgg(rIdx);
+          partArgVals[p] = customWinArgFns.map((fn) => fn(tup, undefined, ag));
+        }
+        let winAcc = initCustomAggregateState(customReg, customWinAgg);
+        let curStart = 0;
+        let curEnd = -1;
+        for (let p = 0; p < partLen; p++) {
+          let fStart = 0;
+          let fEnd = partLen - 1;
+          if (effectiveFrame.mode === 'ROWS') {
+            const s = effectiveFrame.start;
+            if (s.type === 'UNBOUNDED_PRECEDING') fStart = 0;
+            else if (s.type === 'CURRENT_ROW') fStart = p;
+            else if (s.type === 'PRECEDING') fStart = p - s.offset;
+            else if (s.type === 'FOLLOWING') fStart = p + s.offset;
+            else if (s.type === 'UNBOUNDED_FOLLOWING') fStart = partLen - 1;
+            const e = effectiveFrame.end;
+            if (e.type === 'UNBOUNDED_FOLLOWING') fEnd = partLen - 1;
+            else if (e.type === 'CURRENT_ROW') fEnd = p;
+            else if (e.type === 'PRECEDING') fEnd = p - e.offset;
+            else if (e.type === 'FOLLOWING') fEnd = p + e.offset;
+            else if (e.type === 'UNBOUNDED_PRECEDING') fEnd = 0;
+          } else {
+            const s = effectiveFrame.start;
+            if (s.type === 'UNBOUNDED_PRECEDING') fStart = 0;
+            else if (s.type === 'CURRENT_ROW') {
+              fStart = p;
+              while (fStart > 0 && keysEqual(fStart - 1, p)) fStart--;
+            } else if (s.type === 'UNBOUNDED_FOLLOWING') fStart = partLen - 1;
+            const e = effectiveFrame.end;
+            if (e.type === 'UNBOUNDED_FOLLOWING') fEnd = partLen - 1;
+            else if (e.type === 'CURRENT_ROW') {
+              fEnd = p;
+              while (fEnd + 1 < partLen && keysEqual(p, fEnd + 1)) fEnd++;
+            } else if (e.type === 'UNBOUNDED_PRECEDING') fEnd = 0;
+          }
+          fStart = Math.max(0, fStart);
+          fEnd = Math.min(partLen - 1, fEnd);
+          if (fStart > fEnd) {
+            const outRow = out[partIndices[p]];
+            if (outRow !== undefined) {
+              outRow[wIdx] = finalizeCustomAggregateState(customReg, customWinAgg, initCustomAggregateState(customReg, customWinAgg));
+            }
+            continue;
+          }
+          while (curEnd < fEnd) {
+            curEnd++;
+            winAcc = stepCustomAggregateState(customReg, customWinAgg, winAcc, partArgVals[curEnd]);
+          }
+          while (curStart < fStart) {
+            winAcc = inverseCustomAggregateState(customReg, customWinAgg, winAcc, partArgVals[curStart]);
+            curStart++;
+          }
+          const outRow = out[partIndices[p]];
+          if (outRow !== undefined) {
+            outRow[wIdx] = finalizeCustomAggregateState(customReg, customWinAgg, winAcc);
+          }
+        }
+        continue;
       }
 
       let currentRank = 1;

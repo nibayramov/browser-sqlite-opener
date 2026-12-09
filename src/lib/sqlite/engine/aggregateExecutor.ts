@@ -11,6 +11,13 @@ import {
   type AggExprNode,
   type SubqueryExecutor,
 } from '../eval/expressions';
+import {
+  finalizeCustomAggregateState,
+  getActiveCustomRegistry,
+  initCustomAggregateState,
+  stepCustomAggregateState,
+  type CustomAggregateFunction,
+} from '../eval/customFunctions';
 import { evaluateWindowNodes, type WinExprNode } from '../eval/windows';
 import type { ProjectedEntry } from './types';
 
@@ -44,6 +51,7 @@ interface AggState {
   distinctSet?: Set<string>;
   parts?: string[];
   sep?: string;
+  customAcc?: any;
 }
 
 interface GroupBucket {
@@ -82,6 +90,21 @@ export function executeAggregatedSelect(
   const aggSlotMap = new Map<AggExprNode, number>();
   aggNodes.forEach((node, idx) => aggSlotMap.set(node, idx));
 
+  const customReg = getActiveCustomRegistry();
+  const customAggEntries: (CustomAggregateFunction | undefined)[] = aggNodes.map((node) =>
+    customReg ? customReg.findAggregate(node.name, node.args.length) : undefined
+  );
+  const hasCustomAgg = customAggEntries.some((e) => e !== undefined);
+  const customAggArgFns = aggNodes.map((node, idx) =>
+    customAggEntries[idx]
+      ? node.args.map((arg) =>
+          arg.kind === 'star'
+            ? () => null
+            : compileTupleExpr(arg, sources, undefined, undefined, execSubquery, outerScope)
+        )
+      : null
+  );
+
   const aggArgFns = aggNodes.map((node) =>
     node.args.length === 0 || node.args[0].kind === 'star'
       ? null
@@ -99,15 +122,19 @@ export function executeAggregatedSelect(
   );
 
   const createAggStates = (): AggState[] =>
-    aggNodes.map((node) => ({
-      count: 0,
-      sum: 0,
-      hasVal: false,
-      min: null,
-      max: null,
-      distinctSet: node.distinct ? new Set<string>() : undefined,
-      parts: node.name === 'GROUP_CONCAT' ? [] : undefined,
-    }));
+    aggNodes.map((node, a) => {
+      const customEntry = customAggEntries[a];
+      return {
+        count: 0,
+        sum: 0,
+        hasVal: false,
+        min: null,
+        max: null,
+        distinctSet: node.distinct ? new Set<string>() : undefined,
+        parts: !customEntry && node.name === 'GROUP_CONCAT' ? [] : undefined,
+        customAcc: customEntry && customReg ? initCustomAggregateState(customReg, customEntry) : undefined,
+      };
+    });
 
   const updateAggStates = (states: AggState[], tuple: RowTuple) => {
     for (let a = 0; a < aggNodes.length; a++) {
@@ -115,6 +142,21 @@ export function executeAggregatedSelect(
       if (fltFn && !isTruthy(fltFn(tuple))) continue;
       const node = aggNodes[a];
       const st = states[a];
+      const customEntry = customAggEntries[a];
+      if (customEntry && customReg) {
+        const argFns = customAggArgFns[a]!;
+        const argVals = new Array<CellValue>(argFns.length);
+        for (let k = 0; k < argFns.length; k++) argVals[k] = argFns[k](tuple);
+        if (st.distinctSet) {
+          const key = argVals.map((val) => (val === null ? 'N' : `${typeof val}:${String(val)}`)).join('\0');
+          if (st.distinctSet.has(key)) continue;
+          st.distinctSet.add(key);
+        }
+        st.customAcc = stepCustomAggregateState(customReg, customEntry, st.customAcc, argVals);
+        st.count++;
+        st.hasVal = true;
+        continue;
+      }
       const argFn = aggArgFns[a];
       if (node.name === 'COUNT' && argFn === null) {
         st.count++;
@@ -155,6 +197,10 @@ export function executeAggregatedSelect(
   const finalizeAggStates = (states: AggState[]): CellValue[] =>
     aggNodes.map((node, a) => {
       const st = states[a];
+      const customEntry = customAggEntries[a];
+      if (customEntry && customReg) {
+        return finalizeCustomAggregateState(customReg, customEntry, st.customAcc);
+      }
       if (node.name === 'COUNT') return st.count;
       if (node.name === 'TOTAL') return st.hasVal ? st.sum : 0;
       if (node.name === 'GROUP_CONCAT') {
@@ -201,6 +247,7 @@ export function executeAggregatedSelect(
 
   // Ultra-fast flat parallel-array GROUP BY (1 key, non-DISTINCT aggregates)
   const allNonDistinctAggs =
+    !hasCustomAgg &&
     aggNodes.length >= 1 &&
     aggNodes.every((n) => !n.distinct && !n.filter && n.name !== 'TOTAL' && n.name !== 'GROUP_CONCAT');
 

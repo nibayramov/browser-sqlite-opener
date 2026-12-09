@@ -113,6 +113,12 @@ export class CustomSqliteDatabase implements EngineContext {
   tableIndexMap: Map<string, Map<string, number>> | null = null;
   pkIndexCache = new Map<string, PkIndexEntry | null>();
   schemaVersion = 0;
+  onRowChange?: (
+    op: 'insert' | 'update' | 'delete',
+    tableName: string,
+    rowid: number | bigint,
+    schemaName: string
+  ) => void;
 
   get isDirty(): boolean {
     return this._isDirty;

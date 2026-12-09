@@ -14,12 +14,20 @@ import {
 import type { Expr, OrderByItem, SelectStatement, WindowSpec } from '../sql/ast';
 import { parseSqlExpr } from '../sql/parser';
 import { evalJsonArrow } from './jsonFunctions';
+import {
+  finalizeCustomAggregateState,
+  getActiveCustomRegistry,
+  initCustomAggregateState,
+  stepCustomAggregateState,
+} from './customFunctions';
 import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
 
 export const AGG_FUNCS = new Set(['COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'TOTAL', 'GROUP_CONCAT']);
 
 export function isAggregateFunc(expr: { name: string; args: Expr[]; over?: WindowSpec }): boolean {
   if (expr.over) return false;
+  const reg = getActiveCustomRegistry();
+  if (reg && reg.findAggregate(expr.name, expr.args.length)) return true;
   if (expr.name === 'MIN' || expr.name === 'MAX') return expr.args.length === 1;
   return AGG_FUNCS.has(expr.name);
 }
@@ -411,6 +419,24 @@ export function evalExpr(
 
       if (isAggregateFunc(expr)) {
         const rows = groupRows ?? [row];
+        const reg = getActiveCustomRegistry();
+        const customAgg = reg?.findAggregate(fn, expr.args.length);
+        if (reg && customAgg) {
+          let acc = initCustomAggregateState(reg, customAgg);
+          const distinctSet = expr.distinct ? new Set<string>() : null;
+          for (let ri = 0; ri < rows.length; ri++) {
+            const r = rows[ri];
+            if (expr.filter && !isTruthy(evalExpr(expr.filter, r, undefined, execSubquery))) continue;
+            const argVals = expr.args.map((a) => evalExpr(a, r, undefined, execSubquery));
+            if (distinctSet) {
+              const key = argVals.map((v) => (v === null ? 'N' : `${typeof v}:${String(v)}`)).join('\0');
+              if (distinctSet.has(key)) continue;
+              distinctSet.add(key);
+            }
+            acc = stepCustomAggregateState(reg, customAgg, acc, argVals);
+          }
+          return finalizeCustomAggregateState(reg, customAgg, acc);
+        }
         if (fn === 'COUNT') {
           if (expr.args.length === 0 || expr.args[0].kind === 'star') {
             return rows.length;

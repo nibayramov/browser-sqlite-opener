@@ -1,4 +1,5 @@
 export * from './index';
+export { default } from './index';
 export {
   IndexedDbStorageAdapter,
   OpfsStorageAdapter,

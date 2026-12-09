@@ -8,6 +8,7 @@ import {
   evalSqliteTime,
   evalSqliteUnixEpoch,
 } from './dateTime';
+import { getActiveCustomRegistry, invokeCustomScalar } from './customFunctions';
 import { evalJsonFunc } from './jsonFunctions';
 
 export function likeMatch(value: CellValue, pattern: CellValue, escapeVal?: CellValue): boolean {
@@ -79,6 +80,13 @@ function toStrictMathNumber(v: CellValue | undefined): number | null {
 }
 
 export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
+  const customReg = getActiveCustomRegistry();
+  if (customReg) {
+    const customEntry = customReg.findScalar(fn, args.length);
+    if (customEntry) {
+      return invokeCustomScalar(customReg, customEntry, args);
+    }
+  }
   switch (fn) {
     case 'COALESCE':
     case 'IFNULL':
