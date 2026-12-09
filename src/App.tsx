@@ -14,16 +14,17 @@ import { Sidebar } from './components/Sidebar';
 import { SqlEditor, type QueryHistoryEntry } from './components/SqlEditor';
 import { AddColumnModal, AddRowModal, CreateTableModal, ViewModal } from './components/TableModals';
 import { exportDatabaseBytes } from './lib/exportUtils';
-import { Database, type SQLQueryBindings } from './lib/sqlite';
-import { splitSqlStatements } from './lib/sqlite/sql/tokenizer';
-import type {
-  CellValue,
-  ColumnInfo,
-  NewColumnDraft,
-  QueryResult,
-  SchemaItem,
-  SchemaObjectType,
-} from './lib/sqlite/core/types';
+import { splitSqlStatements } from './lib/sqlSplit';
+import {
+  Database,
+  type CellValue,
+  type ColumnInfo,
+  type NewColumnDraft,
+  type QueryResult,
+  type SchemaItem,
+  type SchemaObjectType,
+  type SQLQueryBindings,
+} from './lib/sqlite';
 
 type ActiveTab = 'browse' | 'sql';
 
