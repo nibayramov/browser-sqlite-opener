@@ -233,7 +233,10 @@ export function readTablePageFast(
 
     const plan = getOrBuildLazyViewPlan(ctx, master.name, master.sql);
     if (!plan) {
-      return tryReadGroupedLeftJoinViewPage(ctx, master.sql, offset, limit);
+      if (!needTotalRows && limit <= 25) {
+        return tryReadGroupedLeftJoinViewPage(ctx, master.sql, offset, limit);
+      }
+      return null;
     }
     const totalRows = plan.tuples.length;
     const startIdx = Math.min(Math.max(0, offset), totalRows);

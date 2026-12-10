@@ -677,7 +677,7 @@ export function scanTableRowsDirect(
                 if (st <= 4) fPos += st;
                 else if (st === 5) fPos += 6;
                 else if (st === 6 || st === 7) fPos += 8;
-                else if (st >= 12) fPos += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) fPos += (st - 12) >>> 1;
               }
               const fSt = stBuf[filterColIdx];
               if (fSt === 0) {
@@ -717,7 +717,7 @@ export function scanTableRowsDirect(
                 if (st <= 4) bodyPos += st;
                 else if (st === 5) bodyPos += 6;
                 else if (st === 6 || st === 7) bodyPos += 8;
-                else if (st >= 12) bodyPos += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) bodyPos += (st - 12) >>> 1;
                 rowBuf[c] = null;
                 continue;
               }
@@ -726,7 +726,7 @@ export function scanTableRowsDirect(
                 if (st <= 4) bodyPos += st;
                 else if (st === 5) bodyPos += 6;
                 else if (st === 6 || st === 7) bodyPos += 8;
-                else if (st >= 12) bodyPos += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) bodyPos += (st - 12) >>> 1;
                 continue;
               }
               if (st === 0) {
@@ -988,7 +988,7 @@ export function scanTableRowsPaginatedJoin(
                 if (st <= 4) p0 += st;
                 else if (st === 5) p0 += 6;
                 else if (st === 6 || st === 7) p0 += 8;
-                else if (st >= 12) p0 += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) p0 += (st - 12) >>> 1;
               }
               const k0 = decodeKeyFast(stBuf[keyCol0], p0);
               if (k0 === null || !keySet0.has(k0)) continue;
@@ -1002,7 +1002,7 @@ export function scanTableRowsPaginatedJoin(
                 if (st <= 4) p1 += st;
                 else if (st === 5) p1 += 6;
                 else if (st === 6 || st === 7) p1 += 8;
-                else if (st >= 12) p1 += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) p1 += (st - 12) >>> 1;
               }
               const k1 = decodeKeyFast(stBuf[keyCol1], p1);
               if (k1 === null || !keySet1!.has(k1)) continue;

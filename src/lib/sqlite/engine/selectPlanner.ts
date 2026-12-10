@@ -1179,6 +1179,213 @@ export function prepareSelectTuples(
       tuples = pass ? [emptyTuple] : [];
     }
   } else if (!shortCircuitEmpty) {
+    // Fused streaming 2-table INNER JOIN for aggregation when FROM table is larger & uncached:
+    // Load smaller right table into a hash map and stream larger FROM table directly off B-Tree.
+    if (
+      needsAggregation &&
+      stmt.joins.length === 1 &&
+      stmt.joins[0].type === 'INNER' &&
+      !prefilteredRows.has(0)
+    ) {
+      const jOn = joinOnExprs[0];
+      if (
+        jOn &&
+        jOn.kind === 'binary' &&
+        jOn.op === '=' &&
+        jOn.left.kind === 'column' &&
+        jOn.right.kind === 'column'
+      ) {
+        const leftRef = resolveColumnRef(jOn.left.table, jOn.left.name, sources);
+        const rightRef = resolveColumnRef(jOn.right.table, jOn.right.name, sources);
+        let col0 = -1;
+        let col1 = -1;
+        if (leftRef?.kind === 'source' && rightRef?.kind === 'source') {
+          if (leftRef.srcIdx === 0 && rightRef.srcIdx === 1) {
+            col0 = leftRef.colIdx;
+            col1 = rightRef.colIdx;
+          } else if (leftRef.srcIdx === 1 && rightRef.srcIdx === 0) {
+            col0 = rightRef.colIdx;
+            col1 = leftRef.colIdx;
+          }
+        }
+        if (col0 >= 0 && col1 >= 0) {
+          const baseName = tableRefs[0].name;
+          const baseKey = baseName.toLowerCase();
+          if (!ctx.tableCache.has(baseKey) && !ctx.projectedTableCache.has(baseKey)) {
+            const master0 = ctx.masterRows.find(
+              (r) => r.type === 'table' && r.name.toLowerCase() === baseKey
+            );
+            if (master0 && master0.rootpage > 0) {
+              const est0 = ctx.getCachedRowCount(master0.name, master0.rootpage);
+              let est1 = Infinity;
+              const pre1 = prefilteredRows.get(1);
+              if (pre1) {
+                est1 = pre1.length;
+              } else {
+                const key1 = tableRefs[1].name.toLowerCase();
+                const c1 = ctx.tableCache.get(key1) ?? ctx.projectedTableCache.get(key1);
+                if (c1) {
+                  est1 = c1.rows.length;
+                } else {
+                  const m1 = ctx.masterRows.find(
+                    (r) => r.type === 'table' && r.name.toLowerCase() === key1
+                  );
+                  if (m1 && m1.rootpage > 0) {
+                    est1 = ctx.getCachedRowCount(m1.name, m1.rootpage);
+                  }
+                }
+              }
+
+              if (est0 > est1) {
+                const rightLoaded = loadSourceRows(1);
+                const rightRows = rightLoaded.rows;
+                const rFlts = rightLoaded.inlineFilters;
+                const rFltLen = rFlts ? rFlts.length : 0;
+                const uniqueRight = new Map<CellValue, CellValue[]>();
+                let multiRight: Map<CellValue, CellValue[][]> | null = null;
+                for (let i = 0; i < rightRows.length; i++) {
+                  const r = rightRows[i];
+                  if (rFltLen > 0) {
+                    let ok = true;
+                    for (let f = 0; f < rFltLen; f++) {
+                      if (!rFlts![f].allowedKeys.has(r[rFlts![f].colIdx])) {
+                        ok = false;
+                        break;
+                      }
+                    }
+                    if (!ok) continue;
+                  }
+                  const k = r[col1];
+                  if (k === null) continue;
+                  if (multiRight !== null) {
+                    const b = multiRight.get(k);
+                    if (b) b.push(r);
+                    else {
+                      const prev = uniqueRight.get(k);
+                      if (prev !== undefined) multiRight.set(k, [prev, r]);
+                      else uniqueRight.set(k, r);
+                    }
+                  } else {
+                    const prev = uniqueRight.get(k);
+                    if (prev !== undefined) {
+                      multiRight = new Map<CellValue, CellValue[][]>();
+                      multiRight.set(k, [prev, r]);
+                    } else {
+                      uniqueRight.set(k, r);
+                    }
+                  }
+                }
+
+                if (uniqueRight.size === 0) {
+                  return { sources, expandedItems, needsAggregation, tuples: [] };
+                }
+
+                const colInfos0 = ctx.getTableColumns(master0.name);
+                const colCount0 = colInfos0.length;
+                const rowidAliasIdx0 = getRowidAliasIndex(colInfos0);
+                const neededSet0 = neededColsBySource.get(0) ?? new Set<number>();
+                let colMask0: Uint8Array | undefined;
+                let maxNeededCol0: number | undefined;
+                if (colCount0 > 0 && neededSet0.size < colCount0) {
+                  colMask0 = new Uint8Array(colCount0);
+                  maxNeededCol0 = -1;
+                  for (const c of neededSet0) {
+                    if (c >= 0 && c < colCount0) {
+                      colMask0[c] = 1;
+                      if (c > maxNeededCol0) maxNeededCol0 = c;
+                    }
+                  }
+                }
+
+                const flts0 = sourceKeyFilters.get(0);
+                const primaryFCol0 = flts0 && flts0.length > 0 ? flts0[0].colIdx : col0;
+                const primaryFSet0: { has(v: CellValue): boolean } =
+                  flts0 && flts0.length > 0 ? flts0[0].allowedKeys : uniqueRight;
+                const extraFlts0 = flts0 && flts0.length > 1 ? flts0.slice(1) : undefined;
+                const resPredFns =
+                  residualWhere.length > 0
+                    ? residualWhere.map((e) =>
+                        compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+                      )
+                    : null;
+                const mRight = multiRight;
+
+                const streamTuples = (onTuple: (tuple: RowTuple) => void) => {
+                  const tmpTuple: RowTuple = [null, null];
+                  scanTableRowsDirect(
+                    ctx.rawBytes,
+                    ctx.header,
+                    master0.rootpage,
+                    colCount0,
+                    rowidAliasIdx0,
+                    (rowBuf) => {
+                      if (extraFlts0) {
+                        for (let f = 0; f < extraFlts0.length; f++) {
+                          if (!extraFlts0[f].allowedKeys.has(rowBuf[extraFlts0[f].colIdx])) return;
+                        }
+                      }
+                      const k = rowBuf[col0];
+                      if (k === null) return;
+                      if (mRight === null) {
+                        const rMatch = uniqueRight.get(k);
+                        if (rMatch === undefined) return;
+                        tmpTuple[0] = rowBuf;
+                        tmpTuple[1] = rMatch;
+                        if (resPredFns) {
+                          for (let p = 0; p < resPredFns.length; p++) {
+                            if (!isTruthy(resPredFns[p](tmpTuple))) return;
+                          }
+                        }
+                        onTuple(tmpTuple);
+                      } else {
+                        const matches = mRight.get(k);
+                        if (matches !== undefined) {
+                          tmpTuple[0] = rowBuf;
+                          for (let m = 0; m < matches.length; m++) {
+                            tmpTuple[1] = matches[m];
+                            if (resPredFns) {
+                              let pass = true;
+                              for (let p = 0; p < resPredFns.length; p++) {
+                                if (!isTruthy(resPredFns[p](tmpTuple))) {
+                                  pass = false;
+                                  break;
+                                }
+                              }
+                              if (!pass) continue;
+                            }
+                            onTuple(tmpTuple);
+                          }
+                        } else {
+                          const rMatch = uniqueRight.get(k);
+                          if (rMatch !== undefined) {
+                            tmpTuple[0] = rowBuf;
+                            tmpTuple[1] = rMatch;
+                            if (resPredFns) {
+                              for (let p = 0; p < resPredFns.length; p++) {
+                                if (!isTruthy(resPredFns[p](tmpTuple))) return;
+                              }
+                            }
+                            onTuple(tmpTuple);
+                          }
+                        }
+                      }
+                    },
+                    colMask0,
+                    maxNeededCol0,
+                    primaryFCol0,
+                    primaryFSet0,
+                    false
+                  );
+                };
+
+                return { sources, expandedItems, needsAggregation, tuples: [], streamTuples };
+              }
+            }
+          }
+        }
+      }
+    }
+
     const baseLoaded = loadSourceRows(0);
     let baseRows = baseLoaded.rows;
     if (baseLoaded.inlineFilters) {
