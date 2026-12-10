@@ -27,11 +27,22 @@ import {
   type AggExprNode,
   type SubqueryExecutor,
 } from './expressions';
+import { getActiveCustomRegistry } from './customFunctions';
 import { evalJsonArrow } from './jsonFunctions';
 import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
 import type { WinExprNode } from './windows';
 
 export type RowNumFn = (row: CellValue[]) => number | null;
+
+function asciiCaseFoldLength(s: string, isUpper: boolean): number {
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    if (s.charCodeAt(i) >= 128) {
+      return isUpper ? s.toUpperCase().length : s.toLowerCase().length;
+    }
+  }
+  return len;
+}
 
 export function compileRowArithNode(expr: Expr, srcIdx: number, sources: CompiledSource[]): RowNumFn | null {
   if (expr.kind === 'literal') {
@@ -187,8 +198,53 @@ export function compileRowArithNode(expr: Expr, srcIdx: number, sources: Compile
 
 export function tryCompileSingleSourceRowArith(
   expr: Expr,
-  sources: CompiledSource[]
+  sources: CompiledSource[],
+  raw = false
 ): { srcIdx: number; rowFn: RowNumFn } | null {
+  if (expr.kind === 'func' && expr.name === 'LENGTH' && expr.args.length === 1) {
+    const customReg = getActiveCustomRegistry();
+    if (!customReg || !customReg.findScalar('LENGTH', 1)) {
+      const arg0 = expr.args[0];
+      if (arg0.kind === 'column') {
+        const ref = resolveColumnRef(arg0.table, arg0.name, sources);
+        if (ref && ref.kind === 'source') {
+          const ci = ref.colIdx;
+          return {
+            srcIdx: ref.srcIdx,
+            rowFn: (row) => {
+              const v = row[ci];
+              if (v === null) return null;
+              if (typeof v === 'string') return v.length;
+              if (v instanceof Uint8Array) return v.byteLength;
+              return String(v).length;
+            },
+          };
+        }
+      } else if (
+        arg0.kind === 'func' &&
+        (arg0.name === 'UPPER' || arg0.name === 'LOWER') &&
+        arg0.args.length === 1 &&
+        arg0.args[0].kind === 'column' &&
+        (!customReg || !customReg.findScalar(arg0.name, 1))
+      ) {
+        const ref = resolveColumnRef(arg0.args[0].table, arg0.args[0].name, sources);
+        if (ref && ref.kind === 'source') {
+          const ci = ref.colIdx;
+          const isUpper = arg0.name === 'UPPER';
+          return {
+            srcIdx: ref.srcIdx,
+            rowFn: (row) => {
+              const v = row[ci];
+              if (v === null) return null;
+              const s = typeof v === 'string' ? v : String(v);
+              return asciiCaseFoldLength(s, isUpper);
+            },
+          };
+        }
+      }
+    }
+    return null;
+  }
   if (
     expr.kind !== 'case' &&
     (expr.kind !== 'binary' || !['+', '-', '*', '/'].includes(expr.op))
@@ -201,6 +257,7 @@ export function tryCompileSingleSourceRowArith(
   if (srcIdx < 0) return null;
   const rawFn = compileRowArithNode(expr, srcIdx, sources);
   if (!rawFn) return null;
+  if (raw) return { srcIdx, rowFn: rawFn };
   const rowFn: RowNumFn = (row) => {
     const v = rawFn(row);
     return v === null ? null : cleanFloat(v);
@@ -1086,7 +1143,7 @@ export function compileTupleExpr(
                 const v = row[ci];
                 if (v === null) return null;
                 const s = typeof v === 'string' ? v : String(v);
-                return isUpper ? s.toUpperCase().length : s.toLowerCase().length;
+                return asciiCaseFoldLength(s, isUpper);
               };
             }
           }

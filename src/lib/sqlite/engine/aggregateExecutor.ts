@@ -241,7 +241,7 @@ export function executeAggregatedSelect(
         fastSumColIdx = ref.colIdx;
       }
     } else {
-      const singleArith = tryCompileSingleSourceRowArith(arg0, sources);
+      const singleArith = tryCompileSingleSourceRowArith(arg0, sources, true);
       if (singleArith) {
         fastSumSrcIdx = singleArith.srcIdx;
         fastSumRowFn = singleArith.rowFn;
@@ -309,7 +309,7 @@ export function executeAggregatedSelect(
             argColIdxs[a] = ref.colIdx;
           }
         } else {
-          const singleArith = tryCompileSingleSourceRowArith(arg0, sources);
+          const singleArith = tryCompileSingleSourceRowArith(arg0, sources, aggKinds[a] === 2 || aggKinds[a] === 3);
           if (singleArith) {
             argSrcIdxs[a] = singleArith.srcIdx;
             argRowFns[a] = singleArith.rowFn;
@@ -319,7 +319,13 @@ export function executeAggregatedSelect(
     }
 
     const groupMap = new Map<CellValue, number>();
-    const intGroupIdx = !gCollation ? new Int32Array(4096).fill(-1) : null;
+    const INT_GROUP_LIMIT = 32768;
+    const useIntTable =
+      !gCollation &&
+      (streamSingleTable !== undefined ||
+        streamTuples !== undefined ||
+        (singleTableRows !== undefined ? singleTableRows.length : tuples.length) >= 512);
+    const intGroupIdx = useIntTable ? new Int32Array(INT_GROUP_LIMIT).fill(-1) : null;
     const groupRepTuples: RowTuple[] = [];
     const aggCounts: number[][] = Array.from({ length: numAggs }, () => []);
     const aggSums: number[][] = Array.from({ length: numAggs }, () => []);
@@ -335,7 +341,7 @@ export function executeAggregatedSelect(
     const allocGroupSlot = (rep: RowTuple, key: CellValue): number => {
       const idx = groupRepTuples.length;
       groupMap.set(key, idx);
-      if (intGroupIdx !== null && typeof key === 'number' && (key | 0) === key && key >= 0 && key < 4096) {
+      if (intGroupIdx !== null && typeof key === 'number' && (key | 0) === key && key >= 0 && key < INT_GROUP_LIMIT) {
         intGroupIdx[key] = idx;
       }
       groupRepTuples.push(rep);
@@ -365,7 +371,7 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
           hasLast = true;
@@ -404,7 +410,7 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
           hasLast = true;
@@ -469,7 +475,7 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row], k);
           hasLast = true;
@@ -536,7 +542,7 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot(cloneRepTuple(t), k);
           hasLast = true;
@@ -614,7 +620,7 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot(t, k);
           hasLast = true;
@@ -812,7 +818,7 @@ export function executeAggregatedSelect(
             argColIdxs[a] = ref.colIdx;
           }
         } else {
-          const singleArith = tryCompileSingleSourceRowArith(arg0, sources);
+          const singleArith = tryCompileSingleSourceRowArith(arg0, sources, aggKinds[a] === 2 || aggKinds[a] === 3);
           if (singleArith) {
             argSrcIdxs[a] = singleArith.srcIdx;
             argRowFns[a] = singleArith.rowFn;
