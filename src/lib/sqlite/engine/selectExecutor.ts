@@ -805,17 +805,20 @@ export function executeSelectCore(
               const count = Math.max(0, hi - lo);
               let sumVal = 0;
               if (needsSum && count > 0) {
-                let s = 0;
-                let err = 0;
-                for (let k = lo; k < hi; k++) {
-                  const x = numKeys[k];
-                  const t = s + x;
-                  if (Number.isFinite(t)) {
-                    err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
-                  }
-                  s = t;
+                let s0 = 0;
+                let s1 = 0;
+                let s2 = 0;
+                let s3 = 0;
+                let k = lo;
+                const hi4 = hi - 3;
+                for (; k < hi4; k += 4) {
+                  s0 += numKeys[k];
+                  s1 += numKeys[k + 1];
+                  s2 += numKeys[k + 2];
+                  s3 += numKeys[k + 3];
                 }
-                sumVal = cleanFloat(s + err);
+                for (; k < hi; k++) s0 += numKeys[k];
+                sumVal = cleanFloat((s0 + s1) + (s2 + s3));
               }
               const aggSlotMap = new Map<AggExprNode, number>();
               const aggVals = new Array<CellValue>(aggNodes.length);
@@ -1163,7 +1166,13 @@ export function executeSelectCore(
       };
     }
 
-    if (singleTableRows !== undefined && tuples.length === 0 && singleTableRows.length > 0) {
+    const canSliceWindowSingleTable =
+      hasWindows &&
+      singleTableRows !== undefined &&
+      !stmt.distinct &&
+      (skipOrderAndLimit || stmt.orderBy.length === 0);
+
+    if (!canSliceWindowSingleTable && singleTableRows !== undefined && tuples.length === 0 && singleTableRows.length > 0) {
       tuples = new Array<RowTuple>(singleTableRows.length);
       for (let i = 0; i < singleTableRows.length; i++) tuples[i] = [singleTableRows[i]];
     }
@@ -1336,12 +1345,13 @@ export function executeSelectCore(
 
     if (hasWindows) {
       const canSliceBeforeProject = !stmt.distinct && (skipOrderAndLimit || stmt.orderBy.length === 0);
+      const totalWinRows = canSliceWindowSingleTable ? singleTableRows!.length : tuples.length;
       let startIdx = 0;
-      let endIdx = tuples.length;
+      let endIdx = totalWinRows;
       if (canSliceBeforeProject && !skipOrderAndLimit) {
         const offset = stmt.offset ?? 0;
-        if (offset > 0) startIdx = Math.min(offset, tuples.length);
-        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, tuples.length);
+        if (offset > 0) startIdx = Math.min(offset, totalWinRows);
+        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, totalWinRows);
       }
       const winValsPerRow = evaluateWindowNodes(
         winNodes,
@@ -1350,21 +1360,36 @@ export function executeSelectCore(
         sources,
         execSubquery,
         outerScope,
-        canSliceBeforeProject && (startIdx > 0 || endIdx < tuples.length) ? [startIdx, endIdx] : undefined,
-        tuples
+        canSliceBeforeProject && (startIdx > 0 || endIdx < totalWinRows) ? [startIdx, endIdx] : undefined,
+        canSliceWindowSingleTable ? undefined : tuples,
+        canSliceWindowSingleTable ? singleTableRows : undefined
       );
       if (canSliceBeforeProject) {
         const count = Math.max(0, endIdx - startIdx);
         const outRows = new Array<CellValue[]>(count);
-        for (let i = 0; i < count; i++) {
-          const idx = startIdx + i;
-          const t = tuples[idx];
-          const wv = winValsPerRow[idx];
-          const values = new Array<CellValue>(numItems);
-          for (let c = 0; c < numItems; c++) {
-            values[c] = itemFns[c](t, values, undefined, wv);
+        if (canSliceWindowSingleTable) {
+          const tmpTuple: RowTuple = [null];
+          for (let i = 0; i < count; i++) {
+            const idx = startIdx + i;
+            tmpTuple[0] = singleTableRows![idx];
+            const wv = winValsPerRow[idx];
+            const values = new Array<CellValue>(numItems);
+            for (let c = 0; c < numItems; c++) {
+              values[c] = itemFns[c](tmpTuple, values, undefined, wv);
+            }
+            outRows[i] = values;
           }
-          outRows[i] = values;
+        } else {
+          for (let i = 0; i < count; i++) {
+            const idx = startIdx + i;
+            const t = tuples[idx];
+            const wv = winValsPerRow[idx];
+            const values = new Array<CellValue>(numItems);
+            for (let c = 0; c < numItems; c++) {
+              values[c] = itemFns[c](t, values, undefined, wv);
+            }
+            outRows[i] = values;
+          }
         }
         return {
           columns: expandedItems.map((i) => i.label),

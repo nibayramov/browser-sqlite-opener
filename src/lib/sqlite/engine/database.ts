@@ -436,6 +436,9 @@ export class Database implements EngineContext, Disposable {
       execSingleInternal(sql: string, isWrite: boolean): QueryResult {
         return self.execSingleWithContext(sql, isWrite);
       },
+      execAstInternal(ast: AstStatement, isWrite: boolean): QueryResult {
+        return self.execAstWithContext(ast, isWrite);
+      },
       afterDirectWrite() {
         self.flushFileIfNeeded();
       },
@@ -681,6 +684,26 @@ export class Database implements EngineContext, Disposable {
           rowsAffected: 0,
         }
       );
+    } catch (err) {
+      wrapSQLiteError(err);
+    } finally {
+      popCustomRegistry();
+    }
+  }
+
+  private execAstWithContext(stmt: AstStatement, isWrite: boolean): QueryResult {
+    this.assertNotBusy();
+    if (isWrite && this._readonly) {
+      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+    }
+    pushCustomRegistry(this.funcRegistry);
+    try {
+      const start = performance.now();
+      const res = this.execParsedStatement(stmt, start);
+      if (isWrite || this._isDirty) {
+        this.flushFileIfNeeded();
+      }
+      return res;
     } catch (err) {
       wrapSQLiteError(err);
     } finally {
@@ -1155,175 +1178,79 @@ export class Database implements EngineContext, Disposable {
         stmt = parser.parseSingle();
       }
       if (!stmt) continue;
-
-      switch (stmt.kind) {
-        case 'pragma':
-          results.push(executePragma(this, stmt, start));
-          break;
-        case 'select':
-          results.push(runSelect(this, stmt, start));
-          break;
-        case 'insert':
-          results.push(executeInsert(this, stmt, start));
-          break;
-        case 'update':
-          results.push(executeUpdate(this, stmt, start));
-          break;
-        case 'delete':
-          results.push(executeDelete(this, stmt, start));
-          break;
-        case 'begin':
-          beginTransaction(this);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'commit':
-          commitTransaction(this);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'rollback':
-          rollbackTransaction(this, stmt.savepoint);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'savepoint':
-          createSavepoint(this, stmt.name);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'release':
-          releaseSavepoint(this, stmt.name);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'createTable':
-          results.push(executeCreateTable(this, stmt, start));
-          break;
-        case 'dropTable':
-          results.push(executeDropTable(this, stmt, start));
-          break;
-        case 'createView':
-          results.push(executeCreateView(this, stmt, start));
-          break;
-        case 'dropView':
-          results.push(executeDropView(this, stmt, start));
-          break;
-        case 'alterAddColumn':
-          addColumnFromSql(this, stmt.table, stmt.columnDefSql);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'alterRenameTable':
-          ddlRenameTable(this, stmt.table, stmt.newName);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'alterRenameColumn':
-          ddlRenameColumn(this, stmt.table, stmt.oldCol, stmt.newCol);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'alterDropColumn':
-          ddlDropColumn(this, stmt.table, stmt.column);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'createIndex':
-          executeCreateIndex(this, stmt);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'dropIndex':
-          executeDropIndex(this, stmt);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'createTrigger':
-          executeCreateTrigger(this, stmt);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'dropTrigger':
-          executeDropTrigger(this, stmt);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'vacuum':
-          this.exportBytes(true);
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-        case 'reindex':
-        case 'analyze':
-          this.tableIndexMap = null;
-          results.push({
-            columns: [],
-            values: [],
-            executionTimeMs: performance.now() - start,
-            rowsAffected: 0,
-          });
-          break;
-      }
+      results.push(this.execParsedStatement(stmt, start));
     }
 
     return results;
+  }
+
+  private execParsedStatement(stmt: AstStatement, start: number): QueryResult {
+    switch (stmt.kind) {
+      case 'pragma':
+        return executePragma(this, stmt, start);
+      case 'select':
+        return runSelect(this, stmt, start);
+      case 'insert':
+        return executeInsert(this, stmt, start);
+      case 'update':
+        return executeUpdate(this, stmt, start);
+      case 'delete':
+        return executeDelete(this, stmt, start);
+      case 'begin':
+        beginTransaction(this);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'commit':
+        commitTransaction(this);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'rollback':
+        rollbackTransaction(this, stmt.savepoint);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'savepoint':
+        createSavepoint(this, stmt.name);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'release':
+        releaseSavepoint(this, stmt.name);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'createTable':
+        return executeCreateTable(this, stmt, start);
+      case 'dropTable':
+        return executeDropTable(this, stmt, start);
+      case 'createView':
+        return executeCreateView(this, stmt, start);
+      case 'dropView':
+        return executeDropView(this, stmt, start);
+      case 'alterAddColumn':
+        addColumnFromSql(this, stmt.table, stmt.columnDefSql);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'alterRenameTable':
+        ddlRenameTable(this, stmt.table, stmt.newName);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'alterRenameColumn':
+        ddlRenameColumn(this, stmt.table, stmt.oldCol, stmt.newCol);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'alterDropColumn':
+        ddlDropColumn(this, stmt.table, stmt.column);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'createIndex':
+        executeCreateIndex(this, stmt);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'dropIndex':
+        executeDropIndex(this, stmt);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'createTrigger':
+        executeCreateTrigger(this, stmt);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'dropTrigger':
+        executeDropTrigger(this, stmt);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'vacuum':
+        this.exportBytes(true);
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+      case 'reindex':
+      case 'analyze':
+        this.tableIndexMap = null;
+        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+    }
   }
 
   // --------------------------------------------------------------------------

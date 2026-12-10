@@ -96,9 +96,10 @@ export function evaluateWindowNodes(
   execSubquery: SubqueryExecutor,
   outerScope?: RowScope,
   neededRowRange?: [number, number],
-  rawTuples?: RowTuple[]
+  rawTuples?: RowTuple[],
+  singleTableRows?: CellValue[][]
 ): CellValue[][] {
-  const numRows = rawTuples ? rawTuples.length : rows.length;
+  const numRows = singleTableRows ? singleTableRows.length : rawTuples ? rawTuples.length : rows.length;
   const numWins = winNodes.length;
   const rangeStart = neededRowRange ? Math.max(0, neededRowRange[0]) : 0;
   const rangeEnd = neededRowRange ? Math.min(numRows, neededRowRange[1]) : numRows;
@@ -109,8 +110,16 @@ export function evaluateWindowNodes(
   }
   if (numRows === 0 || numWins === 0 || rangeStart >= rangeEnd) return out;
 
-  const getTuple = (r: number): RowTuple => (rawTuples ? rawTuples[r] : rows[r].tuple);
-  const getAgg = (r: number): CellValue[] | undefined => (rawTuples ? undefined : rows[r].aggVals);
+  const tmpTuple: RowTuple = [null];
+  const getTuple = (r: number): RowTuple => {
+    if (singleTableRows) {
+      tmpTuple[0] = singleTableRows[r];
+      return tmpTuple;
+    }
+    return rawTuples ? rawTuples[r] : rows[r].tuple;
+  };
+  const getAgg = (r: number): CellValue[] | undefined =>
+    singleTableRows || rawTuples ? undefined : rows[r].aggVals;
 
   for (let wIdx = 0; wIdx < numWins; wIdx++) {
     const node = winNodes[wIdx];
@@ -155,7 +164,19 @@ export function evaluateWindowNodes(
       const map = new Map<CellValue, number[]>();
       if (hasRange) {
         // Only materialize partitions that contain at least one row in [rangeStart, rangeEnd)
-        if (pSrc >= 0) {
+        if (pSrc >= 0 && singleTableRows) {
+          for (let r = rangeStart; r < rangeEnd; r++) {
+            const v = singleTableRows[r][pCol];
+            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            if (!map.has(key)) map.set(key, []);
+          }
+          for (let r = 0; r < numRows; r++) {
+            const v = singleTableRows[r][pCol];
+            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const bucket = map.get(key);
+            if (bucket !== undefined) bucket.push(r);
+          }
+        } else if (pSrc >= 0) {
           for (let r = rangeStart; r < rangeEnd; r++) {
             const srcRow = getTuple(r)[pSrc];
             const v = srcRow !== null ? srcRow[pCol] : null;
@@ -180,6 +201,18 @@ export function evaluateWindowNodes(
             const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
             const bucket = map.get(key);
             if (bucket !== undefined) bucket.push(r);
+          }
+        }
+      } else if (pSrc >= 0 && singleTableRows) {
+        for (let r = 0; r < numRows; r++) {
+          const v = singleTableRows[r][pCol];
+          const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+          let bucket = map.get(key);
+          if (!bucket) {
+            bucket = [r];
+            map.set(key, bucket);
+          } else {
+            bucket.push(r);
           }
         }
       } else if (pSrc >= 0) {
@@ -320,6 +353,7 @@ export function evaluateWindowNodes(
 
     const getKey0 = (r: number): CellValue => {
       if (ord0Src >= 0) {
+        if (singleTableRows) return singleTableRows[r][ord0Col];
         const sr = getTuple(r)[ord0Src];
         return sr !== null ? sr[ord0Col] : null;
       }
@@ -327,6 +361,7 @@ export function evaluateWindowNodes(
     };
     const getKey1 = (r: number): CellValue => {
       if (ord1Src >= 0) {
+        if (singleTableRows) return singleTableRows[r][ord1Col];
         const sr = getTuple(r)[ord1Src];
         return sr !== null ? sr[ord1Col] : null;
       }
@@ -348,6 +383,127 @@ export function evaluateWindowNodes(
       const partIndices = partitionList[pi];
       const partLen = partIndices.length;
       let ordKeys: CellValue[][] | null = null;
+
+      // Exact O(P log M) partial-range ROW_NUMBER() fast path: avoid sorting whole partition when only M << P rows are needed
+      if (hasRange && fnName === 'ROW_NUMBER' && hasOrderBy && ordSpecs.length <= 2 && partLen > 32) {
+        const needed: number[] = [];
+        for (let p = 0; p < partLen; p++) {
+          const ri = partIndices[p];
+          if (ri >= rangeStart && ri < rangeEnd) needed.push(ri);
+        }
+        const m = needed.length;
+        if (m === 0) continue;
+        if (m * 4 < partLen) {
+          if (ordSpecs.length === 1) {
+            needed.sort((a, b) => {
+              const ka = getKey0(a);
+              const kb = getKey0(b);
+              const c =
+                ka === kb
+                  ? 0
+                  : typeof ka === 'number' && typeof kb === 'number'
+                    ? ka < kb ? -1 : 1
+                    : compareValues(ka, kb, col0);
+              return c !== 0 ? c * dir0 : a - b;
+            });
+            const nKey0 = new Array<CellValue>(m);
+            for (let j = 0; j < m; j++) nKey0[j] = getKey0(needed[j]);
+            const before = new Int32Array(m);
+            for (let p = 0; p < partLen; p++) {
+              const ri = partIndices[p];
+              const k0 = getKey0(ri);
+              let lo = 0;
+              let hi = m;
+              while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                const mk0 = nKey0[mid];
+                const c =
+                  k0 === mk0
+                    ? 0
+                    : typeof k0 === 'number' && typeof mk0 === 'number'
+                      ? k0 < mk0 ? -1 : 1
+                      : compareValues(k0, mk0, col0);
+                const sc = c !== 0 ? c * dir0 : ri - needed[mid];
+                if (sc < 0) hi = mid;
+                else lo = mid + 1;
+              }
+              if (lo < m) before[lo]++;
+            }
+            let running = 0;
+            for (let j = 0; j < m; j++) {
+              running += before[j];
+              out[needed[j]][wIdx] = running + 1;
+            }
+          } else {
+            needed.sort((a, b) => {
+              const ka0 = getKey0(a);
+              const kb0 = getKey0(b);
+              const c0 =
+                ka0 === kb0
+                  ? 0
+                  : typeof ka0 === 'number' && typeof kb0 === 'number'
+                    ? ka0 < kb0 ? -1 : 1
+                    : compareValues(ka0, kb0, col0);
+              if (c0 !== 0) return c0 * dir0;
+              const ka1 = getKey1(a);
+              const kb1 = getKey1(b);
+              const c1 =
+                ka1 === kb1
+                  ? 0
+                  : typeof ka1 === 'number' && typeof kb1 === 'number'
+                    ? ka1 < kb1 ? -1 : 1
+                    : compareValues(ka1, kb1, col1);
+              return c1 !== 0 ? c1 * dir1 : a - b;
+            });
+            const nKey0 = new Array<CellValue>(m);
+            const nKey1 = new Array<CellValue>(m);
+            for (let j = 0; j < m; j++) {
+              nKey0[j] = getKey0(needed[j]);
+              nKey1[j] = getKey1(needed[j]);
+            }
+            const before = new Int32Array(m);
+            for (let p = 0; p < partLen; p++) {
+              const ri = partIndices[p];
+              const k0 = getKey0(ri);
+              const k1 = getKey1(ri);
+              let lo = 0;
+              let hi = m;
+              while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                const mk0 = nKey0[mid];
+                const c0 =
+                  k0 === mk0
+                    ? 0
+                    : typeof k0 === 'number' && typeof mk0 === 'number'
+                      ? k0 < mk0 ? -1 : 1
+                      : compareValues(k0, mk0, col0);
+                let sc: number;
+                if (c0 !== 0) {
+                  sc = c0 * dir0;
+                } else {
+                  const mk1 = nKey1[mid];
+                  const c1 =
+                    k1 === mk1
+                      ? 0
+                      : typeof k1 === 'number' && typeof mk1 === 'number'
+                        ? k1 < mk1 ? -1 : 1
+                        : compareValues(k1, mk1, col1);
+                  sc = c1 !== 0 ? c1 * dir1 : ri - needed[mid];
+                }
+                if (sc < 0) hi = mid;
+                else lo = mid + 1;
+              }
+              if (lo < m) before[lo]++;
+            }
+            let running = 0;
+            for (let j = 0; j < m; j++) {
+              running += before[j];
+              out[needed[j]][wIdx] = running + 1;
+            }
+          }
+          continue;
+        }
+      }
 
       if (hasOrderBy && partLen > 1) {
         if (ordSpecs.length === 1) {
@@ -503,7 +659,7 @@ export function evaluateWindowNodes(
             } else {
               const v =
                 arg0Src >= 0
-                  ? (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null)
+                  ? (singleTableRows ? singleTableRows[rowIdx][arg0Col] : (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null))
                   : arg0Fn(getTuple(rowIdx), undefined, getAgg(rowIdx));
               if (v !== null) {
                 const x = typeof v === 'number' ? v : toSqliteNumber(v);
@@ -538,7 +694,7 @@ export function evaluateWindowNodes(
               } else {
                 const v =
                   arg0Src >= 0
-                    ? (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null)
+                    ? (singleTableRows ? singleTableRows[rIdx][arg0Col] : (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null))
                     : arg0Fn(getTuple(rIdx), undefined, getAgg(rIdx));
                 if (v !== null) {
                   const x = typeof v === 'number' ? v : toSqliteNumber(v);

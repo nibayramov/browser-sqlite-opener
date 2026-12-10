@@ -28,6 +28,7 @@ export interface StatementHost {
   readonly engineContext: EngineContext;
   assertUsable(): void;
   execSingleInternal(sql: string, isWrite: boolean): QueryResult;
+  execAstInternal(ast: AstStatement, isWrite: boolean): QueryResult;
   afterDirectWrite(): void;
   getLastInsertRowid(): number | bigint;
   getTableColumns(tableName: string): { name: string; type: string }[];
@@ -909,6 +910,13 @@ export class Statement<
     const effectiveParams = this.resolveParams(params);
     if (!this._readonly && this.host.isReadonly) {
       throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+    }
+    if (
+      this.parsedParams.tokens.length === 0 &&
+      this.parsedAst !== null &&
+      (!this.host.isStrict || effectiveParams.length === 0)
+    ) {
+      return this.host.execAstInternal(this.parsedAst, !this._readonly);
     }
     const boundSql = bindSqlParams(this.sql, this.parsedParams, effectiveParams, {
       strict: this.host.isStrict,
