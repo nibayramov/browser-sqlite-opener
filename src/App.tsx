@@ -227,9 +227,10 @@ export function App() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(urlPath);
+      const resolvedUrl = `${import.meta.env.BASE_URL}${urlPath.replace(/^\/+/, '')}`;
+      const res = await fetch(resolvedUrl);
       if (!res.ok) {
-        throw new Error(`Could not fetch ${urlPath} (${res.status}).`);
+        throw new Error(`Could not fetch ${resolvedUrl} (${res.status}).`);
       }
       const buffer = await res.arrayBuffer();
       await loadDatabaseBytes(new Uint8Array(buffer), name);
