@@ -674,10 +674,10 @@ export function App() {
                 type="button"
                 className="btn-secondary"
                 disabled={loading}
-                onClick={() => handleLoadPublicDb('/test.sqlite', 'test.sqlite')}
+                onClick={() => handleLoadPublicDb('/AllPrintings.sqlite', 'AllPrintings.sqlite')}
               >
                 <DatabaseIcon size={16} />
-                Load Test DB (40 KB)
+                Load MTG AllPrintings (694 MB)
               </button>
               <button
                 type="button"

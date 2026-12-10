@@ -1,11 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Database } from '../src/lib/sqlite/engine/database';
+import { createSampleTestDbBytes } from '../tests/helpers';
 
-const dbPath = join(import.meta.dir, '..', 'public', 'test.sqlite');
-const rawBytes = new Uint8Array(readFileSync(dbPath));
+const rawBytes = createSampleTestDbBytes();
 
 describe('Custom zero-dependency SQLite3 parser & query engine', () => {
   const db = new Database(rawBytes);

@@ -7,7 +7,7 @@ import {
   queryTablePage,
   readSchema,
 } from '../src/lib/sqlite/sqliteEngine';
-import { loadPublicDbBytes } from './helpers';
+import { createSampleTestDbBytes } from './helpers';
 
 describe('Engine pagination, Top-K sorting, search, and cache invalidation', () => {
   test('queryTablePage paginates, searches, and sorts physical tables via fast paths', async () => {
@@ -103,7 +103,7 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
   });
 
   test('invalidates caches properly after mutations and supports views in queryTablePage', async () => {
-    const db = await openDatabaseFromBytes(loadPublicDbBytes('test.sqlite'));
+    const db = await openDatabaseFromBytes(createSampleTestDbBytes());
     const schema = readSchema(db);
     expect(schema.length).toBeGreaterThan(0);
 

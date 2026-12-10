@@ -34,3 +34,7 @@ Thumbs.db
 
 # Test coverage
 coverage/
+
+# Large local sample databases (>100 MB)
+public/AllPrintings.sqlite
+public/AllPrintings.sqlite.xz
