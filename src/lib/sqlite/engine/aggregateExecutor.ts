@@ -256,9 +256,10 @@ export function executeAggregatedSelect(
     compileTupleExpr(item.expr, sources, undefined, aggSlotMap, execSubquery, outerScope, winSlotMap)
   );
 
-  // Ultra-fast flat parallel-array GROUP BY (1 key, non-DISTINCT aggregates)
+  // Ultra-fast flat parallel-array GROUP BY (1 or 2 keys, non-DISTINCT aggregates, no windows)
   const allNonDistinctAggs =
     !hasCustomAgg &&
+    !hasWindows &&
     aggNodes.length >= 1 &&
     aggNodes.every((n) => !n.distinct && !n.filter && n.name !== 'TOTAL' && n.name !== 'GROUP_CONCAT');
 
@@ -729,6 +730,326 @@ export function executeAggregatedSelect(
           columns: expandedItems.map((i) => i.label),
           values: outRows,
           executionTimeMs: performance.now() - start,
+          freshRows: true,
+        },
+      };
+    }
+
+    for (let b = 0; b < numGroups; b++) {
+      const aggVals = new Array<CellValue>(numAggs).fill(null);
+      fillAggBuf(b, aggVals);
+      const rep = groupRepTuples[b];
+      if (havingFn && !isTruthy(havingFn(rep, undefined, aggVals))) continue;
+      const values = new Array<CellValue>(numItems);
+      for (let c = 0; c < numItems; c++) {
+        values[c] = itemFns[c](rep, values, aggVals);
+      }
+      projected.push({ values, tuple: rep, aggVals });
+    }
+  } else if (allNonDistinctAggs && stmt.groupBy.length === 2) {
+    const g0Expr = stmt.groupBy[0];
+    const g1Expr = stmt.groupBy[1];
+    const g0Collation = getExprCollation(g0Expr, sources);
+    const g1Collation = getExprCollation(g1Expr, sources);
+    let g0SrcIdx = -1;
+    let g0ColIdx = -1;
+    if (g0Expr.kind === 'column') {
+      const ref = resolveColumnRef(g0Expr.table, g0Expr.name, sources);
+      if (ref && ref.kind === 'source') {
+        g0SrcIdx = ref.srcIdx;
+        g0ColIdx = ref.colIdx;
+      }
+    }
+    const g0Fn =
+      g0SrcIdx >= 0
+        ? null
+        : compileTupleExpr(g0Expr, sources, undefined, undefined, execSubquery, outerScope);
+
+    let g1SrcIdx = -1;
+    let g1ColIdx = -1;
+    if (g1Expr.kind === 'column') {
+      const ref = resolveColumnRef(g1Expr.table, g1Expr.name, sources);
+      if (ref && ref.kind === 'source') {
+        g1SrcIdx = ref.srcIdx;
+        g1ColIdx = ref.colIdx;
+      }
+    }
+    const g1Fn =
+      g1SrcIdx >= 0
+        ? null
+        : compileTupleExpr(g1Expr, sources, undefined, undefined, execSubquery, outerScope);
+
+    const numAggs = aggNodes.length;
+    const aggKinds = new Int8Array(numAggs); // 0=COUNT*, 1=COUNT(expr), 2=SUM, 3=AVG, 4=MIN, 5=MAX
+    const argSrcIdxs = new Int16Array(numAggs).fill(-1);
+    const argColIdxs = new Int16Array(numAggs).fill(-1);
+    const argRowFns: (RowNumFn | null)[] = new Array(numAggs).fill(null);
+    const argMulLSrc = new Int16Array(numAggs).fill(-1);
+    const argMulLCol = new Int16Array(numAggs).fill(-1);
+    const argMulRSrc = new Int16Array(numAggs).fill(-1);
+    const argMulRCol = new Int16Array(numAggs).fill(-1);
+
+    for (let a = 0; a < numAggs; a++) {
+      const node = aggNodes[a];
+      if (node.name === 'COUNT') {
+        aggKinds[a] = node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
+      } else if (node.name === 'SUM') {
+        aggKinds[a] = 2;
+      } else if (node.name === 'AVG') {
+        aggKinds[a] = 3;
+      } else if (node.name === 'MIN') {
+        aggKinds[a] = 4;
+      } else if (node.name === 'MAX') {
+        aggKinds[a] = 5;
+      }
+
+      if (aggKinds[a] !== 0 && node.args[0]) {
+        const arg0 = node.args[0];
+        if (arg0.kind === 'column') {
+          const ref = resolveColumnRef(arg0.table, arg0.name, sources);
+          if (ref && ref.kind === 'source') {
+            argSrcIdxs[a] = ref.srcIdx;
+            argColIdxs[a] = ref.colIdx;
+          }
+        } else {
+          const singleArith = tryCompileSingleSourceRowArith(arg0, sources);
+          if (singleArith) {
+            argSrcIdxs[a] = singleArith.srcIdx;
+            argRowFns[a] = singleArith.rowFn;
+          } else if (
+            arg0.kind === 'binary' &&
+            arg0.op === '*' &&
+            arg0.left.kind === 'column' &&
+            arg0.right.kind === 'column'
+          ) {
+            const lRef = resolveColumnRef(arg0.left.table, arg0.left.name, sources);
+            const rRef = resolveColumnRef(arg0.right.table, arg0.right.name, sources);
+            if (lRef && lRef.kind === 'source' && rRef && rRef.kind === 'source') {
+              argMulLSrc[a] = lRef.srcIdx;
+              argMulLCol[a] = lRef.colIdx;
+              argMulRSrc[a] = rRef.srcIdx;
+              argMulRCol[a] = rRef.colIdx;
+            }
+          }
+        }
+      }
+    }
+
+    const rootMap = new Map<CellValue, Map<CellValue, number>>();
+    const groupRepTuples: RowTuple[] = [];
+    const aggCounts: number[][] = Array.from({ length: numAggs }, () => []);
+    const aggSums: number[][] = Array.from({ length: numAggs }, () => []);
+    const aggSumErrs: number[][] = Array.from({ length: numAggs }, () => []);
+    const aggHasVal: number[][] = Array.from({ length: numAggs }, () => []);
+    const aggMins: CellValue[][] = Array.from({ length: numAggs }, () => []);
+    const aggMaxs: CellValue[][] = Array.from({ length: numAggs }, () => []);
+
+    let hasLast = false;
+    let lastK0: CellValue = null;
+    let lastK1: CellValue = null;
+    let lastInnerMap: Map<CellValue, number> | undefined;
+    let lastGroupIdx = -1;
+
+    const allocGroupSlot2 = (inner: Map<CellValue, number>, k1: CellValue, rep: RowTuple): number => {
+      const idx = groupRepTuples.length;
+      inner.set(k1, idx);
+      groupRepTuples.push(rep);
+      for (let a = 0; a < numAggs; a++) {
+        aggCounts[a].push(0);
+        aggSums[a].push(0);
+        aggSumErrs[a].push(0);
+        aggHasVal[a].push(0);
+        aggMins[a].push(null);
+        aggMaxs[a].push(null);
+      }
+      return idx;
+    };
+
+    const updateTuple2 = (t: RowTuple, cloneRep: boolean) => {
+      const rawK0 =
+        g0SrcIdx >= 0
+          ? t[g0SrcIdx] !== null
+            ? t[g0SrcIdx]![g0ColIdx]
+            : null
+          : g0Fn!(t);
+      const k0 = g0Collation ? normalizeCollationKey(rawK0, g0Collation) : rawK0;
+      const rawK1 =
+        g1SrcIdx >= 0
+          ? t[g1SrcIdx] !== null
+            ? t[g1SrcIdx]![g1ColIdx]
+            : null
+          : g1Fn!(t);
+      const k1 = g1Collation ? normalizeCollationKey(rawK1, g1Collation) : rawK1;
+
+      let gIdx: number;
+      if (hasLast && k0 === lastK0) {
+        if (k1 === lastK1) {
+          gIdx = lastGroupIdx;
+        } else {
+          const existing = lastInnerMap!.get(k1);
+          gIdx =
+            existing !== undefined
+              ? existing
+              : allocGroupSlot2(lastInnerMap!, k1, cloneRep ? cloneRepTuple(t) : singleTableRows !== undefined ? [t[0]] : t);
+          lastK1 = k1;
+          lastGroupIdx = gIdx;
+        }
+      } else {
+        let inner = rootMap.get(k0);
+        if (!inner) {
+          inner = new Map<CellValue, number>();
+          rootMap.set(k0, inner);
+        }
+        const existing = inner.get(k1);
+        gIdx =
+          existing !== undefined
+            ? existing
+            : allocGroupSlot2(inner, k1, cloneRep ? cloneRepTuple(t) : singleTableRows !== undefined ? [t[0]] : t);
+        hasLast = true;
+        lastK0 = k0;
+        lastK1 = k1;
+        lastInnerMap = inner;
+        lastGroupIdx = gIdx;
+      }
+
+      for (let a = 0; a < numAggs; a++) {
+        const kind = aggKinds[a];
+        if (kind === 0) {
+          aggCounts[a][gIdx]++;
+          continue;
+        }
+        let v: CellValue;
+        const mlSrc = argMulLSrc[a];
+        if (mlSrc >= 0) {
+          const lr = t[mlSrc];
+          const rr = t[argMulRSrc[a]];
+          if (lr === null || rr === null) continue;
+          const lv = lr[argMulLCol[a]];
+          const rv = rr[argMulRCol[a]];
+          if (lv === null || rv === null) continue;
+          v = typeof lv === 'number' && typeof rv === 'number' ? lv * rv : aggArgFns[a]!(t);
+        } else {
+          const sIdx = argSrcIdxs[a];
+          const rFn = argRowFns[a];
+          const cIdx = argColIdxs[a];
+          if (rFn !== null && sIdx >= 0) {
+            const r = t[sIdx];
+            v = r !== null ? rFn(r) : null;
+          } else if (cIdx >= 0 && sIdx >= 0) {
+            const r = t[sIdx];
+            v = r !== null ? r[cIdx] : null;
+          } else {
+            v = aggArgFns[a]!(t);
+          }
+        }
+        if (v === null) continue;
+        aggCounts[a][gIdx]++;
+        if (kind === 2 || kind === 3) {
+          const x = typeof v === 'number' ? v : toSqliteNumber(v);
+          const s = aggSums[a][gIdx];
+          const sumT = s + x;
+          if (Number.isFinite(sumT)) {
+            aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+          }
+          aggSums[a][gIdx] = sumT;
+          aggHasVal[a][gIdx] = 1;
+        } else if (kind === 4) {
+          const cur = aggMins[a][gIdx];
+          if (
+            !aggHasVal[a][gIdx] ||
+            (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+          ) {
+            aggMins[a][gIdx] = v;
+            aggHasVal[a][gIdx] = 1;
+          }
+        } else if (kind === 5) {
+          const cur = aggMaxs[a][gIdx];
+          if (
+            !aggHasVal[a][gIdx] ||
+            (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+          ) {
+            aggMaxs[a][gIdx] = v;
+            aggHasVal[a][gIdx] = 1;
+          }
+        }
+      }
+    };
+
+    if (streamSingleTable !== undefined) {
+      const tmpTuple: RowTuple = [null];
+      streamSingleTable((row) => {
+        tmpTuple[0] = row;
+        updateTuple2(tmpTuple, true);
+      });
+    } else if (singleTableRows !== undefined) {
+      const tmpTuple: RowTuple = [null];
+      const nRows = singleTableRows.length;
+      for (let i = 0; i < nRows; i++) {
+        tmpTuple[0] = singleTableRows[i];
+        updateTuple2(tmpTuple, false);
+      }
+    } else if (streamTuples !== undefined) {
+      streamTuples((t) => {
+        updateTuple2(t, true);
+      });
+    } else {
+      const nTuples = tuples.length;
+      for (let i = 0; i < nTuples; i++) {
+        updateTuple2(tuples[i], false);
+      }
+    }
+
+    const fillAggBuf = (b: number, out: CellValue[]) => {
+      for (let a = 0; a < numAggs; a++) {
+        const kind = aggKinds[a];
+        if (kind === 0 || kind === 1) {
+          out[a] = aggCounts[a][b];
+        } else if (!aggHasVal[a][b]) {
+          out[a] = null;
+        } else if (kind === 2) {
+          out[a] = cleanFloat(aggSums[a][b] + aggSumErrs[a][b]);
+        } else if (kind === 3) {
+          out[a] = cleanFloat((aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b]);
+        } else if (kind === 4) {
+          out[a] = aggMins[a][b];
+        } else if (kind === 5) {
+          out[a] = aggMaxs[a][b];
+        } else {
+          out[a] = null;
+        }
+      }
+    };
+
+    const numGroups = groupRepTuples.length;
+    const numItems = itemFns.length;
+    if (!havingFn && !stmt.distinct && !hasWindows && (skipOrderAndLimit || stmt.orderBy.length === 0)) {
+      let startIdx = 0;
+      let endIdx = numGroups;
+      if (!skipOrderAndLimit) {
+        const offset = stmt.offset ?? 0;
+        if (offset > 0) startIdx = Math.min(offset, numGroups);
+        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, numGroups);
+      }
+      const count = Math.max(0, endIdx - startIdx);
+      const outRows = new Array<CellValue[]>(count);
+      const aggBuf = new Array<CellValue>(numAggs).fill(null);
+      for (let i = 0; i < count; i++) {
+        const b = startIdx + i;
+        fillAggBuf(b, aggBuf);
+        const rep = groupRepTuples[b];
+        const values = new Array<CellValue>(numItems);
+        for (let c = 0; c < numItems; c++) {
+          values[c] = itemFns[c](rep, values, aggBuf);
+        }
+        outRows[i] = values;
+      }
+      return {
+        kind: 'direct',
+        result: {
+          columns: expandedItems.map((i) => i.label),
+          values: outRows,
+          executionTimeMs: performance.now() - start,
+          freshRows: true,
         },
       };
     }

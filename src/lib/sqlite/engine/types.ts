@@ -142,7 +142,7 @@ export interface EngineContext {
     schemaName: string
   ) => void;
 
-  markTableDirty(tableName: string): void;
+  markTableDirty(tableName: string, modifiedColIndices?: Set<number>): void;
   markTableRowsPatched(tableName: string, rowIndices: number[], modifiedColIndices: Set<number>): void;
   markSchemaDirty(): void;
   getTableColumns(name: string): ColumnInfo[];

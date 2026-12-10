@@ -563,13 +563,31 @@ export class Database implements EngineContext, Disposable {
     return indexed;
   }
 
-  markTableDirty(tableName: string): void {
+  private invalidateSecondaryIndexes(key: string, modifiedColIndices?: Set<number>): void {
+    if (!modifiedColIndices) {
+      this.secondaryIndexCache.delete(key);
+      return;
+    }
+    const tblMap = this.secondaryIndexCache.get(key);
+    if (!tblMap) return;
+    for (const [idxName, entry] of tblMap.entries()) {
+      for (let i = 0; i < entry.colIndices.length; i++) {
+        if (modifiedColIndices.has(entry.colIndices[i])) {
+          tblMap.delete(idxName);
+          break;
+        }
+      }
+    }
+    if (tblMap.size === 0) this.secondaryIndexCache.delete(key);
+  }
+
+  markTableDirty(tableName: string, modifiedColIndices?: Set<number>): void {
     const key = tableName.toLowerCase();
     this.dirtyTables.add(key);
     this.fullRebuildTables.add(key);
     this.patchedTableRows.delete(key);
     this.tablePageLayouts.delete(key);
-    this.secondaryIndexCache.delete(key);
+    this.invalidateSecondaryIndexes(key, modifiedColIndices);
     this._isDirty = true;
     this.invalidateDerivedCaches();
   }
@@ -581,7 +599,7 @@ export class Database implements EngineContext, Disposable {
   ): void {
     const key = tableName.toLowerCase();
     this.dirtyTables.add(key);
-    this.secondaryIndexCache.delete(key);
+    this.invalidateSecondaryIndexes(key, modifiedColIndices);
     this._isDirty = true;
     this.invalidateDerivedCaches();
 

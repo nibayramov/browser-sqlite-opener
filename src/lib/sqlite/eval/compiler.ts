@@ -120,6 +120,68 @@ export function compileRowArithNode(expr: Expr, srcIdx: number, sources: Compile
     if (op === '*') return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null ? null : l * r; };
     return (row) => { const l = lFn(row); const r = rFn(row); return l === null || r === null || r === 0 ? null : l / r; };
   }
+  if (expr.kind === 'case' && !expr.baseExpr && expr.whens.length === 1 && expr.elseExpr) {
+    const cond = expr.whens[0].cond;
+    if (
+      cond.kind === 'binary' &&
+      (cond.op === '=' || cond.op === '!=' || cond.op === '<>' || cond.op === '>' || cond.op === '>=' || cond.op === '<' || cond.op === '<=') &&
+      cond.left.kind === 'column' &&
+      cond.right.kind === 'literal' &&
+      typeof cond.right.value === 'number' &&
+      resolveComparisonCollation(cond.left, cond.right, sources) === 'BINARY'
+    ) {
+      const ref = resolveColumnRef(cond.left.table, cond.left.name, sources);
+      if (ref && ref.kind === 'source' && ref.srcIdx === srcIdx) {
+        const thenFn = compileRowArithNode(expr.whens[0].then, srcIdx, sources);
+        const elseFn = compileRowArithNode(expr.elseExpr, srcIdx, sources);
+        if (thenFn && elseFn) {
+          const ci = ref.colIdx;
+          const rv = cond.right.value;
+          const cop = cond.op;
+          if (cop === '=') {
+            return (row) => {
+              const cv = row[ci];
+              const hit = typeof cv === 'number' ? cv === rv : (cv !== null && compareValues(cv, rv, 'BINARY') === 0);
+              return hit ? thenFn(row) : elseFn(row);
+            };
+          }
+          if (cop === '!=' || cop === '<>') {
+            return (row) => {
+              const cv = row[ci];
+              const hit = typeof cv === 'number' ? cv !== rv : (cv !== null && compareValues(cv, rv, 'BINARY') !== 0);
+              return hit ? thenFn(row) : elseFn(row);
+            };
+          }
+          if (cop === '>') {
+            return (row) => {
+              const cv = row[ci];
+              const hit = typeof cv === 'number' ? cv > rv : (cv !== null && compareValues(cv, rv, 'BINARY') > 0);
+              return hit ? thenFn(row) : elseFn(row);
+            };
+          }
+          if (cop === '>=') {
+            return (row) => {
+              const cv = row[ci];
+              const hit = typeof cv === 'number' ? cv >= rv : (cv !== null && compareValues(cv, rv, 'BINARY') >= 0);
+              return hit ? thenFn(row) : elseFn(row);
+            };
+          }
+          if (cop === '<') {
+            return (row) => {
+              const cv = row[ci];
+              const hit = typeof cv === 'number' ? cv < rv : (cv !== null && compareValues(cv, rv, 'BINARY') < 0);
+              return hit ? thenFn(row) : elseFn(row);
+            };
+          }
+          return (row) => {
+            const cv = row[ci];
+            const hit = typeof cv === 'number' ? cv <= rv : (cv !== null && compareValues(cv, rv, 'BINARY') <= 0);
+            return hit ? thenFn(row) : elseFn(row);
+          };
+        }
+      }
+    }
+  }
   return null;
 }
 
@@ -127,7 +189,12 @@ export function tryCompileSingleSourceRowArith(
   expr: Expr,
   sources: CompiledSource[]
 ): { srcIdx: number; rowFn: RowNumFn } | null {
-  if (expr.kind !== 'binary' || !['+', '-', '*', '/'].includes(expr.op)) return null;
+  if (
+    expr.kind !== 'case' &&
+    (expr.kind !== 'binary' || !['+', '-', '*', '/'].includes(expr.op))
+  ) {
+    return null;
+  }
   const refs = collectExprSources(expr, sources);
   if (refs.size !== 1) return null;
   const [srcIdx] = refs;
@@ -989,19 +1056,44 @@ export function compileTupleExpr(
         if (fn === 'UPPER') {
           return (t, o, a, w) => {
             const v = a0(t, o, a, w);
-            return v === null ? null : String(v).toUpperCase();
+            if (v === null) return null;
+            return (typeof v === 'string' ? v : String(v)).toUpperCase();
           };
         }
         if (fn === 'LOWER') {
           return (t, o, a, w) => {
             const v = a0(t, o, a, w);
-            return v === null ? null : String(v).toLowerCase();
+            if (v === null) return null;
+            return (typeof v === 'string' ? v : String(v)).toLowerCase();
           };
         }
         if (fn === 'LENGTH') {
+          const arg0Expr = expr.args[0];
+          if (
+            arg0Expr.kind === 'func' &&
+            (arg0Expr.name === 'UPPER' || arg0Expr.name === 'LOWER') &&
+            arg0Expr.args.length === 1 &&
+            arg0Expr.args[0].kind === 'column'
+          ) {
+            const cRef = resolveColumnRef(arg0Expr.args[0].table, arg0Expr.args[0].name, sources, outputAliases);
+            if (cRef && cRef.kind === 'source') {
+              const si = cRef.srcIdx;
+              const ci = cRef.colIdx;
+              const isUpper = arg0Expr.name === 'UPPER';
+              return (t) => {
+                const row = t[si];
+                if (row === null) return null;
+                const v = row[ci];
+                if (v === null) return null;
+                const s = typeof v === 'string' ? v : String(v);
+                return isUpper ? s.toUpperCase().length : s.toLowerCase().length;
+              };
+            }
+          }
           return (t, o, a, w) => {
             const v = a0(t, o, a, w);
             if (v === null) return null;
+            if (typeof v === 'string') return v.length;
             if (v instanceof Uint8Array) return v.byteLength;
             return String(v).length;
           };

@@ -1079,6 +1079,17 @@ export class Statement<
     }
     const res = this.executeInternal(params);
     const rows = res.values;
+    if (!this._safeIntegers && res.freshRows) {
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r];
+        for (let c = 0; c < row.length; c++) {
+          const v = row[c];
+          if (v === undefined) row[c] = null;
+          else if (typeof v === 'bigint') row[c] = Number(v);
+        }
+      }
+      return rows as Array<Array<string | bigint | number | Uint8Array | null>>;
+    }
     const out = new Array<Array<string | bigint | number | Uint8Array | null>>(rows.length);
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r];

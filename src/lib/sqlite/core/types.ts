@@ -41,6 +41,7 @@ export interface QueryResult {
   rowIndices?: number[];
   executionTimeMs: number;
   rowsAffected?: number;
+  freshRows?: boolean;
 }
 
 export interface TableData {

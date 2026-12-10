@@ -1035,6 +1035,7 @@ export function executeSelectCore(
           columns: expandedItems.map((i) => i.label),
           values: outRows,
           executionTimeMs: performance.now() - start,
+          freshRows: true,
         };
       }
 
@@ -1139,6 +1140,7 @@ export function executeSelectCore(
           columns: expandedItems.map((i) => i.label),
           values: outRows,
           executionTimeMs: performance.now() - start,
+          freshRows: true,
         };
       }
 
@@ -1163,6 +1165,7 @@ export function executeSelectCore(
         columns: expandedItems.map((i) => i.label),
         values: outRows,
         executionTimeMs: performance.now() - start,
+        freshRows: true,
       };
     }
 
@@ -1285,6 +1288,7 @@ export function executeSelectCore(
             columns: expandedItems.map((i) => i.label),
             values: outRows,
             executionTimeMs: performance.now() - start,
+            freshRows: true,
           };
         } else {
           const ordLen = ordCompiled.length;
@@ -1338,6 +1342,7 @@ export function executeSelectCore(
             columns: expandedItems.map((i) => i.label),
             values: outRows,
             executionTimeMs: performance.now() - start,
+            freshRows: true,
           };
         }
       }
@@ -1395,6 +1400,7 @@ export function executeSelectCore(
           columns: expandedItems.map((i) => i.label),
           values: outRows,
           executionTimeMs: performance.now() - start,
+          freshRows: true,
         };
       }
       projected = new Array<ProjectedEntry>(tuples.length);
@@ -1493,5 +1499,6 @@ export function executeSelectCore(
     columns: expandedItems.map((i) => i.label),
     values: projected.map((p) => p.values),
     executionTimeMs: performance.now() - start,
+    freshRows: true,
   };
 }

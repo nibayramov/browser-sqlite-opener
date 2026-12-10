@@ -15,6 +15,7 @@ import {
   defaultColumnLabel,
   evalExpr,
   parseDefaultLiteral,
+  splitAndConjuncts,
   type SubqueryExecutor,
 } from '../eval/expressions';
 import { substituteTriggerRefs } from '../eval/triggers';
@@ -27,6 +28,7 @@ import {
   getTableConstraints,
   validateNonUniqueConstraints,
 } from './constraintsEnforcer';
+import { tryMatchCachedTableIndex } from './secondaryIndex';
 import { restoreSnapshot, takeSnapshot } from './transactions';
 import type { DatabaseSnapshot, EngineContext } from './types';
 
@@ -555,28 +557,67 @@ export function executeUpdate(
       const updatedRowIndices: number[] = [];
       let tooManyForPatch = false;
       const aLen = assignFns.length;
-      for (let ri = 0; ri < rows.length; ri++) {
-        const oldRow = rows[ri];
-        tmpTuple[0] = oldRow;
-        if (whereFn && !isTruthy(whereFn(tmpTuple))) continue;
-        const newRow = oldRow.slice();
-        for (let a = 0; a < aLen; a++) {
-          const af = assignFns[a];
-          newRow[af.colIdx] = coerceByAffinity(af.fn(tmpTuple), af.affinity);
+      const idxMatch = stmt.where
+        ? tryMatchCachedTableIndex(
+            ctx,
+            stmt.table,
+            data,
+            cols,
+            splitAndConjuncts(stmt.where),
+            singleSource,
+            execSubquery
+          )
+        : null;
+      if (idxMatch) {
+        const rIdx = idxMatch.slice.rowIndices;
+        const lo = idxMatch.lo;
+        const hi = idxMatch.hi;
+        const checkWhere = !idxMatch.coveredAll && whereFn !== null;
+        for (let k = lo; k < hi; k++) {
+          const ri = rIdx[k];
+          const oldRow = rows[ri];
+          tmpTuple[0] = oldRow;
+          if (checkWhere && !isTruthy(whereFn!(tmpTuple))) continue;
+          const newRow = oldRow.slice();
+          for (let a = 0; a < aLen; a++) {
+            const af = assignFns[a];
+            newRow[af.colIdx] = coerceByAffinity(af.fn(tmpTuple), af.affinity);
+          }
+          rows[ri] = newRow;
+          if (ctx.onRowChange) {
+            const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
+            ctx.onRowChange('update', stmt.table, rid, 'main');
+          }
+          updated++;
+          if (!tooManyForPatch) {
+            if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
+            else tooManyForPatch = true;
+          }
         }
-        rows[ri] = newRow;
-        if (ctx.onRowChange) {
-          const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
-          ctx.onRowChange('update', stmt.table, rid, 'main');
-        }
-        updated++;
-        if (!tooManyForPatch) {
-          if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
-          else tooManyForPatch = true;
+      } else {
+        for (let ri = 0; ri < rows.length; ri++) {
+          const oldRow = rows[ri];
+          tmpTuple[0] = oldRow;
+          if (whereFn && !isTruthy(whereFn(tmpTuple))) continue;
+          const newRow = oldRow.slice();
+          for (let a = 0; a < aLen; a++) {
+            const af = assignFns[a];
+            newRow[af.colIdx] = coerceByAffinity(af.fn(tmpTuple), af.affinity);
+          }
+          rows[ri] = newRow;
+          if (ctx.onRowChange) {
+            const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
+            ctx.onRowChange('update', stmt.table, rid, 'main');
+          }
+          updated++;
+          if (!tooManyForPatch) {
+            if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
+            else tooManyForPatch = true;
+          }
         }
       }
       if (updated > 0) {
-        if (tooManyForPatch) ctx.markTableDirty(stmt.table);
+        if (tooManyForPatch) ctx.markTableDirty(stmt.table, modifiedColIndices);
         else ctx.markTableRowsPatched(stmt.table, updatedRowIndices, modifiedColIndices);
       }
       return {
