@@ -12,9 +12,12 @@ import {
   sortTableRowsPageDirect,
 } from '../binary/tableScanner';
 import { TopKRowidHeap } from '../core/topKHeap';
-import type { RowTuple } from '../core/types';
+import type { CompiledSource, RowTuple } from '../core/types';
+import { resolveColumnRef } from '../eval/expressions';
 import { getRowidAliasIndex } from '../schema/constraints';
-import type { EngineContext } from './types';
+import { SqlParser } from '../sql/parser';
+import { tokenize } from '../sql/tokenizer';
+import type { EngineContext, ExternalKeyFilter } from './types';
 import { getOrBuildLazyViewPlan, getOrBuildStreamingJoinViewPlan } from './viewPlanner';
 
 export interface FastPageResult {
@@ -22,6 +25,134 @@ export interface FastPageResult {
   rows: CellValue[][];
   rowIndices: number[];
   totalRows: number;
+}
+
+function tryReadGroupedLeftJoinViewPage(
+  ctx: EngineContext,
+  sql: string,
+  offset: number,
+  limit: number
+): FastPageResult | null {
+  if (offset < 0 || limit <= 0 || limit > 256) return null;
+  const asMatch = sql.match(/\bAS\s+([\s\S]+)$/i);
+  if (!asMatch) return null;
+  const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
+  const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
+  if (
+    !stmt ||
+    stmt.kind !== 'select' ||
+    !stmt.from ||
+    stmt.from.subquery ||
+    stmt.joins.length !== 1 ||
+    stmt.joins[0].type !== 'LEFT' ||
+    stmt.joins[0].table.subquery ||
+    stmt.where ||
+    stmt.having ||
+    stmt.distinct ||
+    stmt.orderBy.length > 0 ||
+    stmt.limit !== undefined ||
+    stmt.offset !== undefined ||
+    (stmt.unions && stmt.unions.length > 0) ||
+    (stmt.compounds && stmt.compounds.length > 0) ||
+    stmt.groupBy.length !== 1
+  ) {
+    return null;
+  }
+
+  const on = stmt.joins[0].on;
+  if (!on || on.kind !== 'binary' || on.op !== '=' || on.left.kind !== 'column' || on.right.kind !== 'column') {
+    return null;
+  }
+  const gExpr = stmt.groupBy[0];
+  if (gExpr.kind !== 'column') return null;
+
+  const baseKey = stmt.from.name.toLowerCase();
+  const rightKey = stmt.joins[0].table.name.toLowerCase();
+  const baseMaster = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === baseKey);
+  const rightMaster = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === rightKey);
+  if (!baseMaster || baseMaster.rootpage <= 0 || !rightMaster || rightMaster.rootpage <= 0) return null;
+
+  const baseCount = ctx.getCachedRowCount(baseMaster.name, baseMaster.rootpage);
+  if (baseCount > 10000) return null;
+
+  const baseCols = ctx.getSourceColumnNames(baseMaster.name);
+  const rightCols = ctx.getSourceColumnNames(rightMaster.name);
+  const baseColMap = new Map<string, number>();
+  baseCols.forEach((c, i) => baseColMap.set(c.toLowerCase(), i));
+  const rightColMap = new Map<string, number>();
+  rightCols.forEach((c, i) => rightColMap.set(c.toLowerCase(), i));
+
+  const sources: CompiledSource[] = [
+    { alias: (stmt.from.alias ?? stmt.from.name).toLowerCase(), tableName: baseMaster.name, columns: baseCols, colMap: baseColMap },
+    { alias: (stmt.joins[0].table.alias ?? stmt.joins[0].table.name).toLowerCase(), tableName: rightMaster.name, columns: rightCols, colMap: rightColMap },
+  ];
+
+  const lRef = resolveColumnRef(on.left.table, on.left.name, sources);
+  const rRef = resolveColumnRef(on.right.table, on.right.name, sources);
+  const gRef = resolveColumnRef(gExpr.table, gExpr.name, sources);
+  if (!lRef || lRef.kind !== 'source' || !rRef || rRef.kind !== 'source' || !gRef || gRef.kind !== 'source') {
+    return null;
+  }
+
+  let baseJoinCol = -1;
+  let rightJoinCol = -1;
+  if (lRef.srcIdx === 0 && rRef.srcIdx === 1) {
+    baseJoinCol = lRef.colIdx;
+    rightJoinCol = rRef.colIdx;
+  } else if (lRef.srcIdx === 1 && rRef.srcIdx === 0) {
+    baseJoinCol = rRef.colIdx;
+    rightJoinCol = lRef.colIdx;
+  } else {
+    return null;
+  }
+
+  if (gRef.srcIdx !== 0 || gRef.colIdx !== baseJoinCol) return null;
+
+  // Verify right table has an index (or rowid PK) on rightJoinCol so Index Nested-Loop Join fires
+  const rightColInfos = ctx.getTableColumns(rightMaster.name);
+  const rightRowidAliasIdx = getRowidAliasIndex(rightColInfos);
+  const rightHasIndex =
+    rightJoinCol === rightRowidAliasIdx ||
+    ctx.getIndexRootPage(rightMaster.name, rightCols[rightJoinCol]) !== null;
+  if (!rightHasIndex) return null;
+
+  const baseRows = ctx.readTableRowsForQuery(baseMaster.name, new Set([baseJoinCol]));
+  const distinctKeys: CellValue[] = [];
+  const seenKeys = new Set<CellValue>();
+  for (let i = 0; i < baseRows.length; i++) {
+    const k = baseRows[i][baseJoinCol];
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      distinctKeys.push(k);
+    }
+  }
+
+  const totalRows = distinctKeys.length;
+  const pageKeys = distinctKeys.slice(offset, offset + limit);
+  if (pageKeys.length === 0) {
+    const cols = ctx.executeSelectCore(
+      stmt,
+      performance.now(),
+      true,
+      new Map([[0, [{ colIdx: baseJoinCol, colName: baseCols[baseJoinCol], allowedKeys: new Set<CellValue>() }]]])
+    ).columns;
+    return { columns: cols, rows: [], rowIndices: [], totalRows };
+  }
+
+  const allowedKeys = new Set<CellValue>(pageKeys);
+  const externalKeyFilters = new Map<number, ExternalKeyFilter[]>([
+    [0, [{ colIdx: baseJoinCol, colName: baseCols[baseJoinCol], allowedKeys }]],
+    [1, [{ colIdx: rightJoinCol, colName: rightCols[rightJoinCol], allowedKeys }]],
+  ]);
+  const res = ctx.executeSelectCore(stmt, performance.now(), true, externalKeyFilters);
+  const rowIndices = new Array<number>(res.values.length);
+  for (let i = 0; i < res.values.length; i++) rowIndices[i] = offset + i;
+  return {
+    columns: res.columns,
+    rows: res.values,
+    rowIndices,
+    totalRows,
+  };
 }
 
 /**
@@ -101,7 +232,9 @@ export function readTablePageFast(
     }
 
     const plan = getOrBuildLazyViewPlan(ctx, master.name, master.sql);
-    if (!plan) return null;
+    if (!plan) {
+      return tryReadGroupedLeftJoinViewPage(ctx, master.sql, offset, limit);
+    }
     const totalRows = plan.tuples.length;
     const startIdx = Math.min(Math.max(0, offset), totalRows);
     const endIdx = Math.min(startIdx + limit, totalRows);

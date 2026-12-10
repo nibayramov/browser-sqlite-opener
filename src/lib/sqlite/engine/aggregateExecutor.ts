@@ -256,14 +256,21 @@ export function executeAggregatedSelect(
     compileTupleExpr(item.expr, sources, undefined, aggSlotMap, execSubquery, outerScope, winSlotMap)
   );
 
-  // Ultra-fast flat parallel-array GROUP BY (1 or 2 keys, non-DISTINCT aggregates, no windows)
-  const allNonDistinctAggs =
+  // Ultra-fast flat parallel-array GROUP BY (1 key supports COUNT(DISTINCT expr) too; 2 keys non-DISTINCT)
+  const fastOneKeyAggs =
     !hasCustomAgg &&
     !hasWindows &&
     aggNodes.length >= 1 &&
-    aggNodes.every((n) => !n.distinct && !n.filter && n.name !== 'TOTAL' && n.name !== 'GROUP_CONCAT');
+    aggNodes.every(
+      (n) =>
+        !n.filter &&
+        n.name !== 'TOTAL' &&
+        n.name !== 'GROUP_CONCAT' &&
+        (!n.distinct || (n.name === 'COUNT' && n.args.length === 1 && n.args[0].kind !== 'star'))
+    );
+  const allNonDistinctAggs = fastOneKeyAggs && aggNodes.every((n) => !n.distinct);
 
-  if (allNonDistinctAggs && stmt.groupBy.length === 1) {
+  if (fastOneKeyAggs && stmt.groupBy.length === 1) {
     const gExpr = stmt.groupBy[0];
     const gCollation = getExprCollation(gExpr, sources);
     let gSrcIdx = -1;
@@ -281,7 +288,7 @@ export function executeAggregatedSelect(
         : compileTupleExpr(gExpr, sources, undefined, undefined, execSubquery, outerScope);
 
     const numAggs = aggNodes.length;
-    const aggKinds = new Int8Array(numAggs); // 0=COUNT*, 1=COUNT(expr), 2=SUM, 3=AVG, 4=MIN, 5=MAX
+    const aggKinds = new Int8Array(numAggs); // 0=COUNT*, 1=COUNT(expr), 2=SUM, 3=AVG, 4=MIN, 5=MAX, 6=COUNT(DISTINCT expr)
     const argSrcIdxs = new Int16Array(numAggs).fill(-1);
     const argColIdxs = new Int16Array(numAggs).fill(-1);
     const argRowFns: (RowNumFn | null)[] = new Array(numAggs).fill(null);
@@ -289,7 +296,7 @@ export function executeAggregatedSelect(
     for (let a = 0; a < numAggs; a++) {
       const node = aggNodes[a];
       if (node.name === 'COUNT') {
-        aggKinds[a] = node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
+        aggKinds[a] = node.distinct ? 6 : node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
       } else if (node.name === 'SUM') {
         aggKinds[a] = 2;
       } else if (node.name === 'AVG') {
@@ -333,6 +340,9 @@ export function executeAggregatedSelect(
     const aggHasVal: number[][] = Array.from({ length: numAggs }, () => []);
     const aggMins: CellValue[][] = Array.from({ length: numAggs }, () => []);
     const aggMaxs: CellValue[][] = Array.from({ length: numAggs }, () => []);
+    const aggDistinctSets: (Set<CellValue>[] | null)[] = Array.from({ length: numAggs }, (_, a) =>
+      aggKinds[a] === 6 ? [] : null
+    );
 
     let hasLast = false;
     let lastKey: CellValue = null;
@@ -352,6 +362,8 @@ export function executeAggregatedSelect(
         aggHasVal[a].push(0);
         aggMins[a].push(null);
         aggMaxs[a].push(null);
+        const ds = aggDistinctSets[a];
+        if (ds !== null) ds.push(new Set<CellValue>());
       }
       return idx;
     };
@@ -434,6 +446,15 @@ export function executeAggregatedSelect(
           const cIdx = argColIdxs[a];
           const v = rFn !== null ? rFn(row) : cIdx >= 0 ? row[cIdx] : aggArgFns[a]!(tmpTuple);
           if (v === null) continue;
+          if (kind === 6) {
+            const ds = aggDistinctSets[a]![gIdx];
+            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            if (!ds.has(dk)) {
+              ds.add(dk);
+              aggCounts[a][gIdx]++;
+            }
+            continue;
+          }
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
             const x = typeof v === 'number' ? v : toSqliteNumber(v);
@@ -499,6 +520,15 @@ export function executeAggregatedSelect(
           const cIdx = argColIdxs[a];
           const v = rFn !== null ? rFn(row) : cIdx >= 0 ? row[cIdx] : aggArgFns[a]!(tmpTuple);
           if (v === null) continue;
+          if (kind === 6) {
+            const ds = aggDistinctSets[a]![gIdx];
+            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            if (!ds.has(dk)) {
+              ds.add(dk);
+              aggCounts[a][gIdx]++;
+            }
+            continue;
+          }
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
             const x = typeof v === 'number' ? v : toSqliteNumber(v);
@@ -575,6 +605,15 @@ export function executeAggregatedSelect(
             v = aggArgFns[a]!(t);
           }
           if (v === null) continue;
+          if (kind === 6) {
+            const ds = aggDistinctSets[a]![gIdx];
+            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            if (!ds.has(dk)) {
+              ds.add(dk);
+              aggCounts[a][gIdx]++;
+            }
+            continue;
+          }
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
             const x = typeof v === 'number' ? v : toSqliteNumber(v);
@@ -653,6 +692,15 @@ export function executeAggregatedSelect(
             v = aggArgFns[a]!(t);
           }
           if (v === null) continue;
+          if (kind === 6) {
+            const ds = aggDistinctSets[a]![gIdx];
+            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            if (!ds.has(dk)) {
+              ds.add(dk);
+              aggCounts[a][gIdx]++;
+            }
+            continue;
+          }
           aggCounts[a][gIdx]++;
           if (kind === 2 || kind === 3) {
             const x = typeof v === 'number' ? v : toSqliteNumber(v);
@@ -689,7 +737,7 @@ export function executeAggregatedSelect(
     const fillAggBuf = (b: number, out: CellValue[]) => {
       for (let a = 0; a < numAggs; a++) {
         const kind = aggKinds[a];
-        if (kind === 0 || kind === 1) {
+        if (kind === 0 || kind === 1 || kind === 6) {
           out[a] = aggCounts[a][b];
         } else if (!aggHasVal[a][b]) {
           out[a] = null;

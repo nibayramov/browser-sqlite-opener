@@ -847,6 +847,14 @@ export class Database implements EngineContext, Disposable {
 
     const colMask = new Uint8Array(colCount);
     let maxNeededCol = -1;
+    if (projCached) {
+      for (let c = 0; c < projCached.colMask.length && c < colCount; c++) {
+        if (projCached.colMask[c] === 1) {
+          colMask[c] = 1;
+          if (c > maxNeededCol) maxNeededCol = c;
+        }
+      }
+    }
     for (const c of neededCols) {
       if (c >= 0 && c < colCount) {
         colMask[c] = 1;

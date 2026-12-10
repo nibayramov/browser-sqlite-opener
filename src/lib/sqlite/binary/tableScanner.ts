@@ -129,7 +129,7 @@ export function readTableRowsDirect(
                 if (st <= 4) bodyPos += st;
                 else if (st === 5) bodyPos += 6;
                 else if (st === 6 || st === 7) bodyPos += 8;
-                else if (st >= 12) bodyPos += (st - (st & 1 ? 13 : 12)) >>> 1;
+                else if (st >= 12) bodyPos += (st - 12) >>> 1;
                 values[c] = null;
                 continue;
               }

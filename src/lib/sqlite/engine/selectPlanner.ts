@@ -1,6 +1,6 @@
 import type { CellValue } from '../core/types';
 import { findRowidsByIndexKey, findRowidsByIndexRange } from '../binary/indexBTree';
-import { findRowByRowid, findRowsByRowidRange } from '../binary/tableBTree';
+import { findRowsByRowidRange, findRowsByRowids } from '../binary/tableBTree';
 import { readTableRowsFiltered, scanTableRowsDirect } from '../binary/tableScanner';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
 import { compareValues, isTruthy } from '../core/values';
@@ -622,21 +622,16 @@ export function prepareSelectTuples(
             litFlt.intKeys.length > 0 &&
             litFlt.intKeys.length <= 64
           ) {
-            const found: CellValue[][] = [];
-            for (let k = 0; k < litFlt.intKeys.length; k++) {
-              const row = findRowByRowid(
-                ctx.rawBytes,
-                ctx.header,
-                master.rootpage,
-                litFlt.intKeys[k],
-                colCount,
-                rowidAliasIdx,
-                colMask,
-                maxNeededCol
-              );
-              if (row !== null) found.push(row);
-            }
-            rawRows = found;
+            rawRows = findRowsByRowids(
+              ctx.rawBytes,
+              ctx.header,
+              master.rootpage,
+              litFlt.intKeys,
+              colCount,
+              rowidAliasIdx,
+              colMask,
+              maxNeededCol
+            );
             totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
           } else {
             let indexedRows: CellValue[][] | null = null;
@@ -668,21 +663,16 @@ export function prepareSelectTuples(
                 }
                 if (!overflowed) {
                   const sortedIds = Array.from(rowidSet).sort((a, b) => a - b);
-                  const found: CellValue[][] = [];
-                  for (let j = 0; j < sortedIds.length; j++) {
-                    const row = findRowByRowid(
-                      ctx.rawBytes,
-                      ctx.header,
-                      master.rootpage,
-                      sortedIds[j],
-                      colCount,
-                      rowidAliasIdx,
-                      colMask,
-                      maxNeededCol
-                    );
-                    if (row !== null) found.push(row);
-                  }
-                  indexedRows = found;
+                  indexedRows = findRowsByRowids(
+                    ctx.rawBytes,
+                    ctx.header,
+                    master.rootpage,
+                    sortedIds,
+                    colCount,
+                    rowidAliasIdx,
+                    colMask,
+                    maxNeededCol
+                  );
                 }
               }
             }
@@ -865,21 +855,16 @@ export function prepareSelectTuples(
                 );
                 if (ids !== null) {
                   const uniqueIds = Array.from(new Set(ids)).sort((a, b) => a - b);
-                  const found: CellValue[][] = [];
-                  for (let j = 0; j < uniqueIds.length; j++) {
-                    const row = findRowByRowid(
-                      ctx.rawBytes,
-                      ctx.header,
-                      master.rootpage,
-                      uniqueIds[j],
-                      colCount,
-                      rowidAliasIdx,
-                      colMask,
-                      maxNeededCol
-                    );
-                    if (row !== null) found.push(row);
-                  }
-                  rawRows = found;
+                  rawRows = findRowsByRowids(
+                    ctx.rawBytes,
+                    ctx.header,
+                    master.rootpage,
+                    uniqueIds,
+                    colCount,
+                    rowidAliasIdx,
+                    colMask,
+                    maxNeededCol
+                  );
                   totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
                   break;
                 }
@@ -1108,21 +1093,16 @@ export function prepareSelectTuples(
                 }
               }
               if (allInts && intKeys.size > 0) {
-                const found: CellValue[][] = [];
-                for (const k of Array.from(intKeys).sort((a, b) => a - b)) {
-                  const r = findRowByRowid(
-                    ctx.rawBytes,
-                    ctx.header,
-                    master.rootpage,
-                    k,
-                    colCount,
-                    rowidAliasIdx,
-                    colMask,
-                    maxNeededCol
-                  );
-                  if (r !== null) found.push(r);
-                }
-                rows = found;
+                rows = findRowsByRowids(
+                  ctx.rawBytes,
+                  ctx.header,
+                  master.rootpage,
+                  Array.from(intKeys).sort((a, b) => a - b),
+                  colCount,
+                  rowidAliasIdx,
+                  colMask,
+                  maxNeededCol
+                );
               }
             } else {
               const idxRoot = ctx.getIndexRootPage(master.name, f0.colName);
@@ -1142,21 +1122,16 @@ export function prepareSelectTuples(
                   }
                 }
                 if (!overflowed) {
-                  const found: CellValue[][] = [];
-                  for (const rid of Array.from(rowidSet).sort((a, b) => a - b)) {
-                    const r = findRowByRowid(
-                      ctx.rawBytes,
-                      ctx.header,
-                      master.rootpage,
-                      rid,
-                      colCount,
-                      rowidAliasIdx,
-                      colMask,
-                      maxNeededCol
-                    );
-                    if (r !== null) found.push(r);
-                  }
-                  rows = found;
+                  rows = findRowsByRowids(
+                    ctx.rawBytes,
+                    ctx.header,
+                    master.rootpage,
+                    Array.from(rowidSet).sort((a, b) => a - b),
+                    colCount,
+                    rowidAliasIdx,
+                    colMask,
+                    maxNeededCol
+                  );
                 }
               }
             }

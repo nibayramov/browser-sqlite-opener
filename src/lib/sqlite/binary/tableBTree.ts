@@ -189,6 +189,188 @@ export function findRowByRowid(
 }
 
 /**
+ * O(log N + K) batch Table B-Tree point lookup for a sorted ascending list of non-negative
+ * integer rowids. Performs a single pruned in-order B-tree walk (touching each needed interior
+ * and leaf page once and allocating a single DataView) instead of K root-to-leaf descents.
+ */
+export function findRowsByRowids(
+  bytes: Uint8Array,
+  header: SqliteHeader,
+  rootPage: number,
+  sortedRowids: number[],
+  targetColCount: number,
+  rowidAliasIdx: number,
+  colMask?: Uint8Array,
+  maxNeededCol?: number
+): CellValue[][] {
+  const len = sortedRowids.length;
+  if (rootPage < 1 || len === 0) return [];
+  if (len === 1) {
+    const r = findRowByRowid(
+      bytes,
+      header,
+      rootPage,
+      sortedRowids[0],
+      targetColCount,
+      rowidAliasIdx,
+      colMask,
+      maxNeededCol
+    );
+    return r !== null ? [r] : [];
+  }
+
+  const pageSize = header.pageSize;
+  const byteLen = bytes.byteLength;
+  const maxLocal = header.usablePageSize - 35;
+  const encoding = header.textEncoding;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const outRows: CellValue[][] = [];
+  let cursor = 0;
+  while (cursor < len && (sortedRowids[cursor] < 0 || !Number.isSafeInteger(sortedRowids[cursor]))) {
+    cursor++;
+  }
+
+  function visit(pageNum: number, depth: number): void {
+    if (cursor >= len || pageNum < 1 || depth >= 64) return;
+    const pageStart = (pageNum - 1) * pageSize;
+    if (pageStart >= byteLen) return;
+
+    const pageHeaderStart = pageStart + (pageNum === 1 ? 100 : 0);
+    const pageType = bytes[pageHeaderStart];
+    const cellCount = (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
+
+    if (pageType === 0x05) {
+      const ptrStart = pageHeaderStart + 12;
+      let startCell = 0;
+
+      while (cursor < len) {
+        const target = sortedRowids[cursor];
+        let lo = startCell;
+        let hi = cellCount - 1;
+        let foundIdx = -1;
+        let foundKey = 0;
+
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          const ptrOff = ptrStart + (mid << 1);
+          const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
+          const key = readVarintFast(bytes, cellPos + 4);
+          if (target <= key) {
+            foundIdx = mid;
+            foundKey = key;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+
+        if (foundIdx !== -1) {
+          const ptrOff = ptrStart + (foundIdx << 1);
+          const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
+          const leftChild =
+            ((bytes[cellPos] << 24) |
+              (bytes[cellPos + 1] << 16) |
+              (bytes[cellPos + 2] << 8) |
+              bytes[cellPos + 3]) >>>
+            0;
+          visit(leftChild, depth + 1);
+          while (cursor < len && sortedRowids[cursor] <= foundKey) {
+            cursor++;
+          }
+          startCell = foundIdx + 1;
+        } else {
+          const rmOff = pageHeaderStart + 8;
+          const rightMostChild =
+            ((bytes[rmOff] << 24) |
+              (bytes[rmOff + 1] << 16) |
+              (bytes[rmOff + 2] << 8) |
+              bytes[rmOff + 3]) >>>
+            0;
+          visit(rightMostChild, depth + 1);
+          break;
+        }
+      }
+    } else if (pageType === 0x0d) {
+      if (cellCount === 0) return;
+      const ptrStart = pageHeaderStart + 8;
+      const firstTarget = sortedRowids[cursor];
+
+      let lo = 0;
+      let hi = cellCount - 1;
+      let firstIdx = cellCount;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const ptrOff = ptrStart + (mid << 1);
+        let pos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
+        readVarintFast(bytes, pos);
+        pos += lastVarintLen;
+        const rowid = readVarintFast(bytes, pos);
+        if (rowid >= firstTarget) {
+          firstIdx = mid;
+          hi = mid - 1;
+        } else {
+          lo = mid + 1;
+        }
+      }
+
+      for (let i = firstIdx; i < cellCount && cursor < len; i++) {
+        const ptrOff = ptrStart + (i << 1);
+        let pos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
+        const payloadSize = readVarintFast(bytes, pos);
+        pos += lastVarintLen;
+        const rowid = readVarintFast(bytes, pos);
+        pos += lastVarintLen;
+
+        while (cursor < len && sortedRowids[cursor] < rowid) {
+          cursor++;
+        }
+        if (cursor >= len) break;
+
+        if (sortedRowids[cursor] === rowid) {
+          if (payloadSize <= maxLocal) {
+            outRows.push(
+              decodeRecordAt(
+                bytes,
+                view,
+                pos,
+                encoding,
+                targetColCount,
+                rowidAliasIdx,
+                rowid,
+                colMask,
+                maxNeededCol
+              )
+            );
+          } else {
+            const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
+            const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
+            outRows.push(
+              decodeRecordAt(
+                full,
+                fullView,
+                0,
+                encoding,
+                targetColCount,
+                rowidAliasIdx,
+                rowid,
+                colMask,
+                maxNeededCol
+              )
+            );
+          }
+          while (cursor < len && sortedRowids[cursor] === rowid) {
+            cursor++;
+          }
+        }
+      }
+    }
+  }
+
+  visit(rootPage, 0);
+  return outRows;
+}
+
+/**
  * Counts total rows in a Table B-Tree by summing leaf page cellCounts without decoding payloads.
  */
 export function countTableBTreeRows(bytes: Uint8Array, header: SqliteHeader, rootPage: number): number {
