@@ -12,6 +12,22 @@ export interface PkIndexEntry {
   map: Map<CellValue, number>;
 }
 
+export interface SortedColumnSlice {
+  rowIndices: Int32Array;
+  numKeys: Float64Array | null;
+  keys: CellValue[] | null;
+  firstNonNull: number;
+}
+
+export interface SecondaryIndexEntry {
+  name: string;
+  colIndices: number[];
+  dirs: (1 | -1)[];
+  rowCount: number;
+  col0Slice: SortedColumnSlice | null;
+  prefixGroups: Map<CellValue, SortedColumnSlice> | null;
+}
+
 export interface DatabaseSnapshot {
   masterRows: MasterRow[];
   tableCache: Map<string, TableData>;
@@ -78,6 +94,7 @@ export interface PreparedSelectTuples {
   tuples: RowTuple[];
   singleTableRows?: CellValue[][];
   streamSingleTable?: (onRow: (row: CellValue[]) => void) => void;
+  streamTuples?: (onTuple: (tuple: RowTuple) => void) => void;
 }
 
 export interface ProjectedEntry {
@@ -116,6 +133,7 @@ export interface EngineContext {
   tableRowCountCache: Map<string, number>;
   tableIndexMap: Map<string, Map<string, number>> | null;
   pkIndexCache: Map<string, PkIndexEntry | null>;
+  secondaryIndexCache: Map<string, Map<string, SecondaryIndexEntry>>;
   schemaVersion: number;
   onRowChange?: (
     op: 'insert' | 'update' | 'delete',

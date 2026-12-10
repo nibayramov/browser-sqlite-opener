@@ -13,11 +13,13 @@ import {
   evalExpr,
   resolveColumnRef,
   resolveOrderCollation,
+  splitAndConjuncts,
   type SubqueryExecutor,
 } from '../eval/expressions';
 import { collectWinNodes, evaluateWindowNodes, hasWindowFunc, type WinExprNode } from '../eval/windows';
 import { executeAggregatedSelect } from './aggregateExecutor';
 import { readTablePageFast, sortTablePageFast } from './fastPagination';
+import { tryMatchCachedTableIndex } from './secondaryIndex';
 import type { EngineContext, ExternalKeyFilter, ProjectedEntry } from './types';
 
 function serializeRowKey(r: CellValue[]): string {
@@ -387,7 +389,51 @@ export function executeSelectCore(
           );
         } else {
           const tblKey = stmt.from.name.toLowerCase();
-          if (!ctx.tableCache.has(tblKey) && !ctx.projectedTableCache.has(tblKey)) {
+          const cachedData = ctx.tableCache.get(tblKey);
+          if (cachedData) {
+            const colInfos = ctx.getTableColumns(stmt.from.name);
+            const colNames = colInfos.map((c) => c.name);
+            const sortColIdx = colNames.findIndex(
+              (c) => c.toLowerCase() === orderColName.toLowerCase()
+            );
+            if (sortColIdx >= 0) {
+              const colMap = new Map<string, number>();
+              colNames.forEach((c, idx) => colMap.set(c.toLowerCase(), idx));
+              const singleSrc: CompiledSource[] = [
+                {
+                  tableName: stmt.from.name,
+                  alias: (stmt.from.alias ?? stmt.from.name).toLowerCase(),
+                  columns: colNames,
+                  colMap,
+                },
+              ];
+              const idxMatch = tryMatchCachedTableIndex(
+                ctx,
+                stmt.from.name,
+                cachedData,
+                colInfos,
+                splitAndConjuncts(stmt.where),
+                singleSrc,
+                execSubqueryTop,
+                sortColIdx
+              );
+              if (idxMatch && idxMatch.coveredAll) {
+                const total = Math.max(0, idxMatch.hi - idxMatch.lo);
+                const take = Math.max(0, Math.min(limit, total - offset));
+                const rows = new Array<CellValue[]>(take);
+                const rIdx = idxMatch.slice.rowIndices;
+                const srcRows = cachedData.rows;
+                if (stmt.orderBy[0].direction === 'DESC') {
+                  const startPos = idxMatch.hi - 1 - offset;
+                  for (let i = 0; i < take; i++) rows[i] = srcRows[rIdx[startPos - i]];
+                } else {
+                  const startPos = idxMatch.lo + offset;
+                  for (let i = 0; i < take; i++) rows[i] = srcRows[rIdx[startPos + i]];
+                }
+                fastSort = { columns: colNames, rows };
+              }
+            }
+          } else if (!ctx.projectedTableCache.has(tblKey)) {
             const master = ctx.masterRows.find(
               (r) => r.type === 'table' && r.name.toLowerCase() === tblKey
             );
@@ -639,7 +685,7 @@ export function executeSelectCore(
     executeSelect(ctx, q, start, nextOuterScope ?? outerScope);
   execSubquery.resolveSourceCols = resolveSourceCols;
   const prepared = ctx.prepareSelectTuples(stmt, execSubquery, externalKeyFilters, undefined, outerScope);
-  const { sources, expandedItems, needsAggregation, singleTableRows, streamSingleTable } = prepared;
+  const { sources, expandedItems, needsAggregation, singleTableRows, streamSingleTable, streamTuples } = prepared;
   let tuples = prepared.tuples;
 
   const outputAliases = new Map<string, number>();
@@ -669,6 +715,7 @@ export function executeSelectCore(
       tuples,
       singleTableRows,
       streamSingleTable,
+      streamTuples,
       winNodes,
       hasWindows,
       winSlotMap,

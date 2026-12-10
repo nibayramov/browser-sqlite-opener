@@ -28,6 +28,12 @@ export interface JoinExecutionParams {
   initialTuples: RowTuple[];
   execSubquery: SubqueryExecutor;
   outerScope?: RowScope;
+  allowStreamFinal?: boolean;
+}
+
+export interface JoinExecutionResult {
+  tuples: RowTuple[];
+  streamTuples?: (onTuple: (tuple: RowTuple) => void) => void;
 }
 
 /**
@@ -112,7 +118,7 @@ function orderInnerJoins(
  * Executes ordered joins using fused B-Tree scan-probe, index nested-loop join,
  * smaller-side / unique-right hash joins, or nested-loop fallback for non-equijoins.
  */
-export function executeJoins(params: JoinExecutionParams): RowTuple[] {
+export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
   const {
     ctx,
     joins,
@@ -125,6 +131,7 @@ export function executeJoins(params: JoinExecutionParams): RowTuple[] {
     loadSourceRows,
     execSubquery,
     outerScope,
+    allowStreamFinal,
   } = params;
 
   const totalSources = sources.length;
@@ -348,6 +355,59 @@ export function executeJoins(params: JoinExecutionParams): RowTuple[] {
           if (indexJoinedTuples !== null) {
             tuples = indexJoinedTuples;
             continue;
+          }
+
+          if (allowStreamFinal && ordIdx === joinOrder.length - 1) {
+            const mLeft = multiLeft;
+            const streamTuples = (onTuple: (tuple: RowTuple) => void) => {
+              const tmpTuple = new Array<CellValue[] | null>(totalSources);
+              scanTableRowsDirect(
+                ctx.rawBytes,
+                ctx.header,
+                rightMaster.rootpage,
+                colCount,
+                rowidAliasIdx,
+                (rowBuf) => {
+                  if (extraFilters) {
+                    for (let f = 0; f < extraFilters.length; f++) {
+                      if (!extraFilters[f].allowedKeys.has(rowBuf[extraFilters[f].colIdx])) return;
+                    }
+                  }
+                  const k = rowBuf[hashRightColIdx];
+                  if (k === null) return;
+                  if (mLeft === null) {
+                    const lt = uniqueLeft.get(k);
+                    if (lt === undefined) return;
+                    for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                    tmpTuple[rightSrcIdx] = rowBuf;
+                    onTuple(tmpTuple);
+                  } else {
+                    const matches = mLeft.get(k);
+                    if (matches !== undefined) {
+                      for (let m = 0; m < matches.length; m++) {
+                        const lt = matches[m];
+                        for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                        tmpTuple[rightSrcIdx] = rowBuf;
+                        onTuple(tmpTuple);
+                      }
+                    } else {
+                      const lt = uniqueLeft.get(k);
+                      if (lt !== undefined) {
+                        for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                        tmpTuple[rightSrcIdx] = rowBuf;
+                        onTuple(tmpTuple);
+                      }
+                    }
+                  }
+                },
+                colMask,
+                maxNeededCol,
+                primaryFCol,
+                primaryFSet,
+                false
+              );
+            };
+            return { tuples: [], streamTuples };
           }
 
           let streamedTuples: RowTuple[];
@@ -728,5 +788,5 @@ export function executeJoins(params: JoinExecutionParams): RowTuple[] {
     if (tuples.length === 0 && (join.type === 'INNER' || join.type === 'CROSS')) break;
   }
 
-  return tuples;
+  return { tuples };
 }

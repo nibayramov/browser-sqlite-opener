@@ -20,6 +20,7 @@ import {
 } from '../eval/expressions';
 import { getOrBuildPkIndex } from './constraintsEnforcer';
 import { executeJoins, type LoadedSourceRows } from './joinExecutor';
+import { tryMatchCachedTableIndex } from './secondaryIndex';
 import type { EngineContext, ExternalKeyFilter, PreparedSelectTuples } from './types';
 import { readViewFiltered } from './viewPlanner';
 
@@ -440,6 +441,40 @@ export function prepareSelectTuples(
 
     if (cachedRows !== null) {
       const extFilters = externalKeyFilters?.get(0);
+      if (fullCached && stmt.where && !extFilters) {
+        const cols = ctx.getTableColumns(baseName);
+        const idxMatch = tryMatchCachedTableIndex(
+          ctx,
+          baseName,
+          fullCached,
+          cols,
+          splitAndConjuncts(stmt.where),
+          sources,
+          execSubquery
+        );
+        if (idxMatch) {
+          const rowsRef = fullCached.rows;
+          const rowIndices = idxMatch.slice.rowIndices;
+          const lo = idxMatch.lo;
+          const hi = idxMatch.hi;
+          if (idxMatch.coveredAll) {
+            const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
+              for (let i = lo; i < hi; i++) onRow(rowsRef[rowIndices[i]]);
+            };
+            return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+          }
+          const whereFn = compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope);
+          const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
+            const tmpTuple: RowTuple = [null];
+            for (let i = lo; i < hi; i++) {
+              const row = rowsRef[rowIndices[i]];
+              tmpTuple[0] = row;
+              if (isTruthy(whereFn(tmpTuple))) onRow(row);
+            }
+          };
+          return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+        }
+      }
       const whereFn = stmt.where
         ? compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope)
         : null;
@@ -855,11 +890,12 @@ export function prepareSelectTuples(
       }
     }
 
+    let indexCoveredAll = false;
     if (rawRows === null && ctx.tableCache.has(srcKey)) {
+      const cachedData = ctx.tableCache.get(srcKey)!;
+      const cols = ctx.getTableColumns(srcName);
       const litFlt = extractLiteralFilter(srcIdx, exprs);
       if (litFlt && litFlt.lookupSet.size > 0 && litFlt.lookupSet.size <= 64) {
-        const cachedData = ctx.tableCache.get(srcKey)!;
-        const cols = ctx.getTableColumns(srcName);
         const pkIdx = getOrBuildPkIndex(ctx, srcName, cols, cachedData);
         if (pkIdx && pkIdx.colIdx === litFlt.colIdx) {
           const found: CellValue[][] = [];
@@ -882,13 +918,37 @@ export function prepareSelectTuples(
           totalSourceRows = cachedData.rows.length;
         }
       }
+      if (rawRows === null) {
+        const idxMatch = tryMatchCachedTableIndex(
+          ctx,
+          srcName,
+          cachedData,
+          cols,
+          exprs,
+          [sources[srcIdx]],
+          execSubquery
+        );
+        if (idxMatch) {
+          const count = Math.max(0, idxMatch.hi - idxMatch.lo);
+          const found = new Array<CellValue[]>(count);
+          const rIdx = idxMatch.slice.rowIndices;
+          const srcRows = cachedData.rows;
+          const lo = idxMatch.lo;
+          for (let k = 0; k < count; k++) {
+            found[k] = srcRows[rIdx[lo + k]];
+          }
+          rawRows = found;
+          totalSourceRows = srcRows.length;
+          indexCoveredAll = idxMatch.coveredAll;
+        }
+      }
     }
 
     if (rawRows === null) {
       rawRows = ctx.readTableRowsForQuery(srcName, neededSet);
       totalSourceRows = rawRows.length;
     }
-    const filtered = applySingleSourcePredicates(srcIdx, rawRows, exprs);
+    const filtered = indexCoveredAll ? rawRows : applySingleSourcePredicates(srcIdx, rawRows, exprs);
     prefilteredRows.set(srcIdx, filtered);
     if (filtered.length < totalSourceRows * 0.5) {
       prefilteredSelective.add(srcIdx);
@@ -1204,23 +1264,44 @@ export function prepareSelectTuples(
       initialTuples[i] = t;
     }
 
-    tuples =
-      stmt.joins.length > 0
-        ? executeJoins({
-            ctx,
-            joins: stmt.joins,
-            joinOnExprs,
-            sources,
-            tableRefs,
-            prefilteredRows,
-            sourceKeyFilters,
-            neededColsBySource,
-            loadSourceRows,
-            initialTuples,
-            execSubquery,
-            outerScope,
-          })
-        : initialTuples;
+    if (stmt.joins.length > 0) {
+      const joinRes = executeJoins({
+        ctx,
+        joins: stmt.joins,
+        joinOnExprs,
+        sources,
+        tableRefs,
+        prefilteredRows,
+        sourceKeyFilters,
+        neededColsBySource,
+        loadSourceRows,
+        initialTuples,
+        execSubquery,
+        outerScope,
+        allowStreamFinal: needsAggregation,
+      });
+      if (joinRes.streamTuples) {
+        let streamTuples = joinRes.streamTuples;
+        if (residualWhere.length > 0) {
+          const predFns = residualWhere.map((e) =>
+            compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+          );
+          const rawStream = streamTuples;
+          streamTuples = (onTuple) => {
+            rawStream((t) => {
+              for (let p = 0; p < predFns.length; p++) {
+                if (!isTruthy(predFns[p](t))) return;
+              }
+              onTuple(t);
+            });
+          };
+        }
+        return { sources, expandedItems, needsAggregation, tuples: [], streamTuples };
+      }
+      tuples = joinRes.tuples;
+    } else {
+      tuples = initialTuples;
+    }
 
     if (residualWhere.length > 0 && tuples.length > 0) {
       const predFns = residualWhere.map((e) =>

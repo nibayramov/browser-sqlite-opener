@@ -94,6 +94,7 @@ import type {
   LazyViewPlan,
   PkIndexEntry,
   PreparedSelectTuples,
+  SecondaryIndexEntry,
   SavepointEntry,
   StreamingJoinViewPlan,
 } from './types';
@@ -264,6 +265,7 @@ export class Database implements EngineContext, Disposable {
   tableRowCountCache = new Map<string, number>();
   tableIndexMap: Map<string, Map<string, number>> | null = null;
   pkIndexCache = new Map<string, PkIndexEntry | null>();
+  secondaryIndexCache = new Map<string, Map<string, SecondaryIndexEntry>>();
   schemaVersion = 0;
   onRowChange?: (
     op: 'insert' | 'update' | 'delete',
@@ -564,6 +566,7 @@ export class Database implements EngineContext, Disposable {
     this.fullRebuildTables.add(key);
     this.patchedTableRows.delete(key);
     this.tablePageLayouts.delete(key);
+    this.secondaryIndexCache.delete(key);
     this._isDirty = true;
     this.invalidateDerivedCaches();
   }
@@ -575,6 +578,7 @@ export class Database implements EngineContext, Disposable {
   ): void {
     const key = tableName.toLowerCase();
     this.dirtyTables.add(key);
+    this.secondaryIndexCache.delete(key);
     this._isDirty = true;
     this.invalidateDerivedCaches();
 
@@ -624,6 +628,7 @@ export class Database implements EngineContext, Disposable {
 
   markSchemaDirty(): void {
     this.schemaDirty = true;
+    this.secondaryIndexCache.clear();
     this.isDirty = true;
   }
 
@@ -1993,6 +1998,7 @@ export class Database implements EngineContext, Disposable {
     this.tableRowCountCache.clear();
     this.tableIndexMap = null;
     this.pkIndexCache.clear();
+    this.secondaryIndexCache.clear();
     this.schemaVersion++;
   }
 

@@ -1,6 +1,6 @@
 import type { CellValue, QueryResult } from '../core/types';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { cleanFloat, compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
+import { bytesToHex, cleanFloat, compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
 import type { Expr, SelectStatement } from '../sql/ast';
 import { compileTupleExpr, tryCompileSingleSourceRowArith, type RowNumFn } from '../eval/compiler';
 import {
@@ -31,6 +31,7 @@ export interface AggregateExecutionParams {
   tuples: RowTuple[];
   singleTableRows?: CellValue[][];
   streamSingleTable?: (onRow: (row: CellValue[]) => void) => void;
+  streamTuples?: (onTuple: (tuple: RowTuple) => void) => void;
   winNodes: WinExprNode[];
   hasWindows: boolean;
   winSlotMap?: Map<WinExprNode, number>;
@@ -49,7 +50,7 @@ interface AggState {
   hasVal: boolean;
   min: CellValue;
   max: CellValue;
-  distinctSet?: Set<string>;
+  distinctSet?: Set<CellValue>;
   parts?: string[];
   sep?: string;
   customAcc?: any;
@@ -73,6 +74,7 @@ export function executeAggregatedSelect(
     tuples,
     singleTableRows,
     streamSingleTable,
+    streamTuples,
     winNodes,
     hasWindows,
     winSlotMap,
@@ -80,6 +82,7 @@ export function executeAggregatedSelect(
     outerScope,
   } = params;
 
+  const cloneRepTuple = (t: RowTuple): RowTuple => t.map((r) => (r ? r.slice() : null));
   const projected: ProjectedEntry[] = [];
 
   // Collect all aggregate nodes across SELECT items, HAVING, and ORDER BY
@@ -132,7 +135,7 @@ export function executeAggregatedSelect(
         hasVal: false,
         min: null,
         max: null,
-        distinctSet: node.distinct ? new Set<string>() : undefined,
+        distinctSet: node.distinct ? new Set<CellValue>() : undefined,
         parts: !customEntry && node.name === 'GROUP_CONCAT' ? [] : undefined,
         customAcc: customEntry && customReg ? initCustomAggregateState(customReg, customEntry) : undefined,
       };
@@ -167,7 +170,7 @@ export function executeAggregatedSelect(
       const v = argFn ? argFn(tuple) : null;
       if (v === null) continue;
       if (st.distinctSet) {
-        const key = String(v);
+        const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
         if (st.distinctSet.has(key)) continue;
         st.distinctSet.add(key);
       }
@@ -520,6 +523,82 @@ export function executeAggregatedSelect(
           }
         }
       }
+    } else if (streamTuples !== undefined) {
+      streamTuples((t) => {
+        const rawK =
+          gSrcIdx >= 0
+            ? t[gSrcIdx] !== null
+              ? t[gSrcIdx]![gColIdx]
+              : null
+            : gFn!(t);
+        const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
+        let gIdx: number;
+        if (hasLast && k === lastKey) {
+          gIdx = lastGroupIdx;
+        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < 4096) {
+          const existing = intGroupIdx[k];
+          gIdx = existing >= 0 ? existing : allocGroupSlot(cloneRepTuple(t), k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
+        } else {
+          const existing = groupMap.get(k);
+          gIdx = existing !== undefined ? existing : allocGroupSlot(cloneRepTuple(t), k);
+          hasLast = true;
+          lastKey = k;
+          lastGroupIdx = gIdx;
+        }
+        for (let a = 0; a < numAggs; a++) {
+          const kind = aggKinds[a];
+          if (kind === 0) {
+            aggCounts[a][gIdx]++;
+            continue;
+          }
+          const sIdx = argSrcIdxs[a];
+          const rFn = argRowFns[a];
+          const cIdx = argColIdxs[a];
+          let v: CellValue;
+          if (rFn !== null && sIdx >= 0) {
+            const r = t[sIdx];
+            v = r !== null ? rFn(r) : null;
+          } else if (cIdx >= 0 && sIdx >= 0) {
+            const r = t[sIdx];
+            v = r !== null ? r[cIdx] : null;
+          } else {
+            v = aggArgFns[a]!(t);
+          }
+          if (v === null) continue;
+          aggCounts[a][gIdx]++;
+          if (kind === 2 || kind === 3) {
+            const x = typeof v === 'number' ? v : toSqliteNumber(v);
+            const s = aggSums[a][gIdx];
+            const sumT = s + x;
+            if (Number.isFinite(sumT)) {
+              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+            }
+            aggSums[a][gIdx] = sumT;
+            aggHasVal[a][gIdx] = 1;
+          } else if (kind === 4) {
+            const cur = aggMins[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+            ) {
+              aggMins[a][gIdx] = v;
+              aggHasVal[a][gIdx] = 1;
+            }
+          } else if (kind === 5) {
+            const cur = aggMaxs[a][gIdx];
+            if (
+              !aggHasVal[a][gIdx] ||
+              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+            ) {
+              aggMaxs[a][gIdx] = v;
+              aggHasVal[a][gIdx] = 1;
+            }
+          }
+        }
+      });
     } else {
       const nTuples = tuples.length;
       for (let i = 0; i < nTuples; i++) {
@@ -673,6 +752,7 @@ export function executeAggregatedSelect(
     if (stmt.groupBy.length === 0) {
       const states = createAggStates();
       let firstRepRow: CellValue[] | null = null;
+      let firstRepTuple: RowTuple | null = null;
       if (streamSingleTable !== undefined) {
         if (isFastSingleSum && (fastSumColIdx >= 0 || fastSumRowFn !== null)) {
           const st0 = states[0];
@@ -695,6 +775,31 @@ export function executeAggregatedSelect(
             if (firstRepRow === null) firstRepRow = row.slice();
             tmpTuple[0] = row;
             updateAggStates(states, tmpTuple);
+          });
+        }
+      } else if (streamTuples !== undefined) {
+        if (isFastSingleSum && (fastSumColIdx >= 0 || fastSumRowFn !== null)) {
+          const st0 = states[0];
+          streamTuples((t) => {
+            if (firstRepTuple === null) firstRepTuple = cloneRepTuple(t);
+            const row = t[fastSumSrcIdx];
+            if (row === null) return;
+            const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
+            if (v !== null) {
+              const x = typeof v === 'number' ? v : toSqliteNumber(v);
+              const s = st0.sum;
+              const sumT = s + x;
+              if (Number.isFinite(sumT)) {
+                st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+              }
+              st0.sum = sumT;
+              st0.hasVal = true;
+            }
+          });
+        } else {
+          streamTuples((t) => {
+            if (firstRepTuple === null) firstRepTuple = cloneRepTuple(t);
+            updateAggStates(states, t);
           });
         }
       } else if (isFastSingleSum && (fastSumColIdx >= 0 || fastSumRowFn !== null)) {
@@ -725,11 +830,13 @@ export function executeAggregatedSelect(
         repTuple:
           streamSingleTable !== undefined
             ? [firstRepRow]
-            : singleTableRows !== undefined
-              ? singleTableRows[0]
-                ? [singleTableRows[0]]
-                : [null]
-              : (tuples[0] ?? new Array(sources.length).fill(null)),
+            : streamTuples !== undefined
+              ? (firstRepTuple ?? new Array(sources.length).fill(null))
+              : singleTableRows !== undefined
+                ? singleTableRows[0]
+                  ? [singleTableRows[0]]
+                  : [null]
+                : (tuples[0] ?? new Array(sources.length).fill(null)),
         states,
       });
     } else if (stmt.groupBy.length === 1) {
@@ -772,6 +879,31 @@ export function executeAggregatedSelect(
             lastBucket = bucket;
           }
           updateAggStates(bucket!.states, tmpTuple);
+        });
+      } else if (streamTuples !== undefined) {
+        streamTuples((t) => {
+          const rawK =
+            gSrcIdx >= 0
+              ? t[gSrcIdx] !== null
+                ? t[gSrcIdx]![gColIdx]
+                : null
+              : gFn!(t);
+          const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
+          let bucket: GroupBucket | undefined;
+          if (hasLast && k === lastKey) {
+            bucket = lastBucket;
+          } else {
+            bucket = groupMap.get(k);
+            if (!bucket) {
+              bucket = { repTuple: cloneRepTuple(t), states: createAggStates() };
+              groupMap.set(k, bucket);
+              groupBuckets.push(bucket);
+            }
+            hasLast = true;
+            lastKey = k;
+            lastBucket = bucket;
+          }
+          updateAggStates(bucket!.states, t);
         });
       } else {
         for (let i = 0; i < rowCount; i++) {
@@ -830,7 +962,7 @@ export function executeAggregatedSelect(
         let bucket = curMap.get(lastKey) as GroupBucket | undefined;
         if (!bucket) {
           const rep = cloneRep
-            ? [t[0] ? t[0].slice() : null]
+            ? cloneRepTuple(t)
             : singleTableRows !== undefined
               ? [t[0]]
               : t;
@@ -868,6 +1000,10 @@ export function executeAggregatedSelect(
         streamSingleTable((row) => {
           tmpTuple[0] = row;
           processMultiGroup(tmpTuple, true);
+        });
+      } else if (streamTuples !== undefined) {
+        streamTuples((t) => {
+          processMultiGroup(t, true);
         });
       } else {
         for (let i = 0; i < rowCount; i++) {

@@ -616,6 +616,305 @@ custom50k.close();
   customAn.close();
 }
 
+// ============================================================================
+// 5. SECONDARY INDEX RANGE SCANS (50k rows, numeric + composite indexes)
+// ============================================================================
+{
+  const bunIdx = new BunSqlite(':memory:');
+  bunIdx.exec(schemaBenchSql);
+  bunIdx.exec('BEGIN');
+  for (const s of batch50kSqls) bunIdx.exec(s);
+  bunIdx.exec('COMMIT');
+
+  const customIdx = new Database(':memory:');
+  customIdx.exec(schemaBenchSql);
+  customIdx.exec('BEGIN');
+  for (const s of batch50kSqls) customIdx.exec(s);
+  customIdx.exec('COMMIT');
+
+  // 5a. CREATE INDEX on 50k rows (single-column + composite)
+  {
+    const bRes = timeIt(
+      () => {
+        bunIdx.exec('DROP INDEX IF EXISTS idx_bench_score');
+        bunIdx.exec('DROP INDEX IF EXISTS idx_bench_cat_score');
+        bunIdx.exec('CREATE INDEX idx_bench_score ON bench(score)');
+        bunIdx.exec('CREATE INDEX idx_bench_cat_score ON bench(cat, score)');
+        return 2;
+      },
+      1,
+      3
+    );
+    const cRes = timeIt(
+      () => {
+        customIdx.exec('DROP INDEX IF EXISTS idx_bench_score');
+        customIdx.exec('DROP INDEX IF EXISTS idx_bench_cat_score');
+        customIdx.exec('CREATE INDEX idx_bench_score ON bench(score)');
+        customIdx.exec('CREATE INDEX idx_bench_cat_score ON bench(cat, score)');
+        return 2;
+      },
+      1,
+      3
+    );
+    record('Index Scan', 'CREATE 2 secondary indexes on 50k rows', bRes.ms, cRes.ms, 3, 50_000, true);
+  }
+
+  function benchIndexQuery(name: string, sql: string, iters = 5, warmup = 1) {
+    const bRes = timeIt(() => bunIdx.query(sql).values(), warmup, iters);
+    const cRes = timeIt(() => customIdx.query(sql).values(), warmup, iters);
+    const bv = bRes.lastResult as unknown[][];
+    const cv = cRes.lastResult as unknown[][];
+    record('Index Scan', name, bRes.ms, cRes.ms, iters, bv.length, bv.length === cv.length);
+  }
+
+  // 5b. Selective numeric range scan (~2% of 50k = ~1,000 rows)
+  benchIndexQuery(
+    'Range scan selective (score BETWEEN 200..220)',
+    'SELECT id, score FROM bench WHERE score BETWEEN 200 AND 220',
+    7
+  );
+
+  // 5c. Moderate numeric range scan (~10% of 50k = ~5,000 rows)
+  benchIndexQuery(
+    'Range scan moderate (score >= 900 AND <= 1000)',
+    'SELECT id, cat, score FROM bench WHERE score >= 900 AND score <= 1000',
+    5
+  );
+
+  // 5d. Composite index equality + range scan (~4% of 50k = ~2,000 rows)
+  benchIndexQuery(
+    'Composite index (cat=alpha & score 100..300)',
+    "SELECT id, score FROM bench WHERE cat = 'alpha' AND score BETWEEN 100 AND 300",
+    7
+  );
+
+  // 5e. Range scan aggregate (50% of 50k = ~25,000 rows)
+  benchIndexQuery(
+    'Range scan COUNT/SUM (score BETWEEN 250..750)',
+    'SELECT COUNT(*), ROUND(SUM(score), 2) FROM bench WHERE score BETWEEN 250 AND 750',
+    5
+  );
+
+  // 5f. Index-ordered Top-K range scan
+  benchIndexQuery(
+    'Index-ordered Top-K (score >= 500 ORDER LIMIT)',
+    'SELECT id, score FROM bench WHERE score >= 500 ORDER BY score ASC LIMIT 50',
+    10
+  );
+
+  // 5g. 200 parameterized narrow range scans via prepared statement
+  {
+    const ranges = Array.from({ length: 200 }, (_, i) => {
+      const lo = (i * 4.7) % 990;
+      return [lo, lo + 5] as const;
+    });
+    const bStmt = bunIdx.prepare('SELECT id, score FROM bench WHERE score BETWEEN ? AND ?');
+    const cStmt = customIdx.prepare('SELECT id, score FROM bench WHERE score BETWEEN ? AND ?');
+
+    const bRes = timeIt(
+      () => {
+        let total = 0;
+        for (const [lo, hi] of ranges) total += bStmt.values(lo, hi).length;
+        return total;
+      },
+      1,
+      3
+    );
+    const cRes = timeIt(
+      () => {
+        let total = 0;
+        for (const [lo, hi] of ranges) total += cStmt.values(lo, hi).length;
+        return total;
+      },
+      1,
+      3
+    );
+    record(
+      'Index Scan',
+      '200 prepared narrow range scans (width=5)',
+      bRes.ms,
+      cRes.ms,
+      3,
+      Number(bRes.lastResult),
+      bRes.lastResult === cRes.lastResult
+    );
+  }
+
+  bunIdx.close();
+  customIdx.close();
+}
+
+// ============================================================================
+// 6. PEAK HEAP MEMORY USAGE (JS heapUsed peak/retained & RSS delta)
+// ============================================================================
+interface MemBenchResult {
+  name: string;
+  bunPeakHeapMB: number;
+  customPeakHeapMB: number;
+  bunRetainedHeapMB: number;
+  customRetainedHeapMB: number;
+  bunRssDeltaMB: number;
+  customRssDeltaMB: number;
+}
+
+const memResults: MemBenchResult[] = [];
+const MB = 1024 * 1024;
+
+function totalHeapBytes(m: NodeJS.MemoryUsage): number {
+  return m.heapUsed + m.external;
+}
+
+function measureMemory(
+  fn: () => { hold: unknown; cleanup: () => void }
+): { peakHeapMB: number; retainedHeapMB: number; rssDeltaMB: number } {
+  // Settle GC twice before taking baseline
+  Bun.gc(true);
+  Bun.gc(true);
+  const base = process.memoryUsage();
+  const baseTotal = totalHeapBytes(base);
+
+  const ctx = fn();
+  const afterPeak = process.memoryUsage();
+
+  // Force GC while holding the DB / results to measure retained footprint
+  // (JSC also refreshes exact heapUsed/external accounting on GC)
+  Bun.gc(true);
+  const afterRetained = process.memoryUsage();
+
+  const peakTotal = Math.max(totalHeapBytes(afterPeak), totalHeapBytes(afterRetained));
+  const peakHeapMB = Math.max(0, (peakTotal - baseTotal) / MB);
+  const retainedHeapMB = Math.max(0, (totalHeapBytes(afterRetained) - baseTotal) / MB);
+  const rssDeltaMB = Math.max(0, (Math.max(afterPeak.rss, afterRetained.rss) - base.rss) / MB);
+
+  // Reference ctx.hold so it cannot be collected before the retained sample
+  void ctx.hold;
+  ctx.cleanup();
+  Bun.gc(true);
+
+  return { peakHeapMB, retainedHeapMB, rssDeltaMB };
+}
+
+function recordMemory(
+  name: string,
+  bunFn: () => { hold: unknown; cleanup: () => void },
+  customFn: () => { hold: unknown; cleanup: () => void }
+) {
+  const b = measureMemory(bunFn);
+  const c = measureMemory(customFn);
+  memResults.push({
+    name,
+    bunPeakHeapMB: b.peakHeapMB,
+    customPeakHeapMB: c.peakHeapMB,
+    bunRetainedHeapMB: b.retainedHeapMB,
+    customRetainedHeapMB: c.retainedHeapMB,
+    bunRssDeltaMB: b.rssDeltaMB,
+    customRssDeltaMB: c.rssDeltaMB,
+  });
+  console.log(
+    `[Memory] ${name.padEnd(46)} | peak heap bun: ${b.peakHeapMB.toFixed(2).padStart(6)} MB | custom: ${c.peakHeapMB
+      .toFixed(2)
+      .padStart(6)} MB | retained bun: ${b.retainedHeapMB.toFixed(2).padStart(6)} MB | custom: ${c.retainedHeapMB
+      .toFixed(2)
+      .padStart(6)} MB | rssΔ bun: ${b.rssDeltaMB.toFixed(1).padStart(5)} MB / custom: ${c.rssDeltaMB
+      .toFixed(1)
+      .padStart(5)} MB`
+  );
+}
+
+console.log('\n--- Running Peak Heap Memory Benchmarks ---\n');
+
+// 6a. Open 24.7 MB Northwind DB (idle/lazy footprint)
+recordMemory(
+  'Open 24.7 MB Northwind DB (lazy open)',
+  () => {
+    const db = BunSqlite.deserialize(nwBytes);
+    return { hold: db, cleanup: () => db.close() };
+  },
+  () => {
+    const db = Database.deserialize(nwBytes);
+    return { hold: db, cleanup: () => db.close() };
+  }
+);
+
+// 6b. Open Northwind + 609k-row GROUP BY ProductID
+recordMemory(
+  'Northwind open + 609k GROUP BY ProductID',
+  () => {
+    const db = BunSqlite.deserialize(nwBytes);
+    const rows = db
+      .query(
+        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID'
+      )
+      .values();
+    return { hold: { db, rows }, cleanup: () => db.close() };
+  },
+  () => {
+    const db = Database.deserialize(nwBytes);
+    const rows = db
+      .query(
+        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID'
+      )
+      .values();
+    return { hold: { db, rows }, cleanup: () => db.close() };
+  }
+);
+
+// 6c. Open Northwind + 3-way JOIN (Customers x Orders x OD)
+recordMemory(
+  'Northwind open + 3-way JOIN + GROUP BY',
+  () => {
+    const db = BunSqlite.deserialize(nwBytes);
+    const rows = db
+      .query(
+        `SELECT c.Country, COUNT(DISTINCT o.OrderID) AS orders, ROUND(SUM(od.UnitPrice * od.Quantity), 2) AS rev
+         FROM Customers c
+         INNER JOIN Orders o ON c.CustomerID = o.CustomerID
+         INNER JOIN "Order Details" od ON o.OrderID = od.OrderID
+         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`
+      )
+      .values();
+    return { hold: { db, rows }, cleanup: () => db.close() };
+  },
+  () => {
+    const db = Database.deserialize(nwBytes);
+    const rows = db
+      .query(
+        `SELECT c.Country, COUNT(DISTINCT o.OrderID) AS orders, ROUND(SUM(od.UnitPrice * od.Quantity), 2) AS rev
+         FROM Customers c
+         INNER JOIN Orders o ON c.CustomerID = o.CustomerID
+         INNER JOIN "Order Details" od ON o.OrderID = od.OrderID
+         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`
+      )
+      .values();
+    return { hold: { db, rows }, cleanup: () => db.close() };
+  }
+);
+
+// 6d. Build 50k-row synthetic DB + 2 secondary indexes
+recordMemory(
+  'Build 50k-row DB + 2 secondary indexes',
+  () => {
+    const db = new BunSqlite(':memory:');
+    db.exec(schemaBenchSql);
+    db.exec('BEGIN');
+    for (const s of batch50kSqls) db.exec(s);
+    db.exec('COMMIT');
+    db.exec('CREATE INDEX idx_bench_score ON bench(score)');
+    db.exec('CREATE INDEX idx_bench_cat_score ON bench(cat, score)');
+    return { hold: db, cleanup: () => db.close() };
+  },
+  () => {
+    const db = new Database(':memory:');
+    db.exec(schemaBenchSql);
+    db.exec('BEGIN');
+    for (const s of batch50kSqls) db.exec(s);
+    db.exec('COMMIT');
+    db.exec('CREATE INDEX idx_bench_score ON bench(score)');
+    db.exec('CREATE INDEX idx_bench_cat_score ON bench(cat, score)');
+    return { hold: db, cleanup: () => db.close() };
+  }
+);
+
 // Summary stats
 console.log('\n=== SUMMARY ===');
 const slowerRatios = results.map((r) => r.ratio).filter((r) => r > 0);
@@ -628,3 +927,9 @@ console.log(`Total benchmarks: ${results.length} | All row counts matched: ${all
 console.log(`Geometric mean ratio (custom / bun:sqlite): ${geoMean.toFixed(1)}x`);
 console.log(`Best case for custom:  ${fastest.name} (${fastest.ratio.toFixed(2)}x)`);
 console.log(`Worst case for custom: ${slowest.name} (${slowest.ratio.toFixed(1)}x)`);
+
+const maxBunPeakHeap = Math.max(...memResults.map((m) => m.bunPeakHeapMB));
+const maxCustomPeakHeap = Math.max(...memResults.map((m) => m.customPeakHeapMB));
+console.log(
+  `Peak JS heap delta across memory suite: bun:sqlite=${maxBunPeakHeap.toFixed(2)} MB | custom=${maxCustomPeakHeap.toFixed(2)} MB`
+);

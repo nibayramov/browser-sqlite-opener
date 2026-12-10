@@ -54,6 +54,7 @@ export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): voi
   ctx.columnsCache.clear();
   ctx.constraintsCache.clear();
   ctx.pkIndexCache.clear();
+  ctx.secondaryIndexCache.clear();
   ctx.viewCache.clear();
   ctx.lazyViewCache.clear();
   ctx.streamingJoinViewCache.clear();

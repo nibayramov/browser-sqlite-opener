@@ -16,7 +16,8 @@ import { bindSqlParams, scanSqlParams, type ParsedSqlParams } from '../sql/param
 import { SqlParser } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
 import { getOrBuildPkIndex, getTableConstraints } from './constraintsEnforcer';
-import type { EngineContext, PkIndexEntry } from './types';
+import { getOrBuildSingleColIndex, lookupSliceRange } from './secondaryIndex';
+import type { EngineContext, PkIndexEntry, SecondaryIndexEntry } from './types';
 
 export interface StatementHost {
   readonly isClosed: boolean;
@@ -66,7 +67,29 @@ interface FastPkSelectPlan {
   paramSlots: ParamSlot[];
 }
 
-type PreparedFastPlan = FastInsertPlan | FastPkSelectPlan;
+interface FastRangeSelectPlan {
+  kind: 'rangeSelect';
+  schemaVersion: number;
+  tblKey: string;
+  data: TableData;
+  secIdx: SecondaryIndexEntry;
+  minSlotIdx: number;
+  minStatic: CellValue;
+  minInc: boolean;
+  hasMin: boolean;
+  maxSlotIdx: number;
+  maxStatic: CellValue;
+  maxInc: boolean;
+  hasMax: boolean;
+  orderDesc: boolean;
+  limit: number;
+  offset: number;
+  projColIndices: number[];
+  projColNames: string[];
+  paramSlots: ParamSlot[];
+}
+
+type PreparedFastPlan = FastInsertPlan | FastPkSelectPlan | FastRangeSelectPlan;
 
 const PARAM_SENTINEL_PREFIX = '__SQLITE_P_';
 const PARAM_SENTINEL_SUFFIX = '__';
@@ -413,6 +436,14 @@ export class Statement<
           if (ctx.pkIndexCache.get(this.fastPlan.tblKey) === this.fastPlan.pkIdx) {
             return this.fastPlan;
           }
+        } else if (this.fastPlan.kind === 'rangeSelect') {
+          if (
+            ctx.secondaryIndexCache.get(this.fastPlan.tblKey)?.get(this.fastPlan.secIdx.name) ===
+              this.fastPlan.secIdx &&
+            this.fastPlan.secIdx.rowCount === this.fastPlan.data.rows.length
+          ) {
+            return this.fastPlan;
+          }
         } else if (this.fastPlan.kind === 'insert') {
           if (
             this.fastPlan.pkIdx === null ||
@@ -437,7 +468,8 @@ export class Statement<
       return this.fastPlan;
     }
     if (stmt.kind === 'select') {
-      this.fastPlan = this.tryBuildFastPkSelectPlan(ctx, stmt);
+      this.fastPlan =
+        this.tryBuildFastPkSelectPlan(ctx, stmt) ?? this.tryBuildFastRangeSelectPlan(ctx, stmt);
       return this.fastPlan;
     }
     return null;
@@ -690,6 +722,187 @@ export class Statement<
     return { ok: true, row: ri !== undefined ? plan.data.rows[ri] : null };
   }
 
+  private tryBuildFastRangeSelectPlan(
+    ctx: EngineContext,
+    stmt: SelectStatement
+  ): FastRangeSelectPlan | null {
+    if (
+      !stmt.from ||
+      stmt.from.subquery ||
+      stmt.joins.length > 0 ||
+      stmt.distinct ||
+      stmt.groupBy.length > 0 ||
+      stmt.having ||
+      stmt.orderBy.length > 1 ||
+      stmt.unions?.length ||
+      stmt.compounds?.length ||
+      stmt.ctes ||
+      stmt.valuesRows ||
+      !stmt.where
+    ) {
+      return null;
+    }
+
+    const tblName = stmt.from.name;
+    const tblKey = tblName.toLowerCase();
+    const cachedData = ctx.tableCache.get(tblKey);
+    if (!cachedData) return null;
+
+    const cols = ctx.getTableColumns(tblName);
+    const alias = (stmt.from.alias ?? tblName).toLowerCase();
+
+    const resolveSimpleCol = (expr: { kind: string; table?: string; name?: string }): number => {
+      if (expr.kind !== 'column' || !expr.name) return -1;
+      if (
+        expr.table &&
+        expr.table.toLowerCase() !== alias &&
+        expr.table.toLowerCase() !== tblKey
+      ) {
+        return -1;
+      }
+      return cols.findIndex((c) => c.name.toLowerCase() === expr.name!.toLowerCase());
+    };
+
+    let targetColIdx = -1;
+    let hasMin = false;
+    let minSlotIdx = -1;
+    let minStatic: CellValue = null;
+    let minInc = true;
+    let hasMax = false;
+    let maxSlotIdx = -1;
+    let maxStatic: CellValue = null;
+    let maxInc = true;
+
+    const w = stmt.where;
+    if (w.kind === 'between' && !w.negated && w.low.kind === 'literal' && w.high.kind === 'literal') {
+      targetColIdx = resolveSimpleCol(w.expr);
+      if (targetColIdx < 0) return null;
+      hasMin = true;
+      minSlotIdx = getSentinelSlotIndex(w.low.value);
+      minStatic = minSlotIdx >= 0 ? null : w.low.value;
+      minInc = true;
+      hasMax = true;
+      maxSlotIdx = getSentinelSlotIndex(w.high.value);
+      maxStatic = maxSlotIdx >= 0 ? null : w.high.value;
+      maxInc = true;
+    } else if (
+      w.kind === 'binary' &&
+      (w.op === '>' || w.op === '>=' || w.op === '<' || w.op === '<=')
+    ) {
+      if (w.left.kind === 'column' && w.right.kind === 'literal') {
+        targetColIdx = resolveSimpleCol(w.left);
+        if (targetColIdx < 0) return null;
+        const slot = getSentinelSlotIndex(w.right.value);
+        const isMin = w.op === '>' || w.op === '>=';
+        const inc = w.op === '>=' || w.op === '<=';
+        if (isMin) {
+          hasMin = true;
+          minSlotIdx = slot;
+          minStatic = slot >= 0 ? null : w.right.value;
+          minInc = inc;
+        } else {
+          hasMax = true;
+          maxSlotIdx = slot;
+          maxStatic = slot >= 0 ? null : w.right.value;
+          maxInc = inc;
+        }
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+
+    let orderDesc = false;
+    if (stmt.orderBy.length === 1) {
+      const ord = stmt.orderBy[0];
+      if (ord.nocase || ord.collation || ord.expr.kind !== 'column') return null;
+      const ordColIdx = resolveSimpleCol(ord.expr);
+      if (ordColIdx !== targetColIdx) return null;
+      orderDesc = ord.direction === 'DESC';
+    }
+
+    const secIdx = getOrBuildSingleColIndex(ctx, tblName, targetColIdx, cachedData, cols);
+    if (!secIdx || !secIdx.col0Slice) return null;
+
+    const projColIndices: number[] = [];
+    const projColNames: string[] = [];
+    for (let i = 0; i < stmt.items.length; i++) {
+      const it = stmt.items[i];
+      if (it.expr.kind === 'star') {
+        for (let c = 0; c < cols.length; c++) {
+          projColIndices.push(c);
+          projColNames.push(cols[c].name);
+        }
+      } else if (it.expr.kind === 'column') {
+        const ci = resolveSimpleCol(it.expr);
+        if (ci === -1) return null;
+        projColIndices.push(ci);
+        projColNames.push(it.alias ?? cols[ci].name);
+      } else {
+        return null;
+      }
+    }
+
+    return {
+      kind: 'rangeSelect',
+      schemaVersion: ctx.schemaVersion,
+      tblKey,
+      data: cachedData,
+      secIdx,
+      minSlotIdx,
+      minStatic,
+      minInc,
+      hasMin,
+      maxSlotIdx,
+      maxStatic,
+      maxInc,
+      hasMax,
+      orderDesc,
+      limit: stmt.limit !== undefined ? stmt.limit : -1,
+      offset: stmt.offset ?? 0,
+      projColIndices,
+      projColNames,
+      paramSlots: this.paramSlots,
+    };
+  }
+
+  private lookupFastRangeSlice(
+    plan: FastRangeSelectPlan,
+    params: unknown[]
+  ): { ok: boolean; lo: number; hi: number; rowIndices: Int32Array } {
+    let minVal: CellValue | null = null;
+    let maxVal: CellValue | null = null;
+    if (plan.hasMin) {
+      if (plan.minSlotIdx >= 0) {
+        const resolved = resolveFastParamValue(plan.paramSlots, plan.minSlotIdx, params);
+        if (!resolved.ok) return { ok: false, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        minVal = resolved.value;
+      } else {
+        minVal = plan.minStatic;
+      }
+      if (minVal === null || minVal === undefined) {
+        return { ok: true, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+      }
+    }
+    if (plan.hasMax) {
+      if (plan.maxSlotIdx >= 0) {
+        const resolved = resolveFastParamValue(plan.paramSlots, plan.maxSlotIdx, params);
+        if (!resolved.ok) return { ok: false, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        maxVal = resolved.value;
+      } else {
+        maxVal = plan.maxStatic;
+      }
+      if (maxVal === null || maxVal === undefined) {
+        return { ok: true, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+      }
+    }
+    const slice = plan.secIdx.col0Slice!;
+    const bounds = lookupSliceRange(slice, minVal, plan.minInc, maxVal, plan.maxInc);
+    if (!bounds) return { ok: false, lo: 0, hi: 0, rowIndices: slice.rowIndices };
+    return { ok: true, lo: bounds[0], hi: bounds[1], rowIndices: slice.rowIndices };
+  }
+
   private executeInternal(params: unknown[]): QueryResult {
     this.assertActive();
     this._cursorGeneration++;
@@ -730,6 +943,29 @@ export class Statement<
           }
           return [this.buildRowObject(plan.projColNames, projRow)];
         }
+      } else if (plan && plan.kind === 'rangeSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastRangeSlice(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          const total = Math.max(0, lookup.hi - lookup.lo);
+          const avail = Math.max(0, total - plan.offset);
+          const count = plan.limit >= 0 ? Math.min(plan.limit, avail) : avail;
+          const out = new Array<ReturnType>(count);
+          const srcRows = plan.data.rows;
+          const rIdx = lookup.rowIndices;
+          const pCols = plan.projColIndices;
+          const pNames = plan.projColNames;
+          const pLen = pCols.length;
+          for (let i = 0; i < count; i++) {
+            const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+            const row = srcRows[rIdx[pos]];
+            const projRow = new Array<CellValue>(pLen);
+            for (let c = 0; c < pLen; c++) projRow[c] = row[pCols[c]];
+            out[i] = this.buildRowObject(pNames, projRow);
+          }
+          return out;
+        }
       }
     }
     const res = this.executeInternal(params);
@@ -758,6 +994,19 @@ export class Statement<
           }
           return this.buildRowObject(plan.projColNames, projRow);
         }
+      } else if (plan && plan.kind === 'rangeSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastRangeSlice(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          const total = Math.max(0, lookup.hi - lookup.lo);
+          if (total <= plan.offset || plan.limit === 0) return null;
+          const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset : lookup.lo + plan.offset;
+          const row = plan.data.rows[lookup.rowIndices[pos]];
+          const projRow = new Array<CellValue>(plan.projColIndices.length);
+          for (let c = 0; c < plan.projColIndices.length; c++) projRow[c] = row[plan.projColIndices[c]];
+          return this.buildRowObject(plan.projColNames, projRow);
+        }
       }
     }
     const res = this.executeInternal(params);
@@ -782,6 +1031,41 @@ export class Statement<
             proj[c] = convertCellValue(lookup.row[plan.projColIndices[c]], this._safeIntegers);
           }
           return [proj];
+        }
+      } else if (plan && plan.kind === 'rangeSelect') {
+        const effectiveParams = this.resolveParams(params);
+        const lookup = this.lookupFastRangeSlice(plan, effectiveParams);
+        if (lookup.ok) {
+          this._cursorGeneration++;
+          const total = Math.max(0, lookup.hi - lookup.lo);
+          const avail = Math.max(0, total - plan.offset);
+          const count = plan.limit >= 0 ? Math.min(plan.limit, avail) : avail;
+          const out = new Array<Array<string | bigint | number | Uint8Array | null>>(count);
+          const srcRows = plan.data.rows;
+          const rIdx = lookup.rowIndices;
+          const pCols = plan.projColIndices;
+          const pLen = pCols.length;
+          const safeInt = this._safeIntegers;
+          if (!safeInt && pLen === 2) {
+            const c0 = pCols[0];
+            const c1 = pCols[1];
+            for (let i = 0; i < count; i++) {
+              const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+              const row = srcRows[rIdx[pos]];
+              out[i] = [row[c0] as any, row[c1] as any];
+            }
+          } else {
+            for (let i = 0; i < count; i++) {
+              const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+              const row = srcRows[rIdx[pos]];
+              const proj = new Array<string | bigint | number | Uint8Array | null>(pLen);
+              for (let c = 0; c < pLen; c++) {
+                proj[c] = convertCellValue(row[pCols[c]], safeInt);
+              }
+              out[i] = proj;
+            }
+          }
+          return out;
         }
       }
     }
