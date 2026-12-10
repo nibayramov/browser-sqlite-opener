@@ -1490,3 +1490,287 @@ export function parseSqlExpr(exprSql: string): Expr {
   }
   return stmt.items[0].expr;
 }
+
+function isAsciiSpace(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+function isIdentStart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+function isIdentCont(c: number): boolean {
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    c === 95 ||
+    c === 36
+  );
+}
+
+function matchKeywordCI(sql: string, pos: number, upperWord: string): number {
+  const len = upperWord.length;
+  if (pos + len > sql.length) return -1;
+  for (let k = 0; k < len; k++) {
+    let c = sql.charCodeAt(pos + k);
+    if (c >= 97 && c <= 122) c -= 32;
+    if (c !== upperWord.charCodeAt(k)) return -1;
+  }
+  if (pos + len < sql.length && isIdentCont(sql.charCodeAt(pos + len))) return -1;
+  return pos + len;
+}
+
+function scanIdent(sql: string, pos: number): { value: string; next: number } | null {
+  const n = sql.length;
+  if (pos >= n) return null;
+  const c = sql.charCodeAt(pos);
+  if (isIdentStart(c)) {
+    let i = pos + 1;
+    while (i < n && isIdentCont(sql.charCodeAt(i))) i++;
+    return { value: sql.slice(pos, i), next: i };
+  }
+  if (c === 34 || c === 96 || c === 91) {
+    const endCode = c === 91 ? 93 : c;
+    let i = pos + 1;
+    const start = i;
+    let hasEsc = false;
+    while (i < n) {
+      const ic = sql.charCodeAt(i);
+      if (c === 34 && ic === 34 && i + 1 < n && sql.charCodeAt(i + 1) === 34) {
+        hasEsc = true;
+        i += 2;
+        continue;
+      }
+      if (ic === endCode) {
+        const raw = sql.slice(start, i);
+        return { value: hasEsc ? raw.replace(/""/g, '"') : raw, next: i + 1 };
+      }
+      i++;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Zero-token fast-path parser for plain literal multi-row INSERT statements:
+ *   INSERT INTO <table> [(<cols>)] VALUES (<literals>), (<literals>), ...[;]
+ * Returns `null` for any non-trivial syntax (OR action, expressions, blobs, comments,
+ * ON CONFLICT, RETURNING, SELECT, DEFAULT VALUES) so callers fall back to tokenize + SqlParser.
+ */
+export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
+  const n = sql.length;
+  let i = 0;
+  while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+
+  i = matchKeywordCI(sql, i, 'INSERT');
+  if (i === -1) return null;
+  while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+
+  i = matchKeywordCI(sql, i, 'INTO');
+  if (i === -1) return null;
+  while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+
+  const tbl = scanIdent(sql, i);
+  if (!tbl) return null;
+  const table = tbl.value;
+  i = tbl.next;
+  while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+
+  let columns: string[] | undefined;
+  if (i < n && sql.charCodeAt(i) === 40) {
+    // '('
+    i++;
+    columns = [];
+    while (true) {
+      while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+      const col = scanIdent(sql, i);
+      if (!col) return null;
+      columns.push(col.value);
+      i = col.next;
+      while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+      if (i < n && sql.charCodeAt(i) === 44) {
+        // ','
+        i++;
+        continue;
+      }
+      if (i < n && sql.charCodeAt(i) === 41) {
+        // ')'
+        i++;
+        break;
+      }
+      return null;
+    }
+    while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+  }
+
+  i = matchKeywordCI(sql, i, 'VALUES');
+  if (i === -1) return null;
+
+  const literalRows: CellValue[][] = [];
+  const expectedCols = columns ? columns.length : -1;
+
+  while (true) {
+    while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+    if (i >= n || sql.charCodeAt(i) !== 40) return null; // '('
+    i++;
+
+    const row: CellValue[] = expectedCols > 0 ? new Array<CellValue>(expectedCols) : [];
+    let colPos = 0;
+
+    while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+    if (i < n && sql.charCodeAt(i) !== 41) {
+      while (true) {
+        while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+        if (i >= n) return null;
+        const c = sql.charCodeAt(i);
+        let val: CellValue;
+
+        if (c === 39) {
+          // Single-quoted string
+          i++;
+          const start = i;
+          let hasEsc = false;
+          let closed = false;
+          while (i < n) {
+            if (sql.charCodeAt(i) === 39) {
+              if (i + 1 < n && sql.charCodeAt(i + 1) === 39) {
+                hasEsc = true;
+                i += 2;
+                continue;
+              }
+              closed = true;
+              break;
+            }
+            i++;
+          }
+          if (!closed) return null;
+          const raw = sql.slice(start, i);
+          val = hasEsc ? raw.replace(/''/g, "'") : raw;
+          i++; // closing quote
+        } else if (
+          (c >= 48 && c <= 57) ||
+          c === 45 || // '-'
+          c === 43 || // '+'
+          (c === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+        ) {
+          let neg = false;
+          if (c === 45 || c === 43) {
+            neg = c === 45;
+            i++;
+            if (i >= n) return null;
+            const nc = sql.charCodeAt(i);
+            if (
+              !(nc >= 48 && nc <= 57) &&
+              !(nc === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+            ) {
+              return null;
+            }
+          }
+          const numStart = i;
+          let intVal = 0;
+          let digits = 0;
+          let isFloat = false;
+          while (i < n) {
+            const dc = sql.charCodeAt(i);
+            if (dc >= 48 && dc <= 57) {
+              if (!isFloat && digits < 15) {
+                intVal = intVal * 10 + (dc - 48);
+              }
+              digits++;
+              i++;
+            } else if (dc === 46) {
+              isFloat = true;
+              i++;
+            } else {
+              break;
+            }
+          }
+          if (i < n) {
+            const ec = sql.charCodeAt(i);
+            if (ec === 101 || ec === 69) {
+              isFloat = true;
+              const nc = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
+              const ac = i + 2 < n ? sql.charCodeAt(i + 2) : 0;
+              if ((nc >= 48 && nc <= 57) || ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)) {
+                i++;
+                if (nc === 43 || nc === 45) i++;
+                while (i < n) {
+                  const dc = sql.charCodeAt(i);
+                  if (dc >= 48 && dc <= 57) i++;
+                  else break;
+                }
+              } else {
+                return null;
+              }
+            }
+          }
+          if (!isFloat && digits > 0 && digits <= 15) {
+            val = neg ? (intVal === 0 ? 0 : -intVal) : intVal;
+          } else {
+            val = parseSqlNumericLiteral(sql.slice(numStart, i), neg);
+          }
+        } else if (c === 78 || c === 110) {
+          // NULL
+          const next = matchKeywordCI(sql, i, 'NULL');
+          if (next === -1) return null;
+          val = null;
+          i = next;
+        } else if (c === 84 || c === 116) {
+          // TRUE
+          const next = matchKeywordCI(sql, i, 'TRUE');
+          if (next === -1) return null;
+          val = 1;
+          i = next;
+        } else if (c === 70 || c === 102) {
+          // FALSE
+          const next = matchKeywordCI(sql, i, 'FALSE');
+          if (next === -1) return null;
+          val = 0;
+          i = next;
+        } else {
+          return null;
+        }
+
+        if (expectedCols > 0) {
+          if (colPos < expectedCols) row[colPos] = val;
+          else row.push(val);
+        } else {
+          row.push(val);
+        }
+        colPos++;
+
+        while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+        if (i < n && sql.charCodeAt(i) === 44) {
+          // ','
+          i++;
+          continue;
+        }
+        if (i < n && sql.charCodeAt(i) === 41) {
+          // ')'
+          break;
+        }
+        return null;
+      }
+    }
+
+    if (i >= n || sql.charCodeAt(i) !== 41) return null;
+    i++; // consume ')'
+    if (expectedCols > 0 && colPos < expectedCols) row.length = colPos;
+    literalRows.push(row);
+
+    while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
+    if (i < n && sql.charCodeAt(i) === 44) {
+      // ','
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  while (i < n && (isAsciiSpace(sql.charCodeAt(i)) || sql.charCodeAt(i) === 59)) i++;
+  if (i !== n || literalRows.length === 0) return null;
+
+  return { kind: 'insert', table, columns, rows: [], literalRows };
+}

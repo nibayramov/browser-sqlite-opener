@@ -3,17 +3,20 @@ import { findIndexKeyExtreme } from '../binary/indexBTree';
 import { findTableRowidExtreme } from '../binary/tableBTree';
 import { sortTableRowsPageDirect } from '../binary/tableScanner';
 import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { bytesToHex, compareValues, isTruthy } from '../core/values';
+import { bytesToHex, cleanFloat, compareValues, isTruthy } from '../core/values';
 import { getRowidAliasIndex } from '../schema/constraints';
 import type { CompoundOp, Expr, SelectStatement } from '../sql/ast';
 import { compileTupleExpr } from '../eval/compiler';
 import {
+  collectAggNodes,
   collectSubqueryCols,
   defaultColumnLabel,
   evalExpr,
+  isAggregateFunc,
   resolveColumnRef,
   resolveOrderCollation,
   splitAndConjuncts,
+  type AggExprNode,
   type SubqueryExecutor,
 } from '../eval/expressions';
 import { collectWinNodes, evaluateWindowNodes, hasWindowFunc, type WinExprNode } from '../eval/windows';
@@ -677,6 +680,201 @@ export function executeSelectCore(
           values: empty ? [] : [fastVals],
           executionTimeMs: performance.now() - start,
         };
+      }
+    }
+  }
+
+  // Fast path: Covering numeric secondary-index ungrouped aggregates (COUNT/SUM/AVG/MIN/MAX/TOTAL)
+  if (
+    !externalKeyFilters &&
+    fromIsPhysical &&
+    !hasWinInStmt &&
+    stmt.from &&
+    stmt.joins.length === 0 &&
+    stmt.where &&
+    stmt.groupBy.length === 0 &&
+    !stmt.having &&
+    stmt.items.length >= 1 &&
+    stmt.items.every((it) => it.expr.kind !== 'star')
+  ) {
+    const tblKey = stmt.from.name.toLowerCase();
+    const cachedData = ctx.tableCache.get(tblKey);
+    if (cachedData) {
+      const aggNodes: AggExprNode[] = [];
+      for (let i = 0; i < stmt.items.length; i++) {
+        collectAggNodes(stmt.items[i].expr, aggNodes);
+      }
+      if (aggNodes.length > 0) {
+        const hasColOutsideAgg = (e: Expr): boolean => {
+          switch (e.kind) {
+            case 'column':
+            case 'star':
+              return true;
+            case 'func':
+              if (isAggregateFunc(e)) return false;
+              return e.args.some(hasColOutsideAgg);
+            case 'binary':
+              return hasColOutsideAgg(e.left) || hasColOutsideAgg(e.right);
+            case 'between':
+              return hasColOutsideAgg(e.expr) || hasColOutsideAgg(e.low) || hasColOutsideAgg(e.high);
+            case 'unary':
+            case 'isNull':
+            case 'cast':
+            case 'collate':
+              return hasColOutsideAgg(e.expr);
+            case 'inList':
+              return hasColOutsideAgg(e.expr) || e.list.some(hasColOutsideAgg);
+            case 'rowValue':
+              return e.items.some(hasColOutsideAgg);
+            case 'case':
+              return (
+                (e.baseExpr ? hasColOutsideAgg(e.baseExpr) : false) ||
+                e.whens.some((w) => hasColOutsideAgg(w.cond) || hasColOutsideAgg(w.then)) ||
+                (e.elseExpr ? hasColOutsideAgg(e.elseExpr) : false)
+              );
+            default:
+              return false;
+          }
+        };
+        if (!stmt.items.some((it) => hasColOutsideAgg(it.expr))) {
+          const colInfos = ctx.getTableColumns(stmt.from.name);
+          const colNames = colInfos.map((c) => c.name);
+          const colMap = new Map<string, number>();
+          colNames.forEach((c, idx) => colMap.set(c.toLowerCase(), idx));
+          const singleSrc: CompiledSource[] = [
+            {
+              tableName: stmt.from.name,
+              alias: (stmt.from.alias ?? stmt.from.name).toLowerCase(),
+              columns: colNames,
+              colMap,
+            },
+          ];
+          const idxMatch = tryMatchCachedTableIndex(
+            ctx,
+            stmt.from.name,
+            cachedData,
+            colInfos,
+            splitAndConjuncts(stmt.where),
+            singleSrc,
+            execSubqueryTop
+          );
+          if (idxMatch && idxMatch.coveredAll && idxMatch.slice.numKeys !== null) {
+            const targetColIdx = idxMatch.orderedColIdx;
+            let allCovered = true;
+            let needsSum = false;
+            for (let a = 0; a < aggNodes.length; a++) {
+              const an = aggNodes[a];
+              if (an.distinct || an.filter) {
+                allCovered = false;
+                break;
+              }
+              const fn = an.name;
+              if (fn === 'COUNT') {
+                if (
+                  an.args.length === 0 ||
+                  an.args[0].kind === 'star' ||
+                  (an.args[0].kind === 'literal' && an.args[0].value !== null)
+                ) {
+                  continue;
+                }
+                if (an.args.length === 1 && an.args[0].kind === 'column') {
+                  const ref = resolveColumnRef(an.args[0].table, an.args[0].name, singleSrc);
+                  if (ref && ref.kind === 'source' && ref.colIdx === targetColIdx) continue;
+                }
+                allCovered = false;
+                break;
+              } else if (fn === 'SUM' || fn === 'TOTAL' || fn === 'AVG' || fn === 'MIN' || fn === 'MAX') {
+                if (an.args.length === 1 && an.args[0].kind === 'column') {
+                  const ref = resolveColumnRef(an.args[0].table, an.args[0].name, singleSrc);
+                  if (ref && ref.kind === 'source' && ref.colIdx === targetColIdx) {
+                    if (fn === 'SUM' || fn === 'TOTAL' || fn === 'AVG') needsSum = true;
+                    continue;
+                  }
+                }
+                allCovered = false;
+                break;
+              } else {
+                allCovered = false;
+                break;
+              }
+            }
+            if (allCovered) {
+              const numKeys = idxMatch.slice.numKeys;
+              const lo = idxMatch.lo;
+              const hi = idxMatch.hi;
+              const count = Math.max(0, hi - lo);
+              let sumVal = 0;
+              if (needsSum && count > 0) {
+                let s = 0;
+                let err = 0;
+                for (let k = lo; k < hi; k++) {
+                  const x = numKeys[k];
+                  const t = s + x;
+                  if (Number.isFinite(t)) {
+                    err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                  }
+                  s = t;
+                }
+                sumVal = cleanFloat(s + err);
+              }
+              const aggSlotMap = new Map<AggExprNode, number>();
+              const aggVals = new Array<CellValue>(aggNodes.length);
+              for (let a = 0; a < aggNodes.length; a++) {
+                const an = aggNodes[a];
+                aggSlotMap.set(an, a);
+                switch (an.name) {
+                  case 'COUNT':
+                    aggVals[a] = count;
+                    break;
+                  case 'SUM':
+                    aggVals[a] = count > 0 ? sumVal : null;
+                    break;
+                  case 'TOTAL':
+                    aggVals[a] = count > 0 ? sumVal : 0;
+                    break;
+                  case 'AVG':
+                    aggVals[a] = count > 0 ? cleanFloat(sumVal / count) : null;
+                    break;
+                  case 'MIN':
+                    aggVals[a] = count > 0 ? numKeys[lo] : null;
+                    break;
+                  case 'MAX':
+                    aggVals[a] = count > 0 ? numKeys[hi - 1] : null;
+                    break;
+                }
+              }
+              const outRow = new Array<CellValue>(stmt.items.length);
+              const outCols = new Array<string>(stmt.items.length);
+              const emptyTuple: RowTuple = [null];
+              for (let i = 0; i < stmt.items.length; i++) {
+                const it = stmt.items[i];
+                outCols[i] = it.alias ?? defaultColumnLabel(it.expr, i);
+                const directSlot = it.expr.kind === 'func' ? aggSlotMap.get(it.expr) : undefined;
+                if (directSlot !== undefined) {
+                  outRow[i] = aggVals[directSlot];
+                } else {
+                  const fn = compileTupleExpr(
+                    it.expr,
+                    singleSrc,
+                    undefined,
+                    aggSlotMap,
+                    execSubqueryTop,
+                    outerScope
+                  );
+                  outRow[i] = fn(emptyTuple, outRow, aggVals);
+                }
+              }
+              const offset = skipOrderAndLimit ? 0 : (stmt.offset ?? 0);
+              const limit = skipOrderAndLimit ? undefined : stmt.limit;
+              const empty = offset >= 1 || (limit !== undefined && limit <= 0);
+              return {
+                columns: outCols,
+                values: empty ? [] : [outRow],
+                executionTimeMs: performance.now() - start,
+              };
+            }
+          }
+        }
       }
     }
   }

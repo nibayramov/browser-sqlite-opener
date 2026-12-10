@@ -186,6 +186,8 @@ export function executeInsert(
     targetColIndices !== null &&
     targetColIndices.length === colCount &&
     new Set(targetColIndices).size === colCount;
+  const allColsIdentity =
+    allColsTargeted && targetColIndices!.every((colIdx, i) => colIdx === i);
 
   const hasTriggers = tableHasTriggers(ctx, tblKey);
   const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
@@ -195,6 +197,9 @@ export function executeInsert(
   const startRowCount = data.rows.length;
   const prevAutoInc = ctx.autoIncSeq.get(tblKey);
   const prevLastRowid = ctx.lastInsertRowid;
+  let curAutoIncSeq = prevAutoInc ?? 0;
+  let autoIncDirty = false;
+  const onRowChange = ctx.onRowChange;
 
   let pkIdx = getOrBuildPkIndex(ctx, stmt.table, cols, data);
   const constraints = getTableConstraints(ctx, stmt.table);
@@ -221,7 +226,25 @@ export function executeInsert(
     for (let r = 0; r < rawValueRows.length; r++) {
       const rawVals = rawValueRows[r];
       let row: CellValue[];
-      if (allColsTargeted) {
+      if (allColsIdentity) {
+        if (colCount !== rawVals.length) {
+          throw new Error(
+            `Column count (${colCount}) does not match value count (${rawVals.length}).`
+          );
+        }
+        row = new Array<CellValue>(colCount);
+        for (let i = 0; i < colCount; i++) {
+          const v = rawVals[i];
+          const aff = colAffinities[i];
+          if (v === null || aff === 'BLOB') {
+            row[i] = v;
+          } else if (aff === 'TEXT') {
+            row[i] = typeof v === 'string' ? v : coerceByAffinity(v, aff);
+          } else {
+            row[i] = typeof v === 'number' || typeof v === 'bigint' ? v : coerceByAffinity(v, aff);
+          }
+        }
+      } else if (allColsTargeted) {
         if (targetColIndices!.length !== rawVals.length) {
           throw new Error(
             `Column count (${targetColIndices!.length}) does not match value count (${rawVals.length}).`
@@ -258,20 +281,22 @@ export function executeInsert(
         }
       }
 
-      if (rowidIdx >= 0 && (row[rowidIdx] === null || row[rowidIdx] === undefined)) {
-        let maxId = ctx.autoIncSeq.get(tblKey) ?? 0;
-        if (maxId === 0 && data.rows.length > 0) {
-          for (let ri = 0; ri < data.rows.length; ri++) {
-            const v = data.rows[ri][rowidIdx];
-            if (typeof v === 'number' && v > maxId) maxId = v;
+      if (rowidIdx >= 0) {
+        let rid = row[rowidIdx];
+        if (rid === null || rid === undefined) {
+          let maxId = curAutoIncSeq;
+          if (maxId === 0 && data.rows.length > 0) {
+            for (let ri = 0; ri < data.rows.length; ri++) {
+              const v = data.rows[ri][rowidIdx];
+              if (typeof v === 'number' && v > maxId) maxId = v;
+            }
           }
+          rid = maxId + 1;
+          row[rowidIdx] = rid;
         }
-        row[rowidIdx] = maxId + 1;
-      }
-      if (rowidIdx >= 0 && typeof row[rowidIdx] === 'number') {
-        const curSeq = ctx.autoIncSeq.get(tblKey) ?? 0;
-        if ((row[rowidIdx] as number) > curSeq) {
-          ctx.autoIncSeq.set(tblKey, row[rowidIdx] as number);
+        if (typeof rid === 'number' && rid > curAutoIncSeq) {
+          curAutoIncSeq = rid;
+          autoIncDirty = true;
         }
       }
 
@@ -316,7 +341,7 @@ export function executeInsert(
           pkIdx = getOrBuildPkIndex(ctx, stmt.table, cols, data);
           const repRowid = rowidIdx >= 0 && (typeof row[rowidIdx] === 'number' || typeof row[rowidIdx] === 'bigint') ? (row[rowidIdx] as number | bigint) : data.rows.length;
           ctx.lastInsertRowid = Number(repRowid);
-          ctx.onRowChange?.('insert', stmt.table, repRowid, 'main');
+          if (onRowChange) onRowChange('insert', stmt.table, repRowid, 'main');
           inserted++;
           if (hasReturning) returnedRows.push(row.slice());
           continue;
@@ -377,7 +402,7 @@ export function executeInsert(
                   }
                 }
                 const updRowid = rowidIdx >= 0 && (typeof updatedRow[rowidIdx] === 'number' || typeof updatedRow[rowidIdx] === 'bigint') ? (updatedRow[rowidIdx] as number | bigint) : conflict.conflictRowIdx + 1;
-                ctx.onRowChange?.('update', stmt.table, updRowid, 'main');
+                if (onRowChange) onRowChange('update', stmt.table, updRowid, 'main');
                 inserted++;
                 if (hasReturning) returnedRows.push(updatedRow.slice());
               }
@@ -405,10 +430,13 @@ export function executeInsert(
           ? (row[rowidIdx] as number | bigint)
           : data.rows.length;
       ctx.lastInsertRowid = Number(insRowid);
-      ctx.onRowChange?.('insert', stmt.table, insRowid, 'main');
+      if (onRowChange) onRowChange('insert', stmt.table, insRowid, 'main');
       if (hasTriggers) fireTriggers(ctx, 'AFTER', 'INSERT', stmt.table, cols, null, row);
       inserted++;
       if (hasReturning) returnedRows.push(row.slice());
+    }
+    if (autoIncDirty) {
+      ctx.autoIncSeq.set(tblKey, curAutoIncSeq);
     }
   } catch (err) {
     if (stmtSnap) {

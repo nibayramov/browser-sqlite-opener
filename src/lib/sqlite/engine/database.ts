@@ -43,9 +43,9 @@ import { parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions'
 import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
 import { parseCreateTableColumns, parseIndexLeadingColumn } from '../schema/ddlParser';
 import { formatColumnDefSql, splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
-import type { SelectStatement } from '../sql/ast';
+import type { SelectStatement, Statement as AstStatement } from '../sql/ast';
 import { bindSqlParams, scanSqlParams } from '../sql/params';
-import { SqlParser } from '../sql/parser';
+import { SqlParser, tryParseFastLiteralInsert } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
 import {
   addColumnFromSql,
@@ -125,14 +125,14 @@ function isBinaryInput(val: unknown): val is ArrayBufferView | ArrayBufferLike {
   return false;
 }
 
-function toUint8ArrayCopy(input: ArrayBufferView | ArrayBufferLike): Uint8Array {
+function toUint8ArrayView(input: ArrayBufferView | ArrayBufferLike): Uint8Array {
   if (input instanceof Uint8Array) {
-    return input.slice();
+    return input;
   }
   if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength).slice();
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   }
-  return new Uint8Array(input).slice();
+  return new Uint8Array(input);
 }
 
 function createEmptyBytes(): Uint8Array {
@@ -309,8 +309,8 @@ export class Database implements EngineContext, Disposable {
       this._strict = opts.strict;
       this._safeIntegers = opts.safeIntegers;
       this._filePath = null;
-      const copy = toUint8ArrayCopy(filename);
-      initialBytes = copy.byteLength > 0 ? copy : createEmptyBytes();
+      const view = toUint8ArrayView(filename);
+      initialBytes = view.byteLength > 0 ? view : createEmptyBytes();
     } else {
       const opts = resolveOpenOptions(options);
       const rawName = filename ?? ':memory:';
@@ -1147,9 +1147,13 @@ export class Database implements EngineContext, Disposable {
 
     for (const part of rawParts) {
       const start = performance.now();
-      const tokens = tokenize(part);
-      const parser = new SqlParser(tokens, part);
-      const stmt = parser.parseSingle();
+      const c0 = part.charCodeAt(0);
+      let stmt: AstStatement | null = c0 === 73 || c0 === 105 ? tryParseFastLiteralInsert(part) : null;
+      if (!stmt) {
+        const tokens = tokenize(part);
+        const parser = new SqlParser(tokens, part);
+        stmt = parser.parseSingle();
+      }
       if (!stmt) continue;
 
       switch (stmt.kind) {
@@ -1361,7 +1365,14 @@ export class Database implements EngineContext, Disposable {
     try {
       for (let i = 0; i < parts.length; i++) {
         let partSql = parts[i];
-        if (i === 0) {
+        if (
+          i === 0 &&
+          (bindings.length > 0 ||
+            partSql.indexOf('?') !== -1 ||
+            partSql.indexOf('$') !== -1 ||
+            partSql.indexOf(':') !== -1 ||
+            partSql.indexOf('@') !== -1)
+        ) {
           const parsed = scanSqlParams(partSql);
           if (parsed.tokens.length > 0) {
             partSql = bindSqlParams(partSql, parsed, bindings, {
