@@ -1175,24 +1175,29 @@ export function executeSelectCore(
       !stmt.distinct &&
       (skipOrderAndLimit || stmt.orderBy.length === 0);
 
-    if (!canSliceWindowSingleTable && singleTableRows !== undefined && tuples.length === 0 && singleTableRows.length > 0) {
-      tuples = new Array<RowTuple>(singleTableRows.length);
-      for (let i = 0; i < singleTableRows.length; i++) tuples[i] = [singleTableRows[i]];
-    }
+    const canTopK =
+      !hasWindows &&
+      !stmt.distinct &&
+      !skipOrderAndLimit &&
+      stmt.orderBy.length > 0 &&
+      stmt.limit !== undefined;
 
     // Fast path 3: Bounded Top-K binary heap for ORDER BY ... LIMIT N [OFFSET M] (O(N log K))
-    if (!hasWindows && !stmt.distinct && !skipOrderAndLimit && stmt.orderBy.length > 0 && stmt.limit !== undefined) {
+    if (canTopK) {
+      const useSingleRows = singleTableRows !== undefined && tuples.length === 0;
+      const totalRows = useSingleRows ? singleTableRows!.length : tuples.length;
       const offset = stmt.offset ?? 0;
-      const limit = stmt.limit;
-      if (limit <= 0 || offset >= tuples.length) {
+      const limit = stmt.limit!;
+      if (limit <= 0 || offset >= totalRows) {
         return {
           columns: expandedItems.map((i) => i.label),
           values: [],
           executionTimeMs: performance.now() - start,
+          freshRows: true,
         };
       }
-      const k = Math.min(tuples.length, offset + limit);
-      if (k > 0 && k <= 5000 && k * 4 < tuples.length) {
+      const k = Math.min(totalRows, offset + limit);
+      if (k > 0 && k <= 5000 && k * 4 < totalRows) {
         const ordCompiled = stmt.orderBy.map((ord) => {
           let targetExpr = ord.expr;
           if (targetExpr.kind === 'column' && !targetExpr.table) {
@@ -1223,26 +1228,64 @@ export function executeSelectCore(
         const heap = new Int32Array(k);
         for (let i = 0; i < k; i++) heap[i] = i;
 
-        if (ordCompiled.length === 1) {
-          const o0 = ordCompiled[0];
-          const dSrc = o0.directSrc;
-          const dCol = o0.directCol;
-          const oFn = o0.fn;
-          const desc = o0.desc;
-          const collation = o0.collation;
-          const getVal = (idx: number): CellValue => {
-            const t = tuples[idx];
-            if (dSrc >= 0) {
-              const r = t[dSrc];
-              return r !== null ? r[dCol] : null;
-            }
-            return oFn!(t);
+        const ordLen = ordCompiled.length;
+        const o0 = ordCompiled[0];
+        const dSrc0 = o0.directSrc;
+        const dCol0 = o0.directCol;
+        const oFn0 = o0.fn;
+        const desc0 = o0.desc;
+        const coll0 = o0.collation;
+
+        if (useSingleRows) {
+          const rows = singleTableRows!;
+          const tmpTa: RowTuple = [null];
+          const tmpTb: RowTuple = [null];
+          const getVal0 = (idx: number): CellValue => {
+            if (dCol0 >= 0) return rows[idx][dCol0];
+            tmpTa[0] = rows[idx];
+            return oFn0!(tmpTa);
           };
-          const cmpIdx = (ia: number, ib: number): number => {
-            const c = compareValues(getVal(ia), getVal(ib), collation);
-            const sc = desc ? -c : c;
-            return sc !== 0 ? sc : ia - ib;
-          };
+          const cmpIdx =
+            ordLen === 1
+              ? (ia: number, ib: number): number => {
+                  const va = getVal0(ia);
+                  const vb = getVal0(ib);
+                  let c: number;
+                  if (!coll0 && typeof va === 'number' && typeof vb === 'number') {
+                    c = va < vb ? -1 : va > vb ? 1 : 0;
+                  } else {
+                    c = compareValues(va, vb, coll0);
+                  }
+                  const sc = desc0 ? -c : c;
+                  return sc !== 0 ? sc : ia - ib;
+                }
+              : (ia: number, ib: number): number => {
+                  const ra = rows[ia];
+                  const rb = rows[ib];
+                  for (let o = 0; o < ordLen; o++) {
+                    const spec = ordCompiled[o];
+                    let va: CellValue;
+                    let vb: CellValue;
+                    if (spec.directCol >= 0) {
+                      va = ra[spec.directCol];
+                      vb = rb[spec.directCol];
+                    } else {
+                      tmpTa[0] = ra;
+                      tmpTb[0] = rb;
+                      va = spec.fn!(tmpTa);
+                      vb = spec.fn!(tmpTb);
+                    }
+                    let c: number;
+                    if (!spec.collation && typeof va === 'number' && typeof vb === 'number') {
+                      c = va < vb ? -1 : va > vb ? 1 : 0;
+                    } else {
+                      c = compareValues(va, vb, spec.collation);
+                    }
+                    if (c !== 0) return spec.desc ? -c : c;
+                  }
+                  return ia - ib;
+                };
+
           const siftDown = (startPos: number) => {
             let pos = startPos;
             while (true) {
@@ -1260,82 +1303,67 @@ export function executeSelectCore(
             }
           };
           for (let i = (k >>> 1) - 1; i >= 0; i--) siftDown(i);
-          let rootIdx = heap[0];
-          let rootVal = getVal(rootIdx);
-          const nTuples = tuples.length;
-          for (let i = k; i < nTuples; i++) {
-            const candVal = getVal(i);
-            const c = compareValues(candVal, rootVal, collation);
-            const sc = desc ? -c : c;
-            if (sc < 0) {
+
+          let rootVal0 = getVal0(heap[0]);
+          if (dCol0 >= 0 && !coll0) {
+            if (desc0) {
+              for (let i = k; i < totalRows; i++) {
+                const candVal0 = rows[i][dCol0];
+                if (typeof candVal0 === 'number' && typeof rootVal0 === 'number') {
+                  if (candVal0 < rootVal0) continue;
+                  if (candVal0 === rootVal0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+                  heap[0] = i;
+                  siftDown(0);
+                  rootVal0 = rows[heap[0]][dCol0];
+                } else {
+                  const c0 = compareValues(candVal0, rootVal0, undefined);
+                  if (c0 < 0) continue;
+                  if (c0 === 0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+                  heap[0] = i;
+                  siftDown(0);
+                  rootVal0 = rows[heap[0]][dCol0];
+                }
+              }
+            } else {
+              for (let i = k; i < totalRows; i++) {
+                const candVal0 = rows[i][dCol0];
+                if (typeof candVal0 === 'number' && typeof rootVal0 === 'number') {
+                  if (candVal0 > rootVal0) continue;
+                  if (candVal0 === rootVal0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+                  heap[0] = i;
+                  siftDown(0);
+                  rootVal0 = rows[heap[0]][dCol0];
+                } else {
+                  const c0 = compareValues(candVal0, rootVal0, undefined);
+                  if (c0 > 0) continue;
+                  if (c0 === 0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+                  heap[0] = i;
+                  siftDown(0);
+                  rootVal0 = rows[heap[0]][dCol0];
+                }
+              }
+            }
+          } else {
+            for (let i = k; i < totalRows; i++) {
+              const candVal0 = getVal0(i);
+              const c0 = compareValues(candVal0, rootVal0, coll0);
+              const sc0 = desc0 ? -c0 : c0;
+              if (sc0 > 0) continue;
+              if (sc0 === 0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
               heap[0] = i;
               siftDown(0);
-              rootIdx = heap[0];
-              rootVal = getVal(rootIdx);
+              rootVal0 = getVal0(heap[0]);
             }
           }
+
           const winners = Array.from(heap);
           winners.sort(cmpIdx);
           const sliceEnd = Math.min(winners.length, offset + limit);
           const outRows = new Array<CellValue[]>(Math.max(0, sliceEnd - offset));
           for (let i = offset; i < sliceEnd; i++) {
-            const t = tuples[winners[i]];
+            tmpTa[0] = rows[winners[i]];
             const values = new Array<CellValue>(numItems);
-            for (let c = 0; c < numItems; c++) values[c] = itemFns[c](t, values);
-            outRows[i - offset] = values;
-          }
-          return {
-            columns: expandedItems.map((i) => i.label),
-            values: outRows,
-            executionTimeMs: performance.now() - start,
-            freshRows: true,
-          };
-        } else {
-          const ordLen = ordCompiled.length;
-          const cmpIdx = (ia: number, ib: number): number => {
-            const ta = tuples[ia];
-            const tb = tuples[ib];
-            for (let o = 0; o < ordLen; o++) {
-              const spec = ordCompiled[o];
-              const va = spec.directSrc >= 0 ? (ta[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(ta);
-              const vb = spec.directSrc >= 0 ? (tb[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(tb);
-              const c = compareValues(va, vb, spec.collation);
-              if (c !== 0) return spec.desc ? -c : c;
-            }
-            return ia - ib;
-          };
-          const siftDown = (startPos: number) => {
-            let pos = startPos;
-            while (true) {
-              const left = (pos << 1) + 1;
-              if (left >= k) break;
-              const right = left + 1;
-              let largest = pos;
-              if (cmpIdx(heap[left], heap[largest]) > 0) largest = left;
-              if (right < k && cmpIdx(heap[right], heap[largest]) > 0) largest = right;
-              if (largest === pos) break;
-              const tmp = heap[pos];
-              heap[pos] = heap[largest];
-              heap[largest] = tmp;
-              pos = largest;
-            }
-          };
-          for (let i = (k >>> 1) - 1; i >= 0; i--) siftDown(i);
-          const nTuples = tuples.length;
-          for (let i = k; i < nTuples; i++) {
-            if (cmpIdx(i, heap[0]) < 0) {
-              heap[0] = i;
-              siftDown(0);
-            }
-          }
-          const winners = Array.from(heap);
-          winners.sort(cmpIdx);
-          const sliceEnd = Math.min(winners.length, offset + limit);
-          const outRows = new Array<CellValue[]>(Math.max(0, sliceEnd - offset));
-          for (let i = offset; i < sliceEnd; i++) {
-            const t = tuples[winners[i]];
-            const values = new Array<CellValue>(numItems);
-            for (let c = 0; c < numItems; c++) values[c] = itemFns[c](t, values);
+            for (let c = 0; c < numItems; c++) values[c] = itemFns[c](tmpTa, values);
             outRows[i - offset] = values;
           }
           return {
@@ -1345,7 +1373,104 @@ export function executeSelectCore(
             freshRows: true,
           };
         }
+
+        const getVal0 = (idx: number): CellValue => {
+          const t = tuples[idx];
+          if (dSrc0 >= 0) {
+            const r = t[dSrc0];
+            return r !== null ? r[dCol0] : null;
+          }
+          return oFn0!(t);
+        };
+        const cmpIdx =
+          ordLen === 1
+            ? (ia: number, ib: number): number => {
+                const va = getVal0(ia);
+                const vb = getVal0(ib);
+                let c: number;
+                if (!coll0 && typeof va === 'number' && typeof vb === 'number') {
+                  c = va < vb ? -1 : va > vb ? 1 : 0;
+                } else {
+                  c = compareValues(va, vb, coll0);
+                }
+                const sc = desc0 ? -c : c;
+                return sc !== 0 ? sc : ia - ib;
+              }
+            : (ia: number, ib: number): number => {
+                const ta = tuples[ia];
+                const tb = tuples[ib];
+                for (let o = 0; o < ordLen; o++) {
+                  const spec = ordCompiled[o];
+                  const va = spec.directSrc >= 0 ? (ta[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(ta);
+                  const vb = spec.directSrc >= 0 ? (tb[spec.directSrc]?.[spec.directCol] ?? null) : spec.fn!(tb);
+                  let c: number;
+                  if (!spec.collation && typeof va === 'number' && typeof vb === 'number') {
+                    c = va < vb ? -1 : va > vb ? 1 : 0;
+                  } else {
+                    c = compareValues(va, vb, spec.collation);
+                  }
+                  if (c !== 0) return spec.desc ? -c : c;
+                }
+                return ia - ib;
+              };
+
+        const siftDown = (startPos: number) => {
+          let pos = startPos;
+          while (true) {
+            const left = (pos << 1) + 1;
+            if (left >= k) break;
+            const right = left + 1;
+            let largest = pos;
+            if (cmpIdx(heap[left], heap[largest]) > 0) largest = left;
+            if (right < k && cmpIdx(heap[right], heap[largest]) > 0) largest = right;
+            if (largest === pos) break;
+            const tmp = heap[pos];
+            heap[pos] = heap[largest];
+            heap[largest] = tmp;
+            pos = largest;
+          }
+        };
+        for (let i = (k >>> 1) - 1; i >= 0; i--) siftDown(i);
+
+        let rootVal0 = getVal0(heap[0]);
+        for (let i = k; i < totalRows; i++) {
+          const candVal0 = getVal0(i);
+          if (!coll0 && typeof candVal0 === 'number' && typeof rootVal0 === 'number') {
+            if (desc0 ? candVal0 < rootVal0 : candVal0 > rootVal0) continue;
+            if (candVal0 === rootVal0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+          } else {
+            const c0 = compareValues(candVal0, rootVal0, coll0);
+            const sc0 = desc0 ? -c0 : c0;
+            if (sc0 > 0) continue;
+            if (sc0 === 0 && (ordLen === 1 || cmpIdx(i, heap[0]) >= 0)) continue;
+          }
+          heap[0] = i;
+          siftDown(0);
+          rootVal0 = getVal0(heap[0]);
+        }
+
+        const winners = Array.from(heap);
+        winners.sort(cmpIdx);
+        const sliceEnd = Math.min(winners.length, offset + limit);
+        const outRows = new Array<CellValue[]>(Math.max(0, sliceEnd - offset));
+        for (let i = offset; i < sliceEnd; i++) {
+          const t = tuples[winners[i]];
+          const values = new Array<CellValue>(numItems);
+          for (let c = 0; c < numItems; c++) values[c] = itemFns[c](t, values);
+          outRows[i - offset] = values;
+        }
+        return {
+          columns: expandedItems.map((i) => i.label),
+          values: outRows,
+          executionTimeMs: performance.now() - start,
+          freshRows: true,
+        };
       }
+    }
+
+    if (!canSliceWindowSingleTable && singleTableRows !== undefined && tuples.length === 0 && singleTableRows.length > 0) {
+      tuples = new Array<RowTuple>(singleTableRows.length);
+      for (let i = 0; i < singleTableRows.length; i++) tuples[i] = [singleTableRows[i]];
     }
 
     if (hasWindows) {
