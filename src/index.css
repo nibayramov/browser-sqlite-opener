@@ -1,106 +1,106 @@
-@import 'tailwindcss';
+@import "tailwindcss";
 
 @theme {
-  --color-bg: var(--bg);
-  --color-bg-elevated: var(--bg-elevated);
-  --color-bg-hover: var(--bg-hover);
-  --color-bg-subtle: var(--bg-subtle);
-  --color-border: var(--border);
-  --color-text: var(--text);
-  --color-text-muted: var(--text-muted);
-  --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-soft: var(--accent-soft);
-  --color-danger: var(--danger);
-  --color-danger-bg: var(--danger-bg);
-  --color-warning: var(--warning);
-  --color-success: var(--success);
-  --color-success-bg: var(--success-bg);
+    --color-bg: var(--bg);
+    --color-bg-elevated: var(--bg-elevated);
+    --color-bg-hover: var(--bg-hover);
+    --color-bg-subtle: var(--bg-subtle);
+    --color-border: var(--border);
+    --color-text: var(--text);
+    --color-text-muted: var(--text-muted);
+    --color-accent: var(--accent);
+    --color-accent-hover: var(--accent-hover);
+    --color-accent-soft: var(--accent-soft);
+    --color-danger: var(--danger);
+    --color-danger-bg: var(--danger-bg);
+    --color-warning: var(--warning);
+    --color-success: var(--success);
+    --color-success-bg: var(--success-bg);
 
-  --font-mono: var(--mono);
-  --font-sans: var(--sans);
+    --font-mono: var(--mono);
+    --font-sans: var(--sans);
 }
 
 @layer components {
-  .btn-primary {
-    @apply inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer;
-  }
+    .btn-primary {
+        @apply inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer;
+    }
 
-  .btn-secondary {
-    @apply inline-flex items-center gap-1.5 rounded-md border border-border bg-bg px-3.5 py-2 text-[13px] font-medium text-text transition-colors hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer;
-  }
+    .btn-secondary {
+        @apply inline-flex items-center gap-1.5 rounded-md border border-border bg-bg px-3.5 py-2 text-[13px] font-medium text-text transition-colors hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer;
+    }
 
-  .btn-sm {
-    @apply px-2.5 py-1 text-xs;
-  }
+    .btn-sm {
+        @apply px-2.5 py-1 text-xs;
+    }
 
-  .btn-xs {
-    @apply px-1.5 py-0.5 text-[11px];
-  }
+    .btn-xs {
+        @apply px-1.5 py-0.5 text-[11px];
+    }
 
-  .icon-btn-tiny {
-    @apply inline-flex cursor-pointer items-center rounded border-0 bg-transparent p-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text;
-  }
+    .icon-btn-tiny {
+        @apply inline-flex cursor-pointer items-center rounded border-0 bg-transparent p-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text;
+    }
 
-  .chip-btn {
-    @apply cursor-pointer rounded-full border border-border bg-bg px-2.5 py-0.5 text-[11px] text-text-muted transition-colors hover:border-text-muted hover:text-text;
-  }
+    .chip-btn {
+        @apply cursor-pointer rounded-full border border-border bg-bg px-2.5 py-0.5 text-[11px] text-text-muted transition-colors hover:border-text-muted hover:text-text;
+    }
 
-  .chip-active {
-    @apply border-accent bg-accent/20 text-white;
-  }
+    .chip-active {
+        @apply border-accent bg-accent/20 text-white;
+    }
 
-  .meta-pill {
-    @apply rounded border border-border bg-bg px-2 py-0.5 font-mono text-[11px] text-text-muted;
-  }
+    .meta-pill {
+        @apply rounded border border-border bg-bg px-2 py-0.5 font-mono text-[11px] text-text-muted;
+    }
 
-  .form-input,
-  .form-select,
-  .form-textarea {
-    @apply rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs text-text outline-none focus:border-accent;
-  }
+    .form-input,
+    .form-select,
+    .form-textarea {
+        @apply rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs text-text outline-none focus:border-accent;
+    }
 
-  .form-textarea {
-    @apply min-h-[34px] resize-y;
-  }
+    .form-textarea {
+        @apply min-h-8.5 resize-y;
+    }
 
-  /* Dense virtualized SQLite grid */
-  .data-table {
-    @apply w-full border-collapse font-mono text-xs;
-  }
+    /* Dense virtualized SQLite grid */
+    .data-table {
+        @apply w-full border-collapse font-mono text-xs;
+    }
 
-  .data-table th,
-  .data-table td {
-    @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border px-2.5 py-1.5 text-left;
-  }
+    .data-table th,
+    .data-table td {
+        @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border px-2.5 py-1.5 text-left;
+    }
 
-  .data-table thead th {
-    @apply sticky top-0 z-[2] bg-bg-elevated font-semibold text-text;
-  }
+    .data-table thead th {
+        @apply sticky top-0 z-2 bg-bg-elevated font-semibold text-text;
+    }
 
-  .data-table tbody tr:hover td {
-    @apply bg-bg-hover;
-  }
+    .data-table tbody tr:hover td {
+        @apply bg-bg-hover;
+    }
 
-  .data-table tbody td {
-    @apply cursor-pointer;
-  }
+    .data-table tbody td {
+        @apply cursor-pointer;
+    }
 
-  .data-table td.row-num-col,
-  .data-table th.row-num-col {
-    @apply w-12 select-none bg-bg-elevated text-right text-text-muted;
-  }
+    .data-table td.row-num-col,
+    .data-table th.row-num-col {
+        @apply w-12 select-none bg-bg-elevated text-right text-text-muted;
+    }
 
-  .data-table td.actions-col,
-  .data-table th.actions-col {
-    @apply w-9 px-1 py-0.5 text-center;
-  }
+    .data-table td.actions-col,
+    .data-table th.actions-col {
+        @apply w-9 px-1 py-0.5 text-center;
+    }
 
-  .data-table td.inline-edit-cell {
-    @apply p-0;
-  }
+    .data-table td.inline-edit-cell {
+        @apply p-0;
+    }
 
-  .data-table td.no-rows-cell {
-    @apply p-6 text-center text-text-muted;
-  }
+    .data-table td.no-rows-cell {
+        @apply p-6 text-center text-text-muted;
+    }
 }

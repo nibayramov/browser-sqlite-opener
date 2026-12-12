@@ -14,7 +14,7 @@ export function ToastContainer() {
 
   return (
     <div
-      className="pointer-events-none fixed bottom-4 right-4 z-[80] flex max-w-[400px] flex-col gap-2"
+      className="pointer-events-none fixed bottom-4 right-4 z-80 flex max-w-100 flex-col gap-2"
       role="region"
       aria-label="Notifications"
     >
