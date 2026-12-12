@@ -269,9 +269,19 @@ export const TopHeader = memo(function TopHeader({
   return (
     <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-bg-elevated px-3.5">
       <div className="flex items-center gap-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold tracking-tight">
-          <DatabaseIcon size={18} className="text-accent" />
-          <span>SQLite Lens</span>
+        <div
+          className="flex select-none items-center gap-2 text-sm font-semibold tracking-tight"
+          title="Powered by sqlite-ts-engine"
+        >
+          <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-accent-border bg-accent-soft text-accent">
+            <DatabaseIcon size={14} />
+          </span>
+          <span className="flex items-baseline gap-1">
+            <span className="text-text">SQLite</span>
+            <span className="rounded bg-bg-subtle px-1 py-0.5 font-mono text-[10px] font-semibold leading-none tracking-normal text-accent">
+              TS
+            </span>
+          </span>
         </div>
 
         {fileName && (
