@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Code2,
   Download,
+  Maximize2,
   Plus,
   Search,
   Trash2,
@@ -68,6 +69,7 @@ export function DataGrid({
     originalRowIndex: number;
     colIdx: number;
     value: string;
+    dirty: boolean;
   } | null>(null);
 
   const rowCount = result?.values.length ?? 0;
@@ -107,6 +109,10 @@ export function DataGrid({
 
   const commitInlineEdit = () => {
     if (!inlineEdit || !onEditCell) {
+      setInlineEdit(null);
+      return;
+    }
+    if (!inlineEdit.dirty) {
       setInlineEdit(null);
       return;
     }
@@ -150,7 +156,7 @@ export function DataGrid({
           <span className="meta-pill">{result.executionTimeMs.toFixed(1)} ms</span>
           {editable && (
             <span className="text-[11px] text-text-muted">
-              Double-click a cell to edit inline, or click to open editor
+              Click a cell to edit inline, or expand for full editor
             </span>
           )}
           {!editable && onEditViewSql && (
@@ -273,16 +279,34 @@ export function DataGrid({
                         const isInlineEditing =
                           inlineEdit?.displayRowIdx === rowIdx && inlineEdit?.colIdx === colIdx;
 
+                        const canInlineEdit =
+                          editable && Boolean(onEditCell) && !(cell instanceof Uint8Array);
+
+                        const openModal = () => {
+                          setInlineEdit(null);
+                          setInspected({
+                            column: result.columns[colIdx],
+                            colIndex: colIdx,
+                            originalRowIndex,
+                            displayRowNumber: absoluteRowNum,
+                            value: cell,
+                          });
+                        };
+
                         if (isInlineEditing) {
                           return (
-                            <td key={colIdx} className="inline-edit-cell">
+                            <td key={colIdx} className="inline-edit-cell relative">
                               <input
                                 type="text"
-                                className="h-full w-full min-w-[90px] border-2 border-accent bg-bg px-2 py-1 font-mono text-xs text-text outline-none"
+                                className="h-full w-full min-w-[90px] border-2 border-accent bg-bg py-1 pl-2 pr-7 font-mono text-xs text-text outline-none"
                                 value={inlineEdit.value}
                                 autoFocus
                                 onChange={(e) =>
-                                  setInlineEdit({ ...inlineEdit, value: e.target.value })
+                                  setInlineEdit({
+                                    ...inlineEdit,
+                                    value: e.target.value,
+                                    dirty: true,
+                                  })
                                 }
                                 onBlur={commitInlineEdit}
                                 onKeyDown={(e) => {
@@ -294,6 +318,19 @@ export function DataGrid({
                                   }
                                 }}
                               />
+                              <button
+                                type="button"
+                                className="icon-btn-tiny absolute right-1 top-1/2 -translate-y-1/2 bg-bg/90"
+                                title="Open full editor"
+                                aria-label="Open full editor"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openModal();
+                                }}
+                              >
+                                <Maximize2 size={11} />
+                              </button>
                             </td>
                           );
                         }
@@ -301,31 +338,26 @@ export function DataGrid({
                         return (
                           <td
                             key={colIdx}
-                            className={preview.kind === 'number' ? 'text-[#79c0ff]' : ''}
-                            onClick={() =>
-                              setInspected({
-                                column: result.columns[colIdx],
-                                colIndex: colIdx,
-                                originalRowIndex,
-                                displayRowNumber: absoluteRowNum,
-                                value: cell,
-                              })
-                            }
-                            onDoubleClick={(e) => {
-                              if (!editable || !onEditCell || cell instanceof Uint8Array) return;
-                              e.stopPropagation();
-                              setInspected(null);
-                              setInlineEdit({
-                                displayRowIdx: rowIdx,
-                                originalRowIndex,
-                                colIdx,
-                                value: cell === null ? '' : String(cell),
-                              });
+                            className={`group relative ${preview.kind === 'number' ? 'text-[#79c0ff]' : ''}`}
+                            onClick={() => {
+                              if (canInlineEdit) {
+                                setInlineEdit({
+                                  displayRowIdx: rowIdx,
+                                  originalRowIndex,
+                                  colIdx,
+                                  value: cell === null ? '' : String(cell),
+                                  dirty: false,
+                                });
+                              } else {
+                                openModal();
+                              }
                             }}
                             title={
-                              editable
-                                ? 'Click to inspect/edit • Double-click for quick inline edit'
-                                : 'Click to inspect cell value'
+                              canInlineEdit
+                                ? 'Click to edit inline'
+                                : cell instanceof Uint8Array
+                                  ? 'Click to inspect/edit BLOB'
+                                  : 'Click to inspect cell value'
                             }
                           >
                             {preview.kind === 'null' ? (
@@ -338,6 +370,20 @@ export function DataGrid({
                               </span>
                             ) : (
                               <span>{preview.text}</span>
+                            )}
+                            {canInlineEdit && (
+                              <button
+                                type="button"
+                                className="icon-btn-tiny absolute right-1 top-1/2 -translate-y-1/2 bg-bg-elevated/95 opacity-0 transition-opacity group-hover:opacity-100"
+                                title="Open full editor"
+                                aria-label="Open full editor"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openModal();
+                                }}
+                              >
+                                <Maximize2 size={11} />
+                              </button>
                             )}
                           </td>
                         );
