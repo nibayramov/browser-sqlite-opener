@@ -9,8 +9,10 @@ import {
   FolderOpen,
   HardDrive,
   Link2,
+  Moon,
   RefreshCw,
   Save,
+  Sun,
   Table2,
   X,
 } from 'lucide-react';
@@ -60,9 +62,32 @@ import {
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ToastContainer } from './ui/ToastContainer';
 
+const THEME_STORAGE_KEY = 'sqlite-lens-theme';
+
+function getInitialTheme(): 'dark' | 'light' {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light') {
+    return 'light';
+  }
+  return 'dark';
+}
+
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+      return next;
+    });
+  };
 
   // Modal state
   const [showCreateTable, setShowCreateTable] = useState(false);
@@ -208,14 +233,16 @@ export function App() {
             </div>
 
             {fileName && (
-              <div className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-0.5 text-xs">
-                <span className="font-mono font-medium">{fileName}</span>
-                <span className="text-text-muted">{formatBytes(fileSize)}</span>
+              <div className="flex items-center gap-2 rounded-md border border-border bg-bg px-2.5 py-1 text-xs">
+                <span className="font-mono font-medium text-text">{fileName}</span>
+                <span className="font-mono text-[11px] tabular-nums text-text-muted">
+                  {formatBytes(fileSize)}
+                </span>
 
                 {hasLocalFileHandle ? (
                   syncStatus === 'saving' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/15 px-1.5 py-0.2 text-[10px] font-semibold text-accent">
-                      <RefreshCw size={10} className="animate-spin" />
+                    <span className="status-pill border-accent-border bg-accent-soft text-accent">
+                      <RefreshCw size={11} className="animate-spin" />
                       {syncProgress !== null ? `Syncing ${syncProgress}%` : 'Syncing'}
                     </span>
                   ) : syncStatus === 'error' ? (
@@ -223,13 +250,13 @@ export function App() {
                       type="button"
                       onClick={() => void syncToLocalFileNow({ requestPermission: true })}
                       title={syncError ?? 'Click to retry syncing to local file'}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-red-400"
+                      className="status-pill cursor-pointer border-danger-border bg-danger-bg text-danger transition-opacity hover:opacity-85"
                     >
                       Sync error · Retry
                     </button>
                   ) : syncStatus === 'unsynced' || isDirty ? (
                     <span
-                      className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]"
+                      className="status-pill border-warning-border bg-warning-bg text-warning"
                       title="Edits are saved instantly in OPFS. Press Cmd/Ctrl+S or click Sync Now to flush to disk."
                     >
                       {pendingEditCount > 0
@@ -238,10 +265,10 @@ export function App() {
                     </span>
                   ) : (
                     <span
-                      className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-400"
+                      className="status-pill border-success-border bg-success-bg text-success"
                       title="Live edits persist in OPFS and auto-sync to your local file"
                     >
-                      <CheckCircle2 size={10} />
+                      <CheckCircle2 size={11} />
                       Synced to disk
                     </span>
                   )
@@ -249,15 +276,15 @@ export function App() {
                   <>
                     {storageMode === 'opfs' && (
                       <span
-                        className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/12 px-1.5 py-0.2 text-[10px] font-semibold text-accent"
+                        className="status-pill border-accent-border bg-accent-soft text-accent"
                         title="Saved live in browser OPFS (sandboxed storage)"
                       >
-                        <HardDrive size={10} />
+                        <HardDrive size={11} />
                         OPFS
                       </span>
                     )}
                     {isDirty && (
-                      <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
+                      <span className="status-pill border-warning-border bg-warning-bg text-warning">
                         Modified
                       </span>
                     )}
@@ -269,6 +296,7 @@ export function App() {
                   className="icon-btn-tiny"
                   onClick={() => void handleCloseDb()}
                   title="Close database"
+                  aria-label="Close database"
                 >
                   <X size={13} />
                 </button>
@@ -279,13 +307,19 @@ export function App() {
           <div className="flex items-center gap-2">
             {fileName && (
               <>
-                <div className="flex rounded-md border border-border bg-bg p-0.5">
+                <div
+                  className="flex rounded-md border border-border bg-bg-inset p-0.5"
+                  role="tablist"
+                  aria-label="Workspace mode"
+                >
                   <button
                     type="button"
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    role="tab"
+                    aria-selected={activeMode === 'browse'}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
                       activeMode === 'browse'
-                        ? 'bg-bg-hover text-text'
-                        : 'bg-transparent text-text-muted hover:text-text'
+                        ? 'border border-border bg-bg-elevated text-text shadow-xs'
+                        : 'border border-transparent bg-transparent text-text-muted hover:text-text'
                     }`}
                     onClick={() => setActiveMode('browse')}
                   >
@@ -294,10 +328,12 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    role="tab"
+                    aria-selected={activeMode === 'sql'}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
                       activeMode === 'sql'
-                        ? 'bg-bg-hover text-text'
-                        : 'bg-transparent text-text-muted hover:text-text'
+                        ? 'border border-border bg-bg-elevated text-text shadow-xs'
+                        : 'border border-transparent bg-transparent text-text-muted hover:text-text'
                     }`}
                     onClick={() => setActiveMode('sql')}
                   >
@@ -317,7 +353,7 @@ export function App() {
                         : 'Auto-sync to local file is OFF (click to enable)'
                     }
                   >
-                    <RefreshCw size={13} className={autoSync ? 'text-emerald-400' : 'text-text-muted'} />
+                    <RefreshCw size={13} className={autoSync ? 'text-success' : 'text-text-muted'} />
                     {autoSync ? 'Auto-sync: On' : 'Auto-sync: Off'}
                   </button>
                 )}
@@ -375,6 +411,15 @@ export function App() {
             >
               <FolderOpen size={14} />
               Open File
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm px-2"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
             </button>
           </div>
         </header>
