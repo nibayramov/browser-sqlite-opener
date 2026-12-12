@@ -73,16 +73,20 @@ export function detectBlobImageDataUrl(bytes: Uint8Array): string | null {
   return `data:${mime};base64,${btoa(bin)}`;
 }
 
+export function detectColumnEditType(colMeta?: ColumnInfo): Exclude<ValueEditType, 'NULL'> {
+  const upper = colMeta?.type.toUpperCase() ?? '';
+  if (upper.includes('BLOB')) return 'BLOB';
+  if (upper.includes('INT')) return 'INTEGER';
+  if (upper.includes('REAL') || upper.includes('FLOAT') || upper.includes('DOUBLE')) return 'REAL';
+  return 'TEXT';
+}
+
 export function detectValueType(val: CellValue, colMeta?: ColumnInfo): ValueEditType {
   if (val === null) return 'NULL';
   if (val instanceof Uint8Array) return 'BLOB';
   if (typeof val === 'bigint') return 'INTEGER';
   if (typeof val === 'number') return Number.isInteger(val) ? 'INTEGER' : 'REAL';
-  const upper = colMeta?.type.toUpperCase() ?? '';
-  if (upper.includes('BLOB')) return 'BLOB';
-  if (upper.includes('INT')) return 'INTEGER';
-  if (upper.includes('REAL') || upper.includes('FLOAT')) return 'REAL';
-  return 'TEXT';
+  return detectColumnEditType(colMeta);
 }
 
 export function formatCellPreview(val: CellValue): {

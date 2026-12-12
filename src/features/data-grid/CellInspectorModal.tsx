@@ -5,6 +5,7 @@ import {
   bytesToSpacedHex,
   coerceEditedCellValue,
   detectBlobImageDataUrl,
+  detectColumnEditType,
   detectValueType,
   HEX_PREVIEW_BYTES,
   INLINE_HEX_EDIT_LIMIT,
@@ -39,9 +40,17 @@ export function CellInspectorModal({
 }: CellInspectorModalProps) {
   const blobFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [modalType, setModalType] = useState<ValueEditType>(() =>
-    detectValueType(inspected.value, colMeta)
-  );
+  const primaryType = useMemo<Exclude<ValueEditType, 'NULL'>>(() => {
+    if (inspected.value !== null) {
+      const detected = detectValueType(inspected.value, colMeta);
+      if (detected !== 'NULL') return detected;
+    }
+    return detectColumnEditType(colMeta);
+  }, [inspected.value, colMeta]);
+
+  const allowNull = !colMeta?.notnull || inspected.value === null;
+  const [isNull, setIsNull] = useState<boolean>(() => inspected.value === null);
+  const modalType: ValueEditType = isNull ? 'NULL' : primaryType;
   const [modalBlob, setModalBlob] = useState<Uint8Array | null>(() =>
     inspected.value instanceof Uint8Array ? inspected.value : null
   );
@@ -107,12 +116,15 @@ export function CellInspectorModal({
     }
   };
 
+  const showActionBar = Boolean(formattedJson) || modalType === 'BLOB';
+
   return (
     <Modal
       title={
         <>
           <strong>{inspected.column}</strong>
           <span className="meta-pill">Row #{inspected.displayRowNumber}</span>
+          <span className="meta-pill">{primaryType}</span>
         </>
       }
       size="md"
@@ -120,31 +132,17 @@ export function CellInspectorModal({
     >
       {editable && onSave ? (
         <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex gap-1.5">
-              {(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NULL'] as ValueEditType[]).map((t) => (
+          {showActionBar && (
+            <div className="flex items-center justify-end gap-1.5">
+              {formattedJson && (
                 <button
-                  key={t}
                   type="button"
-                  className={`chip-btn ${modalType === t ? 'chip-active' : ''}`}
-                  onClick={() => {
-                    setModalType(t);
-                    setModalError(null);
-                  }}
+                  className="chip-btn"
+                  onClick={() => setModalDraft(formattedJson)}
                 >
-                  {t}
+                  Format JSON
                 </button>
-              ))}
-            </div>
-            {formattedJson && (
-              <button
-                type="button"
-                className="chip-btn"
-                onClick={() => setModalDraft(formattedJson)}
-              >
-                Format JSON
-              </button>
-            )}
+              )}
             {modalType === 'BLOB' && (
               <div className="flex items-center gap-1.5">
                 <input
@@ -187,7 +185,8 @@ export function CellInspectorModal({
                 )}
               </div>
             )}
-          </div>
+            </div>
+          )}
 
           {modalType === 'NULL' ? (
             <div className="rounded-md border border-dashed border-border bg-bg p-5 text-center text-text-muted">
@@ -259,19 +258,39 @@ export function CellInspectorModal({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={saving}
-              onClick={handleSave}
-            >
-              <Check size={14} />
-              {saving ? 'Saving...' : 'Save Cell'}
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div>
+              {allowNull && (
+                <button
+                  type="button"
+                  className={`btn-secondary btn-sm ${
+                    isNull
+                      ? 'border-accent/60 bg-accent/15 text-text'
+                      : 'text-text-muted hover:text-text'
+                  }`}
+                  onClick={() => {
+                    setIsNull((prev) => !prev);
+                    setModalError(null);
+                  }}
+                >
+                  {isNull ? 'Edit Value' : 'Set NULL'}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                disabled={saving}
+                onClick={handleSave}
+              >
+                <Check size={14} />
+                {saving ? 'Saving...' : 'Save Cell'}
+              </button>
+            </div>
           </div>
         </div>
       ) : inspected.value instanceof Uint8Array ? (
