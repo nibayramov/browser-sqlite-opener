@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 678" width="1200" height="678">
+  <rect x="0.5" y="0.5" width="1199" height="677" rx="16" fill="#0B1120" stroke="#334155" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">Benchmark: sqlite-ts-engine vs Native bun:sqlite</text>
+  <text x="36" y="60" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#64748B">Normalized per-workload execution time (shorter bar = faster)  |  Apple M1, Bun 1.4.5  |  33/33 row counts matched</text>
+
+  <!-- Legend -->
+  <g transform="translate(880, 22)">
+    <rect x="0" y="0" width="12" height="12" rx="3" fill="#22D3EE"/>
+    <text x="18" y="10" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">sqlite-ts-engine</text>
+    <rect x="140" y="0" width="12" height="12" rx="3" fill="#F59E0B"/>
+    <text x="158" y="10" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#94A3B8">bun:sqlite (native)</text>
+  </g>
+  <line x1="36" y1="74" x2="1164" y2="74" stroke="#1E293B" stroke-width="1"/>
+
+  <text x="36" y="104" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">Open 24.7 MB Northwind DB (cold)</text>
+  <text x="36" y="120" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">COLD</text>
+  <rect x="395" y="92" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="109" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="92" width="38.4" height="12" rx="4" fill="#22D3EE"/>
+  <text x="441.4" y="102" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.06 ms</text>
+  <rect x="395" y="109" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="119" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">0.89 ms</text>
+  <rect x="1070" y="96" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="112" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">15.2x faster</text>
+  <rect x="24" y="130" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">Cold COUNT(*) on 609k Order Details</text>
+  <text x="36" y="166" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">COLD</text>
+  <rect x="395" y="138" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="155" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="138" width="44.0" height="12" rx="4" fill="#22D3EE"/>
+  <text x="447.0" y="148" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.26 ms</text>
+  <rect x="395" y="155" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="165" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">3.37 ms</text>
+  <rect x="1070" y="142" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="158" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">13.0x faster</text>
+  <text x="36" y="196" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">Cold LIMIT 50 OFFSET 50000</text>
+  <text x="36" y="212" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">COLD</text>
+  <rect x="395" y="184" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="201" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="184" width="53.1" height="12" rx="4" fill="#22D3EE"/>
+  <text x="456.1" y="194" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.15 ms</text>
+  <rect x="395" y="201" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="211" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">1.61 ms</text>
+  <rect x="1070" y="188" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="204" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">10.9x faster</text>
+  <rect x="24" y="222" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">GROUP BY ProductID (609k rows)</text>
+  <text x="36" y="258" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">WARM READ</text>
+  <rect x="395" y="230" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="247" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="230" width="81.2" height="12" rx="4" fill="#22D3EE"/>
+  <text x="484.2" y="240" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">27.36 ms</text>
+  <rect x="395" y="247" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="257" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">191.96 ms</text>
+  <rect x="1070" y="234" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="250" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">7.0x faster</text>
+  <text x="36" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">2-way JOIN Orders x Order Details</text>
+  <text x="36" y="304" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">WARM READ</text>
+  <rect x="395" y="276" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="293" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="276" width="88.4" height="12" rx="4" fill="#22D3EE"/>
+  <text x="491.4" y="286" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">31.99 ms</text>
+  <rect x="395" y="293" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="303" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">206.37 ms</text>
+  <rect x="1070" y="280" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="296" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">6.5x faster</text>
+  <rect x="24" y="314" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="334" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">3-way JOIN Customers x Orders x OD</text>
+  <text x="36" y="350" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">WARM READ</text>
+  <rect x="395" y="322" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="339" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="322" width="150.4" height="12" rx="4" fill="#22D3EE"/>
+  <text x="553.4" y="332" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">89.17 ms</text>
+  <rect x="395" y="339" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="349" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">337.88 ms</text>
+  <rect x="1070" y="326" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="342" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">3.8x faster</text>
+  <text x="36" y="380" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">ORDER BY UnitPrice DESC LIMIT 50</text>
+  <text x="36" y="396" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">WARM READ</text>
+  <rect x="395" y="368" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="385" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="368" width="202.7" height="12" rx="4" fill="#22D3EE"/>
+  <text x="605.7" y="378" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">10.88 ms</text>
+  <rect x="395" y="385" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="395" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">30.59 ms</text>
+  <rect x="1070" y="372" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="388" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">2.8x faster</text>
+  <rect x="24" y="406" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">Bulk INSERT 50k rows (batched tx)</text>
+  <text x="36" y="442" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">WRITE</text>
+  <rect x="395" y="414" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="431" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="414" width="280.2" height="12" rx="4" fill="#22D3EE"/>
+  <text x="683.2" y="424" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">13.43 ms</text>
+  <rect x="395" y="431" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="441" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">27.32 ms</text>
+  <rect x="1070" y="418" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="434" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">2.0x faster</text>
+  <text x="36" y="472" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">1,000 PK point lookups (50k table)</text>
+  <text x="36" y="488" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">READ</text>
+  <rect x="395" y="460" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="477" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="460" width="262.4" height="12" rx="4" fill="#22D3EE"/>
+  <text x="665.4" y="470" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.29 ms</text>
+  <rect x="395" y="477" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="487" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">0.63 ms</text>
+  <rect x="1070" y="464" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="480" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">2.2x faster</text>
+  <rect x="24" y="498" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="518" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">50k CASE + math + string + GROUP BY</text>
+  <text x="36" y="534" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">READ</text>
+  <rect x="395" y="506" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="523" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="506" width="158.9" height="12" rx="4" fill="#22D3EE"/>
+  <text x="561.9" y="516" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">4.35 ms</text>
+  <rect x="395" y="523" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="533" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">15.60 ms</text>
+  <rect x="1070" y="510" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="526" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">3.6x faster</text>
+  <text x="36" y="564" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">Range scan moderate (5k of 50k)</text>
+  <text x="36" y="580" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">INDEX</text>
+  <rect x="395" y="552" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="569" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="552" width="80.5" height="12" rx="4" fill="#22D3EE"/>
+  <text x="483.5" y="562" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.24 ms</text>
+  <rect x="395" y="569" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="579" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">1.70 ms</text>
+  <rect x="1070" y="556" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="572" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">7.1x faster</text>
+  <rect x="24" y="590" width="1152" height="46" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="36" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F8FAFC">200 prepared narrow range scans</text>
+  <text x="36" y="626" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">INDEX</text>
+  <rect x="395" y="598" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="615" width="570" height="12" rx="4" fill="#1E293B" fill-opacity="0.45"/>
+  <rect x="395" y="598" width="93.1" height="12" rx="4" fill="#22D3EE"/>
+  <text x="496.1" y="608" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#22D3EE">0.74 ms</text>
+  <rect x="395" y="615" width="570.0" height="12" rx="4" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="973.0" y="625" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#94A3B8">4.53 ms</text>
+  <rect x="1070" y="602" width="94" height="24" rx="12" fill="#064E3B" fill-opacity="0.6" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1117" y="618" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">6.1x faster</text>
+  <line x1="36" y1="640" x2="1164" y2="640" stroke="#1E293B" stroke-width="1"/>
+  <text x="36" y="660" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#64748B">Full 33-benchmark suite geometric mean: 5.0x faster (0.2x ratio vs bun:sqlite). Reproduce with: bun run bench</text>
+</svg>

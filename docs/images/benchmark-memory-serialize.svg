@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 450" width="1200" height="450">
+  <rect x="0.5" y="0.5" width="1199" height="449" rx="16" fill="#0B1120" stroke="#334155" stroke-width="1"/>
+
+  <!-- Left Panel: Peak JS Heap -->
+  <rect x="28" y="24" width="558" height="388" rx="12" fill="#111827" stroke="#1E293B" stroke-width="1"/>
+  <text x="48" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Peak JS Heap Delta (MB)</text>
+  <text x="48" y="75" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#64748B">Lower is better  |  Lazy binary scan avoids eager hydration</text>
+
+  <!-- Legend Left -->
+  <rect x="48" y="90" width="10" height="10" rx="2" fill="#22D3EE"/>
+  <text x="64" y="99" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#F8FAFC">sqlite-ts-engine</text>
+  <rect x="176" y="90" width="10" height="10" rx="2" fill="#F59E0B"/>
+  <text x="192" y="99" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#94A3B8">bun:sqlite</text>
+
+  <text x="48" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Open 24.7 MB Northwind (lazy)</text>
+  <rect x="48" y="131" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="131" width="4.0" height="10" rx="3" fill="#22D3EE"/>
+  <text x="60.0" y="140" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#22D3EE">0.03 MB</text>
+  <rect x="48" y="146" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="146" width="395.8" height="10" rx="3" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="451.8" y="155" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#94A3B8">47.12 MB</text>
+  <text x="48" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Northwind + 609k GROUP BY</text>
+  <rect x="48" y="195" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="195" width="4.0" height="10" rx="3" fill="#22D3EE"/>
+  <text x="60.0" y="204" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#22D3EE">0.00 MB</text>
+  <rect x="48" y="210" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="210" width="396.0" height="10" rx="3" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="452.0" y="219" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#94A3B8">47.14 MB</text>
+  <text x="48" y="250" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Northwind + 3-way JOIN</text>
+  <rect x="48" y="259" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="259" width="4.0" height="10" rx="3" fill="#22D3EE"/>
+  <text x="60.0" y="268" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#22D3EE">0.23 MB</text>
+  <rect x="48" y="274" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="274" width="396.1" height="10" rx="3" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="452.1" y="283" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#94A3B8">47.16 MB</text>
+  <text x="48" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Build 50k DB + 2 indexes*</text>
+  <rect x="48" y="323" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="323" width="84.3" height="10" rx="3" fill="#22D3EE"/>
+  <text x="140.3" y="332" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#22D3EE">10.04 MB</text>
+  <rect x="48" y="338" width="420" height="10" rx="3" fill="#1E293B" fill-opacity="0.5"/>
+  <rect x="48" y="338" width="4.0" height="10" rx="3" fill="#F59E0B" fill-opacity="0.85"/>
+  <text x="60.0" y="347" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#94A3B8">0.02 MB</text>
+  <text x="48" y="395" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">*bun:sqlite stores in-memory rows in C heap (RSS +3.8 MB vs TS +3.2 MB)</text>
+
+  <!-- Right Panel: Serialization -->
+  <rect x="614" y="24" width="558" height="388" rx="12" fill="#111827" stroke="#1E293B" stroke-width="1"/>
+  <text x="634" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Serialization Latency (ms)</text>
+  <text x="634" y="75" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#64748B">All outputs pass native PRAGMA integrity_check = ok</text>
+
+  <!-- Table headers -->
+  <text x="634" y="106" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748B">SCENARIO</text>
+  <text x="930" y="106" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#F59E0B">BUN</text>
+  <text x="1020" y="106" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#22D3EE">TS ENGINE</text>
+  <text x="1150" y="106" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748B">DELTA</text>
+  <line x1="634" y1="115" x2="1152" y2="115" stroke="#334155" stroke-width="1"/>
+
+  <text x="634" y="152" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">50k DB: Clean serialize</text>
+  <text x="930" y="152" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#94A3B8">0.11 ms</text>
+  <text x="1020" y="152" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#22D3EE">0.00 ms</text>
+  <rect x="1048" y="136" width="102" height="22" rx="11" fill="#162033" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1099" y="151" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#34D399">182x faster</text>
+  <rect x="628" y="176" width="530" height="44" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="634" y="202" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">50k DB: 1-row UPDATE</text>
+  <text x="930" y="202" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#94A3B8">0.23 ms</text>
+  <text x="1020" y="202" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#22D3EE">0.25 ms</text>
+  <rect x="1048" y="186" width="102" height="22" rx="11" fill="#162033" stroke="#94A3B8" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1099" y="201" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#94A3B8">1.1x</text>
+  <text x="634" y="252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Northwind 24.7 MB: 1-row OD edit</text>
+  <text x="930" y="252" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#94A3B8">2.21 ms</text>
+  <text x="1020" y="252" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#22D3EE">0.88 ms</text>
+  <rect x="1048" y="236" width="102" height="22" rx="11" fill="#162033" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1099" y="251" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#34D399">2.5x faster</text>
+  <rect x="628" y="276" width="530" height="44" rx="6" fill="#0F172A" fill-opacity="0.7"/>
+  <text x="634" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">Northwind 24.7 MB: 1-row Cat edit</text>
+  <text x="930" y="302" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#94A3B8">1.95 ms</text>
+  <text x="1020" y="302" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#22D3EE">3.37 ms</text>
+  <rect x="1048" y="286" width="102" height="22" rx="11" fill="#162033" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1099" y="301" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#F59E0B">1.7x</text>
+  <text x="634" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F8FAFC">50k DB: 1st cold serialize*</text>
+  <text x="930" y="352" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" fill="#94A3B8">0.42 ms</text>
+  <text x="1020" y="352" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#22D3EE">33.27 ms</text>
+  <rect x="1048" y="336" width="102" height="22" rx="11" fill="#162033" stroke="#FB7185" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1099" y="351" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FB7185">cold build</text>
+  <text x="634" y="395" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">*1st cold serialize builds initial B-Tree; subsequent edits patch 4 KB pages</text>
+  <text x="28" y="434" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#64748B">Reproduce both suites locally: bun run bench  &amp;&amp;  bun run bench:serialize</text>
+</svg>
