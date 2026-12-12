@@ -6,6 +6,8 @@ import {
   coerceEditedCellValue,
   detectBlobImageDataUrl,
   detectValueType,
+  HEX_PREVIEW_BYTES,
+  INLINE_HEX_EDIT_LIMIT,
   tryPrettyJson,
   type ValueEditType,
 } from '../../services/cellCodec';
@@ -43,10 +45,17 @@ export function CellInspectorModal({
   const [modalBlob, setModalBlob] = useState<Uint8Array | null>(() =>
     inspected.value instanceof Uint8Array ? inspected.value : null
   );
+  const [hexLoaded, setHexLoaded] = useState<boolean>(() =>
+    inspected.value instanceof Uint8Array
+      ? inspected.value.byteLength <= INLINE_HEX_EDIT_LIMIT
+      : true
+  );
   const [modalDraft, setModalDraft] = useState<string>(() => {
     if (inspected.value === null) return '';
     if (inspected.value instanceof Uint8Array) {
-      return inspected.value.byteLength <= 4096 ? bytesToSpacedHex(inspected.value, 4096) : '';
+      return inspected.value.byteLength <= INLINE_HEX_EDIT_LIMIT
+        ? bytesToSpacedHex(inspected.value, INLINE_HEX_EDIT_LIMIT)
+        : '';
     }
     return String(inspected.value);
   });
@@ -63,11 +72,17 @@ export function CellInspectorModal({
     return tryPrettyJson(modalDraft);
   }, [modalType, modalDraft]);
 
+  const blobHexPreview = useMemo(() => {
+    if (!modalBlob || hexLoaded || modalDraft !== '') return null;
+    const hex = bytesToSpacedHex(modalBlob, HEX_PREVIEW_BYTES);
+    return modalBlob.byteLength > HEX_PREVIEW_BYTES ? `${hex} ...` : hex;
+  }, [modalBlob, hexLoaded, modalDraft]);
+
   const readOnlyDisplay = useMemo(() => {
     if (inspected.value === null) return 'NULL';
     if (inspected.value instanceof Uint8Array) {
-      const hex = bytesToSpacedHex(inspected.value, 256);
-      const suffix = inspected.value.byteLength > 256 ? ' ...' : '';
+      const hex = bytesToSpacedHex(inspected.value, HEX_PREVIEW_BYTES);
+      const suffix = inspected.value.byteLength > HEX_PREVIEW_BYTES ? ' ...' : '';
       return `BLOB (${inspected.value.byteLength.toLocaleString()} bytes)\n\nHex preview:\n${hex}${suffix}`;
     }
     if (typeof inspected.value === 'string') {
@@ -81,7 +96,9 @@ export function CellInspectorModal({
     setSaving(true);
     setModalError(null);
     try {
-      const nextVal = coerceEditedCellValue(modalType, modalDraft, modalBlob);
+      const nextVal = coerceEditedCellValue(modalType, modalDraft, modalBlob, {
+        preserveBlobIfBlank: !hexLoaded,
+      });
       await onSave(inspected.originalRowIndex, inspected.colIndex, nextVal);
       onClose();
     } catch (err) {
@@ -138,8 +155,10 @@ export function CellInspectorModal({
                     const file = e.target.files?.[0];
                     if (!file) return;
                     const buf = new Uint8Array(await file.arrayBuffer());
+                    const canLoadInline = buf.byteLength <= INLINE_HEX_EDIT_LIMIT;
                     setModalBlob(buf);
-                    setModalDraft(buf.byteLength <= 4096 ? bytesToSpacedHex(buf, 4096) : '');
+                    setHexLoaded(canLoadInline);
+                    setModalDraft(canLoadInline ? bytesToSpacedHex(buf, INLINE_HEX_EDIT_LIMIT) : '');
                     setModalError(null);
                   }}
                 />
@@ -185,16 +204,39 @@ export function CellInspectorModal({
                   />
                 </div>
               )}
-              {modalBlob && modalBlob.byteLength > 4096 && modalDraft === '' && (
-                <div className="rounded-md border border-dashed border-border bg-bg p-5 text-center text-text-muted">
-                  Binary BLOB ({modalBlob.byteLength.toLocaleString()} bytes). Upload a file to
-                  replace, or type hex bytes below to overwrite.
+              {modalBlob && !hexLoaded && modalDraft === '' && (
+                <div className="flex flex-col gap-2 rounded-md border border-dashed border-border bg-bg p-3 text-text-muted">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span>
+                      Binary BLOB ({modalBlob.byteLength.toLocaleString()} bytes) — showing first{' '}
+                      {Math.min(HEX_PREVIEW_BYTES, modalBlob.byteLength).toLocaleString()} bytes
+                    </span>
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => {
+                        setModalDraft(bytesToSpacedHex(modalBlob, modalBlob.byteLength));
+                        setHexLoaded(true);
+                      }}
+                    >
+                      Load full hex
+                    </button>
+                  </div>
+                  {blobHexPreview && (
+                    <pre className="m-0 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-subtle p-2 font-mono text-[11px] leading-relaxed text-text">
+                      {blobHexPreview}
+                    </pre>
+                  )}
                 </div>
               )}
               <textarea
                 className="w-full resize-y rounded-md border border-border bg-bg p-2.5 font-mono text-xs leading-relaxed text-text outline-none focus:border-accent"
                 rows={6}
-                placeholder="Hex bytes (e.g. 48 65 6C 6C 6F) or X'48656C6C6F'"
+                placeholder={
+                  modalBlob && !hexLoaded
+                    ? "Leave blank to keep current BLOB, or type hex bytes to overwrite (e.g. 48 65 6C 6C 6F)"
+                    : "Hex bytes (e.g. 48 65 6C 6C 6F) or X'48656C6C6F'"
+                }
                 value={modalDraft}
                 onChange={(e) => setModalDraft(e.target.value)}
                 spellCheck={false}

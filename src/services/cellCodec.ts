@@ -2,7 +2,10 @@ import type { CellValue, ColumnInfo } from '../lib/sqlite/core/types';
 
 export type ValueEditType = 'TEXT' | 'INTEGER' | 'REAL' | 'BLOB' | 'NULL';
 
-export function bytesToSpacedHex(bytes: Uint8Array, maxBytes = 4096): string {
+export const INLINE_HEX_EDIT_LIMIT = 16_384;
+export const HEX_PREVIEW_BYTES = 512;
+
+export function bytesToSpacedHex(bytes: Uint8Array, maxBytes = INLINE_HEX_EDIT_LIMIT): string {
   const slice = bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
   const parts = new Array<string>(slice.length);
   for (let i = 0; i < slice.length; i++) {
@@ -107,12 +110,16 @@ export function tryPrettyJson(val: string): string | null {
 export function coerceEditedCellValue(
   type: ValueEditType,
   draft: string,
-  existingBlob?: Uint8Array | null
+  existingBlob?: Uint8Array | null,
+  options?: { preserveBlobIfBlank?: boolean }
 ): CellValue {
   if (type === 'NULL') return null;
 
   if (type === 'BLOB') {
-    if (existingBlob && draft.trim() === '' && existingBlob.byteLength > 4096) {
+    const preserveIfBlank =
+      options?.preserveBlobIfBlank ??
+      (existingBlob ? existingBlob.byteLength > INLINE_HEX_EDIT_LIMIT : false);
+    if (existingBlob && draft.trim() === '' && preserveIfBlank) {
       return existingBlob;
     }
     return parseHexInput(draft);
