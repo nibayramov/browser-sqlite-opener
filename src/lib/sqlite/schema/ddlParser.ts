@@ -211,3 +211,180 @@ export function parseIndexSql(sql: string): {
     .filter(Boolean);
   return { unique, name: unquoteIdent(m[1]), table: unquoteIdent(m[2]), columns: cols };
 }
+
+function stripSqlCommentsOutsideQuotes(sql: string): string {
+  let out = '';
+  let i = 0;
+  const len = sql.length;
+
+  while (i < len) {
+    const ch = sql[i];
+    const next = i + 1 < len ? sql[i + 1] : '';
+
+    // Single-quoted string literal
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < len) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (i + 1 < len && sql[i + 1] === "'") {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Double-quoted identifier
+    if (ch === '"') {
+      out += ch;
+      i++;
+      while (i < len) {
+        out += sql[i];
+        if (sql[i] === '"') {
+          if (i + 1 < len && sql[i + 1] === '"') {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Backtick-quoted identifier
+    if (ch === '`') {
+      out += ch;
+      i++;
+      while (i < len) {
+        out += sql[i];
+        if (sql[i] === '`') {
+          if (i + 1 < len && sql[i + 1] === '`') {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Bracket-quoted identifier
+    if (ch === '[') {
+      out += ch;
+      i++;
+      while (i < len) {
+        out += sql[i];
+        if (sql[i] === ']') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Line comment --
+    if (ch === '-' && next === '-') {
+      out += ' ';
+      i += 2;
+      while (i < len && sql[i] !== '\n') i++;
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === '/' && next === '*') {
+      out += ' ';
+      i += 2;
+      while (i < len && !(sql[i] === '*' && i + 1 < len && sql[i + 1] === '/')) i++;
+      if (i < len) i += 2;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+export function parseIndexDetails(sql: string | null): {
+  unique: boolean;
+  columns: {
+    name: string;
+    order?: 'ASC' | 'DESC';
+    collation?: string;
+    isExpression?: boolean;
+  }[];
+  partialWhere?: string;
+} {
+  if (!sql) return { unique: false, columns: [] };
+
+  const cleaned = stripSqlCommentsOutsideQuotes(sql).trim().replace(/;+$/, '');
+
+  const unique = /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(cleaned);
+
+  const headerMatch =
+    /\bINDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(.]+)\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s+ON\s+(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s*\(/i.exec(
+      cleaned
+    );
+  if (!headerMatch) return { unique, columns: [] };
+
+  const openIdx = headerMatch.index + headerMatch[0].length - 1;
+  const closeIdx = findMatchingParen(cleaned, openIdx);
+  if (closeIdx === -1 || closeIdx <= openIdx) return { unique, columns: [] };
+
+  const colListStr = cleaned.slice(openIdx + 1, closeIdx);
+  const afterCols = cleaned.slice(closeIdx + 1).trim();
+  const whereMatch = /^WHERE\s+([\s\S]+)$/i.exec(afterCols);
+  const partialWhere = whereMatch ? whereMatch[1].trim() : undefined;
+
+  const rawParts = splitTopLevelCommas(colListStr);
+  const columns = rawParts
+    .map((raw) => {
+      let part = raw.trim();
+      if (!part) return null;
+
+      let order: 'ASC' | 'DESC' | undefined;
+      const orderMatch = /\s+(ASC|DESC)\s*$/i.exec(part);
+      if (orderMatch) {
+        order = orderMatch[1].toUpperCase() as 'ASC' | 'DESC';
+        part = part.slice(0, orderMatch.index).trim();
+      }
+
+      let collation: string | undefined;
+      const collateMatch = /\s+COLLATE\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z0-9_]+)\s*$/i.exec(
+        part
+      );
+      if (collateMatch) {
+        collation = unquoteIdent(collateMatch[1]).toUpperCase();
+        part = part.slice(0, collateMatch.index).trim();
+      }
+
+      const isSimpleIdent =
+        /^(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)$/.test(part);
+      const name = isSimpleIdent ? unquoteIdent(part) : part;
+
+      return {
+        name,
+        order,
+        collation,
+        isExpression: !isSimpleIdent,
+      };
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null);
+
+  return { unique, columns, partialWhere };
+}

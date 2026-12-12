@@ -31,7 +31,7 @@ export type WorkerAction =
   | { type: 'executeSql'; sql: string }
   | { type: 'createTable'; tableName: string; columns: NewColumnDraft[] }
   | { type: 'addColumn'; tableName: string; column: NewColumnDraft }
-  | { type: 'dropObject'; kind: 'table' | 'view'; name: string }
+  | { type: 'dropObject'; kind: 'table' | 'view' | 'index'; name: string }
   | {
       type: 'saveView';
       mode: 'create' | 'edit';

@@ -492,7 +492,8 @@ async function handleRequest(req: WorkerRequest): Promise<{
 
     case 'dropObject': {
       const activeDb = requireDb();
-      const keyword = req.kind === 'table' ? 'TABLE' : 'VIEW';
+      const keyword =
+        req.kind === 'table' ? 'TABLE' : req.kind === 'view' ? 'VIEW' : 'INDEX';
       activeDb.run(`DROP ${keyword} ${quoteIdent(req.name)}`);
       const persisted = await persistActiveDbToOpfs(activeDb);
       return { data: { schema: readSchema(activeDb), ...persisted } };

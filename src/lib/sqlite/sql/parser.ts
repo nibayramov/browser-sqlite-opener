@@ -659,11 +659,18 @@ export class SqlParser {
     this.expectPunct('(');
     const columns: string[] = [];
     do {
-      columns.push(this.expectIdent());
+      const expr = this.parseExpr();
+      const baseExpr = expr.kind === 'collate' ? expr.expr : expr;
+      if (baseExpr.kind === 'column') {
+        columns.push(baseExpr.name);
+      }
       if (this.matchWord('COLLATE')) this.expectIdent();
       this.matchWord('ASC') || this.matchWord('DESC');
     } while (this.matchPunct(','));
     this.expectPunct(')');
+    if (this.matchWord('WHERE')) {
+      this.parseExpr();
+    }
     return {
       kind: 'createIndex',
       unique,

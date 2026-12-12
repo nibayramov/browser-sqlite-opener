@@ -1,5 +1,5 @@
 import type { CellValue, QueryResult } from '../core/types';
-import { parseIndexSql } from '../schema/ddlParser';
+import { parseIndexDetails } from '../schema/ddlParser';
 import type { PragmaStatement } from '../sql/ast';
 import { getTableConstraints } from './constraintsEnforcer';
 import type { EngineContext } from './types';
@@ -76,13 +76,16 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
     if (!idxRow || !idxRow.sql) {
       return { columns: ['seqno', 'cid', 'name'], values: [], executionTimeMs: performance.now() - start };
     }
-    const parsed = parseIndexSql(idxRow.sql);
+    const parsed = parseIndexDetails(idxRow.sql);
     const tblCols = ctx.getTableColumns(idxRow.tbl_name);
     return {
       columns: ['seqno', 'cid', 'name'],
-      values: parsed.columns.map((colName, seqno) => {
-        const cid = tblCols.findIndex((c) => c.name.toLowerCase() === colName.toLowerCase());
-        return [seqno, cid, cid >= 0 ? tblCols[cid].name : colName];
+      values: parsed.columns.map((col, seqno) => {
+        if (col.isExpression) {
+          return [seqno, -2, null];
+        }
+        const cid = tblCols.findIndex((c) => c.name.toLowerCase() === col.name.toLowerCase());
+        return [seqno, cid, cid >= 0 ? tblCols[cid].name : col.name];
       }),
       executionTimeMs: performance.now() - start,
     };

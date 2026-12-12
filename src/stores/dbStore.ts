@@ -587,7 +587,7 @@ export async function addColumnToTable(
 }
 
 export async function dropSchemaObject(
-  kind: 'table' | 'view',
+  kind: 'table' | 'view' | 'index',
   name: string
 ): Promise<SchemaItem[] | null> {
   try {

@@ -12,6 +12,7 @@ import {
   workspaceStore,
 } from '../../stores/workspaceStore';
 import { DataGrid } from './DataGrid';
+import { IndexView } from './IndexView';
 
 export const BrowseView = memo(function BrowseView() {
   const schema = useStore(dbStore, (s) => s.schema);
@@ -71,6 +72,10 @@ export const BrowseView = memo(function BrowseView() {
     const { name, sql } = selectedSchemaItem;
     return () => openEditViewModal(name, sql);
   }, [selectedSchemaItem]);
+
+  if (selectedSchemaItem?.type === 'index') {
+    return <IndexView item={selectedSchemaItem} />;
+  }
 
   return (
     <DataGrid

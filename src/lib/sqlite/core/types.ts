@@ -25,10 +25,21 @@ export interface NewColumnDraft {
   dflt_value: string;
 }
 
+export interface IndexColumnInfo {
+  name: string;
+  order?: 'ASC' | 'DESC';
+  collation?: string;
+  isExpression?: boolean;
+}
+
 export interface SchemaItem {
   name: string;
   type: SchemaObjectType;
   sql: string | null;
+  tableName?: string;
+  unique?: boolean;
+  partialWhere?: string;
+  indexColumns?: IndexColumnInfo[];
   rowCount?: number;
   columns?: ColumnInfo[];
 }

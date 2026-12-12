@@ -41,7 +41,7 @@ import {
 } from '../eval/customFunctions';
 import { parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions';
 import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
-import { parseCreateTableColumns, parseIndexLeadingColumn } from '../schema/ddlParser';
+import { parseCreateTableColumns, parseIndexDetails, parseIndexLeadingColumn } from '../schema/ddlParser';
 import { formatColumnDefSql, splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
 import type { SelectStatement, Statement as AstStatement } from '../sql/ast';
 import { bindSqlParams, scanSqlParams } from '../sql/params';
@@ -956,6 +956,16 @@ export class Database implements EngineContext, Disposable {
         } catch {
           item.columns = [];
         }
+      } else if (row.type === 'index') {
+        item.tableName = row.tbl_name;
+        const details = parseIndexDetails(row.sql);
+        item.unique = details.unique;
+        item.indexColumns = details.columns;
+        if (details.partialWhere) {
+          item.partialWhere = details.partialWhere;
+        }
+      } else if (row.type === 'trigger') {
+        item.tableName = row.tbl_name;
       }
 
       return item;

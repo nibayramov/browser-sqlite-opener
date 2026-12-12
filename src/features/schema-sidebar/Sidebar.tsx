@@ -24,7 +24,7 @@ import {
   openEditViewModal,
 } from '../../stores/uiStore';
 import {
-  openQuickQuery,
+  addSqlTab,
   reconcileSelectedObject,
   selectSchemaObject,
   workspaceStore,
@@ -39,13 +39,13 @@ interface SchemaItemRowProps {
   item: SchemaItem;
   icon: React.ReactNode;
   browsable: boolean;
-  sectionKind: 'table' | 'view' | 'other';
+  sectionKind: 'table' | 'view' | 'index' | 'other';
   isSelected: boolean;
   isExpanded: boolean;
   isConfirming: boolean;
   onToggleExpand: (name: string) => void;
   onRequestConfirmDrop: (dropKey: string) => void;
-  onConfirmDrop: (kind: 'table' | 'view', name: string) => void;
+  onConfirmDrop: (kind: 'table' | 'view' | 'index', name: string) => void;
 }
 
 const SchemaItemRow = memo(function SchemaItemRow({
@@ -61,6 +61,10 @@ const SchemaItemRow = memo(function SchemaItemRow({
   onConfirmDrop,
 }: SchemaItemRowProps) {
   const hasColumns = Boolean(item.columns && item.columns.length > 0);
+  const hasIndexDetails =
+    item.type === 'index' &&
+    Boolean(item.tableName || (item.indexColumns && item.indexColumns.length > 0));
+  const isExpandable = hasColumns || hasIndexDetails;
   const dropKey = `${item.type}:${item.name}`;
 
   return (
@@ -75,13 +79,13 @@ const SchemaItemRow = memo(function SchemaItemRow({
           if (browsable) {
             selectSchemaObject(item.name);
           } else if (item.sql) {
-            openQuickQuery(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
+            addSqlTab(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
           }
         }}
         title={item.sql ?? item.name}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          {hasColumns ? (
+          {isExpandable ? (
             <button
               type="button"
               className="icon-btn-tiny"
@@ -89,7 +93,7 @@ const SchemaItemRow = memo(function SchemaItemRow({
                 e.stopPropagation();
                 onToggleExpand(item.name);
               }}
-              aria-label={`Toggle columns for ${item.name}`}
+              aria-label={`Toggle details for ${item.name}`}
             >
               {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
@@ -171,6 +175,41 @@ const SchemaItemRow = memo(function SchemaItemRow({
               )}
             </div>
           )}
+          {sectionKind === 'index' && (
+            <>
+              <div
+                className={`${isConfirming ? 'inline-flex' : 'hidden group-hover:inline-flex'} items-center gap-0.5`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {isConfirming ? (
+                  <button
+                    type="button"
+                    className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
+                    onClick={() => onConfirmDrop('index', item.name)}
+                  >
+                    Drop?
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
+                    title={`Drop index ${item.name}`}
+                    onClick={() => onRequestConfirmDrop(dropKey)}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+              {item.unique && !isConfirming && (
+                <span
+                  className="rounded-sm border border-accent-border bg-accent-soft px-1 font-mono text-[10px] leading-tight text-accent group-hover:hidden"
+                  title="Unique index"
+                >
+                  UQ
+                </span>
+              )}
+            </>
+          )}
           {item.rowCount !== undefined && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted">
               {item.rowCount.toLocaleString()}
@@ -202,6 +241,61 @@ const SchemaItemRow = memo(function SchemaItemRow({
               </span>
             </li>
           ))}
+        </ul>
+      )}
+
+      {isExpanded && hasIndexDetails && (
+        <ul className="m-0 ml-3.5 list-none border-l border-border pl-5">
+          {item.tableName && (
+            <li className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]">
+              <button
+                type="button"
+                className="flex min-w-0 cursor-pointer items-center gap-1 truncate border-0 bg-transparent p-0 font-mono text-[11px] text-accent hover:underline"
+                onClick={() => {
+                  const key = item.tableName!.toLowerCase();
+                  const canonical = dbStore
+                    .getState()
+                    .schema.find((s) => s.type === 'table' && s.name.toLowerCase() === key)?.name;
+                  selectSchemaObject(canonical ?? item.tableName!);
+                }}
+                title={`Jump to table ${item.tableName}`}
+              >
+                <Table2 size={11} className="shrink-0" />
+                <span className="truncate">{item.tableName}</span>
+              </button>
+              <span className="shrink-0 font-sans text-[10px] uppercase tracking-wide text-text-muted">
+                table
+              </span>
+            </li>
+          )}
+          {item.indexColumns?.map((col, idx) => (
+            <li
+              key={`${col.name}-${idx}`}
+              className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
+            >
+              <span className="truncate font-mono text-text">{col.name}</span>
+              <span className="flex shrink-0 items-center gap-1">
+                {col.order === 'DESC' && (
+                  <span className="rounded-sm border border-warning-border bg-warning-bg px-1 font-mono text-[10px] leading-tight text-warning">
+                    DESC
+                  </span>
+                )}
+                {col.isExpression && (
+                  <span className="rounded-sm border border-border px-1 text-[10px] leading-tight text-text-muted">
+                    EXPR
+                  </span>
+                )}
+              </span>
+            </li>
+          ))}
+          {item.partialWhere && (
+            <li
+              className="truncate px-2 py-0.5 font-mono text-[10px] text-warning"
+              title={`WHERE ${item.partialWhere}`}
+            >
+              WHERE {item.partialWhere}
+            </li>
+          )}
         </ul>
       )}
     </li>
@@ -238,7 +332,9 @@ export const Sidebar = memo(function Sidebar() {
       if (
         q &&
         !item.name.toLowerCase().includes(q) &&
-        !item.columns?.some((c) => c.name.toLowerCase().includes(q))
+        !item.tableName?.toLowerCase().includes(q) &&
+        !item.columns?.some((c) => c.name.toLowerCase().includes(q)) &&
+        !item.indexColumns?.some((c) => c.name.toLowerCase().includes(q))
       ) {
         continue;
       }
@@ -261,7 +357,7 @@ export const Sidebar = memo(function Sidebar() {
     setExpandedItems((prev) => ({ ...prev, [name]: !prev[name] }));
   }, []);
 
-  const handleDrop = useCallback(async (kind: 'table' | 'view', name: string) => {
+  const handleDrop = useCallback(async (kind: 'table' | 'view' | 'index', name: string) => {
     setConfirmDrop(null);
     const nextSchema = await dropSchemaObject(kind, name);
     if (nextSchema) {
@@ -274,7 +370,7 @@ export const Sidebar = memo(function Sidebar() {
     items: SchemaItem[],
     icon: React.ReactNode,
     browsable: boolean,
-    sectionKind: 'table' | 'view' | 'other'
+    sectionKind: 'table' | 'view' | 'index' | 'other'
   ) => {
     if (items.length === 0) return null;
 
@@ -342,7 +438,7 @@ export const Sidebar = memo(function Sidebar() {
             <input
               type="text"
               className="min-w-0 w-full border-0 bg-transparent text-xs text-text outline-none"
-              placeholder="Filter tables & columns..."
+              placeholder="Filter tables, indexes & columns..."
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
             />
@@ -371,7 +467,7 @@ export const Sidebar = memo(function Sidebar() {
           <>
             {renderSection('Tables', tables, TABLE_ICON, true, 'table')}
             {renderSection('Views', views, VIEW_ICON, true, 'view')}
-            {renderSection('Indexes', indexes, INDEX_ICON, false, 'other')}
+            {renderSection('Indexes', indexes, INDEX_ICON, true, 'index')}
             {renderSection('Triggers', triggers, TRIGGER_ICON, false, 'other')}
           </>
         )}

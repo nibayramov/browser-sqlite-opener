@@ -229,7 +229,7 @@ export function prefetchBrowsePage(targetPage: number): void {
   if (targetPage > totalPages) return;
 
   const item = schema.find((s) => s.name === selectedObject);
-  if (!item) return;
+  if (!item || (item.type !== 'table' && item.type !== 'view')) return;
 
   ensureCacheVersionSync(mutationVersion);
   const key = makePageCacheKey({
@@ -440,7 +440,7 @@ export async function refreshBrowsePage(direction: 1 | -1 | 0 = 0): Promise<void
   }
 
   const item = schema.find((s) => s.name === selectedObject);
-  if (!item) {
+  if (!item || (item.type !== 'table' && item.type !== 'view')) {
     workspaceStore.setState({ browseResult: null, totalRows: 0, browseLoading: false });
     return;
   }

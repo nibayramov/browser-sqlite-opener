@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { parseIndexDetails } from '../src/lib/sqlite/schema/ddlParser';
 import { createDualDb } from './helpers';
 
 describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite JS API', () => {
@@ -214,6 +215,51 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       } finally {
         nativeCheck.close();
       }
+    } finally {
+      close();
+    }
+  });
+
+  test('parseIndexDetails, getSchema() index metadata, and PRAGMA index_info for expressions & partial WHERE', () => {
+    // Comment-like sequences inside string literals in WHERE must be preserved
+    const parsedPartial = parseIndexDetails(
+      `CREATE UNIQUE INDEX "idx ON items" ON "items" ("code" COLLATE NOCASE DESC, LOWER(name) ASC) /* real comment */ WHERE code != 'a--b' AND path != 'a/*b'`
+    );
+    expect(parsedPartial.unique).toBe(true);
+    expect(parsedPartial.columns).toEqual([
+      { name: 'code', order: 'DESC', collation: 'NOCASE', isExpression: false },
+      { name: 'LOWER(name)', order: 'ASC', collation: undefined, isExpression: true },
+    ]);
+    expect(parsedPartial.partialWhere).toBe(`code != 'a--b' AND path != 'a/*b'`);
+
+    const { custom, assertQueryMatches, close } = createDualDb(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, status TEXT);
+      CREATE UNIQUE INDEX idx_users_email_active ON users (email COLLATE NOCASE DESC) WHERE status != 'a--b';
+      CREATE INDEX idx_users_lower_name ON users (LOWER(name), id DESC);
+    `);
+
+    try {
+      const schema = custom.getSchema();
+      const partialIdx = schema.find(
+        (s) => s.type === 'index' && s.name === 'idx_users_email_active'
+      );
+      expect(partialIdx).toBeDefined();
+      expect(partialIdx?.tableName).toBe('users');
+      expect(partialIdx?.unique).toBe(true);
+      expect(partialIdx?.partialWhere).toBe(`status != 'a--b'`);
+      expect(partialIdx?.indexColumns).toEqual([
+        { name: 'email', order: 'DESC', collation: 'NOCASE', isExpression: false },
+      ]);
+
+      const exprIdx = schema.find((s) => s.type === 'index' && s.name === 'idx_users_lower_name');
+      expect(exprIdx?.indexColumns).toEqual([
+        { name: 'LOWER(name)', order: undefined, collation: undefined, isExpression: true },
+        { name: 'id', order: 'DESC', collation: undefined, isExpression: false },
+      ]);
+
+      // PRAGMA index_info matches native SQLite, including cid = -2, name = null for expression columns
+      assertQueryMatches(`PRAGMA index_info(idx_users_email_active)`);
+      assertQueryMatches(`PRAGMA index_info(idx_users_lower_name)`);
     } finally {
       close();
     }
