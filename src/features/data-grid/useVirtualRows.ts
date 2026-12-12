@@ -22,6 +22,7 @@ export function useVirtualRows({
 }: VirtualRowsOptions): VirtualRowsResult {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
+  const hasRows = totalCount > 0;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -48,7 +49,7 @@ export function useVirtualRows({
       el.removeEventListener('scroll', handleScroll);
       observer?.disconnect();
     };
-  }, [scrollRef]);
+  }, [scrollRef, hasRows]);
 
   if (totalCount === 0) {
     return { startIndex: 0, endIndex: 0, paddingTop: 0, paddingBottom: 0 };

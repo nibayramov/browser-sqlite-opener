@@ -105,19 +105,19 @@
     }
 
     .data-table tbody tr:not(.virtual-spacer-row) td {
-        @apply h-8 py-0 leading-none;
+        @apply h-8 py-0 leading-none cursor-pointer;
     }
 
-    .data-table tbody tr:nth-child(even) td {
+    .data-table tbody tr:not(.virtual-spacer-row):nth-child(even) td {
         @apply bg-bg-subtle;
     }
 
-    .data-table tbody tr:hover td {
+    .data-table tbody tr:not(.virtual-spacer-row):hover td {
         @apply bg-bg-hover;
     }
 
-    .data-table tbody td {
-        @apply cursor-pointer;
+    .data-table tbody tr.virtual-spacer-row td {
+        @apply pointer-events-none cursor-default bg-transparent;
     }
 
     .data-table td.cell-numeric {
