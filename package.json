@@ -1,7 +1,20 @@
 {
-    "name": "browser-sqlite-opener",
+    "name": "sqlite-ts-engine",
     "version": "0.1.0",
-    "description": "Browser-based SQLite 3 viewer, editor, and SQL runner powered by a zero-dependency TypeScript SQLite engine.",
+    "description": "Zero-dependency, pure TypeScript SQLite 3 binary engine with a drop-in bun:sqlite-compatible API for Node.js, Bun, Deno, and browsers.",
+    "keywords": [
+        "sqlite",
+        "sqlite3",
+        "typescript",
+        "bun-sqlite",
+        "database",
+        "btree",
+        "zero-dependency",
+        "no-wasm",
+        "opfs",
+        "indexeddb",
+        "browser-sqlite"
+    ],
     "license": "MIT",
     "private": true,
     "type": "module",
