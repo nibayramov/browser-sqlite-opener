@@ -58,12 +58,16 @@ chore: configure .gitignore and Bun TypeScript types
 
 ## Pre-Commit Checklist
 
-Before committing code, verify that all checks pass:
+Before committing code, verify that all checks and tests pass with zero errors or warnings:
 
 ```bash
+bun check
 bun run typecheck
 bun test
 bun run build
 ```
 
-Never commit secrets, `.env` files, `node_modules/`, `dist/`, or OS files like `.DS_Store`.
+- **`bun check`**: Runs Biome (`biome check --write`) to format and lint the codebase. Fix all errors, warnings, and notices properly (e.g. via TypeScript types and narrowing) rather than suppressing them with `biome-ignore`.
+- **`bun run typecheck`**: Runs `tsc --noEmit` to verify strict TypeScript compilation.
+- **`bun test`**: Runs the full test suite across `tests/` and `scripts/`.
+- **`bun run build`**: Verifies the production Vite bundle builds cleanly.
