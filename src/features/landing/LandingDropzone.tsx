@@ -109,7 +109,7 @@ export const LandingDropzone = memo(function LandingDropzone({
             onClick={onChooseFile}
           >
             <FolderOpen size={15} />
-            {loading ? 'Opening...' : 'Choose .sqlite / .db File'}
+            {loading ? 'Opening...' : 'Choose Database File'}
           </button>
           <button
             type="button"
@@ -153,8 +153,7 @@ export const LandingDropzone = memo(function LandingDropzone({
         </div>
 
         <span className="text-[11px] text-text-subtle">
-          Drag and drop any <code>.sqlite</code>, <code>.db</code>, or <code>.sqlite3</code> file
-          anywhere on this window.
+          Drag and drop any SQLite database file (any extension or none) anywhere on this window.
         </span>
       </div>
     </main>

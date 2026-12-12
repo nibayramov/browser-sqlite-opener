@@ -101,7 +101,6 @@ export async function pickLocalSqliteFile(): Promise<{
   const win = window as unknown as WindowWithFsAccess;
   const handles = await win.showOpenFilePicker!({
     multiple: false,
-    types: SQLITE_PICKER_TYPES,
   });
   const handle = handles[0];
   if (!handle) return null;

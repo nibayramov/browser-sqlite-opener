@@ -193,7 +193,6 @@ export function App() {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".sqlite,.db,.sqlite3,.db3"
           className="hidden"
           onChange={async (e) => {
             const file = e.target.files?.[0];
