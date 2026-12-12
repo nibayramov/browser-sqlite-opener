@@ -2,10 +2,15 @@ import { useEffect, useMemo, useRef } from 'react';
 import { autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { sql as sqlLang, SQLite } from '@codemirror/lang-sql';
-import { bracketMatching, indentOnInput } from '@codemirror/language';
+import {
+  bracketMatching,
+  HighlightStyle,
+  indentOnInput,
+  syntaxHighlighting,
+} from '@codemirror/language';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import { tags } from '@lezer/highlight';
 import type { SchemaItem } from '../../lib/sqlite/core/types';
 
 interface SqlCodeEditorProps {
@@ -15,6 +20,18 @@ interface SqlCodeEditorProps {
   onRun: (selectedSql?: string) => void;
   placeholder?: string;
 }
+
+const sqlHighlightStyle = HighlightStyle.define([
+  { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword], color: 'var(--syntax-keyword)', fontWeight: '600' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--syntax-string)' },
+  { tag: [tags.number, tags.integer, tags.float, tags.bool], color: 'var(--syntax-number)' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: 'var(--syntax-comment)', fontStyle: 'italic' },
+  { tag: [tags.typeName, tags.standard(tags.typeName)], color: 'var(--syntax-type)' },
+  { tag: [tags.operator, tags.compareOperator, tags.logicOperator], color: 'var(--syntax-operator)' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--syntax-function)' },
+  { tag: [tags.punctuation, tags.separator, tags.paren, tags.bracket], color: 'var(--syntax-punctuation)' },
+  { tag: [tags.null], color: 'var(--text-muted)', fontWeight: '600' },
+]);
 
 const editorTheme = EditorView.theme({
   '&': {
@@ -28,22 +45,49 @@ const editorTheme = EditorView.theme({
   '.cm-scroller': {
     overflow: 'auto',
     fontFamily: 'var(--mono)',
-    lineHeight: '1.5',
+    lineHeight: '1.55',
   },
   '.cm-content': {
     padding: '10px 0',
     caretColor: 'var(--accent)',
   },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--accent)',
+    borderLeftWidth: '2px',
+  },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--syntax-selection)',
+  },
   '.cm-gutters': {
-    backgroundColor: 'var(--bg)',
-    color: 'var(--text-muted)',
+    backgroundColor: 'var(--bg-elevated)',
+    color: 'var(--text-subtle)',
     borderRight: '1px solid var(--border)',
+    fontVariantNumeric: 'tabular-nums',
   },
   '.cm-activeLine': {
-    backgroundColor: 'rgba(255, 255, 255, 0.03)',
+    backgroundColor: 'var(--syntax-active-line)',
   },
   '.cm-activeLineGutter': {
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    backgroundColor: 'var(--syntax-active-gutter)',
+    color: 'var(--text-muted)',
+  },
+  '.cm-matchingBracket': {
+    backgroundColor: 'var(--accent-soft)',
+    outline: '1px solid var(--accent-border)',
+  },
+  '.cm-placeholder': {
+    color: 'var(--text-subtle)',
+  },
+  '.cm-tooltip': {
+    backgroundColor: 'var(--bg-elevated)',
+    border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-md)',
+    boxShadow: 'var(--shadow-toast)',
+    color: 'var(--text)',
+  },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+    backgroundColor: 'var(--accent-soft)',
+    color: 'var(--text)',
   },
   '&.cm-focused': {
     outline: 'none',
@@ -108,7 +152,7 @@ export function SqlCodeEditor({
         bracketMatching(),
         indentOnInput(),
         autocompletion(),
-        oneDark,
+        syntaxHighlighting(sqlHighlightStyle),
         editorTheme,
         cmPlaceholder(placeholder ?? ''),
         sqlCompartmentRef.current.of(
