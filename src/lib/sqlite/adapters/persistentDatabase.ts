@@ -107,13 +107,15 @@ export class PersistentSqliteDatabase {
 
   prepare<
     ReturnType = unknown,
-    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+    ParamsType extends
+      | SQLQueryBindings
+      | SQLQueryBindings[] = SQLQueryBindings[],
   >(
     sql: string,
     params?: ParamsType,
   ): Statement<
     ReturnType,
-    ParamsType extends any[] ? ParamsType : [ParamsType]
+    ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
   > {
     this.assertOpen();
     return this._db.prepare(sql, params);
@@ -121,18 +123,20 @@ export class PersistentSqliteDatabase {
 
   query<
     ReturnType = unknown,
-    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+    ParamsType extends
+      | SQLQueryBindings
+      | SQLQueryBindings[] = SQLQueryBindings[],
   >(
     sql: string,
   ): Statement<
     ReturnType,
-    ParamsType extends any[] ? ParamsType : [ParamsType]
+    ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
   > {
     this.assertOpen();
     return this._db.query(sql);
   }
 
-  transaction<T extends (...args: any[]) => any>(fn: T): T {
+  transaction<T extends (...args: never[]) => unknown>(fn: T): T {
     this.assertOpen();
     const wrapped = this._db.transaction(fn);
     const self = this;
@@ -146,7 +150,7 @@ export class PersistentSqliteDatabase {
       ) {
         self.scheduleSave();
       }
-      return result;
+      return result as ReturnType<T>;
     } as T;
   }
 

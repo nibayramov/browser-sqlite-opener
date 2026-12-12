@@ -71,7 +71,8 @@ export function fireTriggers(
   if (triggers.length === 0) return;
 
   for (const trg of triggers) {
-    const sql = trg.sql!;
+    const sql = trg.sql;
+    if (!sql) continue;
     const hdrMatch = sql.match(
       /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+(BEFORE|AFTER|INSTEAD\s+OF)?\s*(INSERT|UPDATE|DELETE)(?:\s+OF\s+[\s\S]*?)?\s+ON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s+FOR\s+EACH\s+ROW)?(?:\s+WHEN\s+([\s\S]*?))?\s+BEGIN\s+([\s\S]+)\s+END\s*;?\s*$/i,
     );
@@ -229,7 +230,8 @@ export function executeInsert(
     targetColIndices.length === colCount &&
     new Set(targetColIndices).size === colCount;
   const allColsIdentity =
-    allColsTargeted && targetColIndices!.every((colIdx, i) => colIdx === i);
+    allColsTargeted &&
+    (targetColIndices?.every((colIdx, i) => colIdx === i) ?? false);
 
   const hasTriggers = tableHasTriggers(ctx, tblKey);
   const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
@@ -299,15 +301,15 @@ export function executeInsert(
                 : coerceByAffinity(v, aff);
           }
         }
-      } else if (allColsTargeted) {
-        if (targetColIndices!.length !== rawVals.length) {
+      } else if (allColsTargeted && targetColIndices) {
+        if (targetColIndices.length !== rawVals.length) {
           throw new Error(
-            `Column count (${targetColIndices!.length}) does not match value count (${rawVals.length}).`,
+            `Column count (${targetColIndices.length}) does not match value count (${rawVals.length}).`,
           );
         }
         row = new Array<CellValue>(colCount);
         for (let i = 0; i < colCount; i++) {
-          const colIdx = targetColIndices![i];
+          const colIdx = targetColIndices[i];
           row[colIdx] = coerceByAffinity(rawVals[i], colAffinities[colIdx]);
         }
       } else {
@@ -583,9 +585,9 @@ export function executeInsert(
 
   if (inserted > 0) ctx.markTableDirty(stmt.table);
 
-  if (hasReturning) {
+  if (stmt.returning && stmt.returning.length > 0) {
     const ret = evalReturning(
-      stmt.returning!,
+      stmt.returning,
       cols,
       returnedRows,
       stmt.table,
@@ -741,7 +743,7 @@ export function executeUpdate(
           const ri = rIdx[k];
           const oldRow = rows[ri];
           tmpTuple[0] = oldRow;
-          if (checkWhere && !isTruthy(whereFn!(tmpTuple))) continue;
+          if (checkWhere && whereFn && !isTruthy(whereFn(tmpTuple))) continue;
           const newRow = oldRow.slice();
           for (let a = 0; a < aLen; a++) {
             const af = assignFns[a];
@@ -943,9 +945,9 @@ export function executeUpdate(
         );
     }
 
-    if (hasReturning) {
+    if (stmt.returning && stmt.returning.length > 0) {
       const ret = evalReturning(
-        stmt.returning!,
+        stmt.returning,
         cols,
         returnedRows,
         stmt.table,
@@ -1134,9 +1136,9 @@ export function executeUpdate(
 
   if (updated > 0) ctx.markTableDirty(stmt.table);
 
-  if (hasReturning) {
+  if (stmt.returning && stmt.returning.length > 0) {
     const ret = evalReturning(
-      stmt.returning!,
+      stmt.returning,
       cols,
       returnedRows,
       stmt.table,
@@ -1359,7 +1361,7 @@ export function executeDelete(
               typeof oldRow[delRowidIdx2] === 'bigint')
               ? (oldRow[delRowidIdx2] as number | bigint)
               : entry.rowIdx + 1;
-          ctx.onRowChange!('delete', stmt.table, rid, 'main');
+          ctx.onRowChange?.('delete', stmt.table, rid, 'main');
         }
         if (ctx.foreignKeysEnabled)
           enforceParentDeleteFk(ctx, stmt.table, cols, oldRow);
@@ -1378,9 +1380,9 @@ export function executeDelete(
   const deleted = matches.length;
   if (deleted > 0) ctx.markTableDirty(stmt.table);
 
-  if (hasReturning) {
+  if (stmt.returning && stmt.returning.length > 0) {
     const ret = evalReturning(
-      stmt.returning!,
+      stmt.returning,
       cols,
       returnedRows,
       stmt.table,

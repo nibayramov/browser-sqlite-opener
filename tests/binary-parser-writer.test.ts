@@ -112,8 +112,9 @@ describe('Binary SQLite3 parser and writer', () => {
 
     const header = parseSqliteHeader(bytes);
     const master = readSqliteMaster(bytes, header);
-    const tbl = master.find((m) => m.name === 'big_rows')!;
+    const tbl = master.find((m) => m.name === 'big_rows');
     expect(tbl).toBeDefined();
+    if (!tbl) throw new Error('missing big_rows');
 
     expect(countTableBTreeRows(bytes, header, tbl.rootpage)).toBe(250);
 
@@ -122,9 +123,10 @@ describe('Binary SQLite3 parser and writer', () => {
 
     const row100 = findRowByRowid(bytes, header, tbl.rootpage, 100, 3, 0);
     expect(row100).not.toBeNull();
-    expect(row100![0]).toBe(100);
-    expect(row100![1]).toBe('tag_100');
-    expect(row100![2]).toBe(longText);
+    if (!row100) throw new Error('missing row 100');
+    expect(row100[0]).toBe(100);
+    expect(row100[1]).toBe('tag_100');
+    expect(row100[2]).toBe(longText);
 
     const range = findRowsByRowidRange(
       bytes,
@@ -136,7 +138,8 @@ describe('Binary SQLite3 parser and writer', () => {
       0,
     );
     expect(range).not.toBeNull();
-    expect(range!.map((r) => r[0])).toEqual([10, 11, 12, 13, 14, 15]);
+    if (!range) throw new Error('missing range');
+    expect(range.map((r) => r[0])).toEqual([10, 11, 12, 13, 14, 15]);
 
     const sliceFwd = readTableBTreeSlice(bytes, header, tbl.rootpage, 5, 3);
     expect(sliceFwd.rows.map((r) => r.rowid)).toEqual([6, 7, 8]);
@@ -166,10 +169,12 @@ describe('Binary SQLite3 parser and writer', () => {
 
     const header = parseSqliteHeader(bytes);
     const master = readSqliteMaster(bytes, header);
-    const idx = master.find((m) => m.name === 'idx_score')!;
+    const idx = master.find((m) => m.name === 'idx_score');
+    if (!idx) throw new Error('missing idx_score');
 
     const eq30 = findRowidsByIndexKey(bytes, header, idx.rootpage, 30);
-    expect(eq30!.sort((a, b) => a - b)).toEqual([3, 4]);
+    if (!eq30) throw new Error('missing eq30');
+    expect(eq30.sort((a, b) => a - b)).toEqual([3, 4]);
 
     const range20to50 = findRowidsByIndexRange(
       bytes,
@@ -180,7 +185,8 @@ describe('Binary SQLite3 parser and writer', () => {
       50,
       true,
     );
-    expect(range20to50!.sort((a, b) => a - b)).toEqual([1, 3, 4, 6]);
+    if (!range20to50) throw new Error('missing range20to50');
+    expect(range20to50.sort((a, b) => a - b)).toEqual([1, 3, 4, 6]);
 
     expect(findIndexKeyExtreme(bytes, header, idx.rootpage, false)).toBe(10);
     expect(findIndexKeyExtreme(bytes, header, idx.rootpage, true)).toBe(90);

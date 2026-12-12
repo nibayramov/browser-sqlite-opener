@@ -131,7 +131,7 @@ export const ViewModal = memo(function ViewModal({
             type="button"
             className="btn-secondary btn-sm mr-auto"
             onClick={() => {
-              openQuickQuery(selectSql.trim().replace(/;+\s*$/, '') + ';');
+              openQuickQuery(`${selectSql.trim().replace(/;+\s*$/, '')};`);
               onClose();
             }}
           >

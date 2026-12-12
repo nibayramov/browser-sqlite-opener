@@ -280,11 +280,13 @@ export function readTablePageFast(
       const postDim = streamPlan.postDim;
       for (let i = 0; i < factRows.length; i++) {
         const fr = factRows[i];
-        const lt = streamPlan.uniqueLeft.get(fr[streamPlan.factKeyCol0])!;
+        const lt = streamPlan.uniqueLeft.get(fr[streamPlan.factKeyCol0]);
+        if (!lt) throw new Error('Missing left tuple for streaming join view');
         const t = lt.slice();
         t[streamPlan.factSrcIdx] = fr;
         if (postDim) {
-          t[postDim.srcIdx] = postDim.uniqueRight.get(fr[postDim.factKeyCol])!;
+          t[postDim.srcIdx] =
+            postDim.uniqueRight.get(fr[postDim.factKeyCol]) ?? null;
         }
         const vals = new Array<CellValue>(numCols);
         for (let c = 0; c < numCols; c++) {
@@ -491,7 +493,7 @@ export function searchTablePageFast(
         if (!matched && needEvalFactFns) {
           for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
           curTuple[factSrcIdx] = factRow;
-          if (postDim) curTuple[postDim.srcIdx] = postRow!;
+          if (postDim && postRow) curTuple[postDim.srcIdx] = postRow;
           tupleReady = true;
 
           for (let f = 0; f < factOtherLen; f++) {
@@ -517,7 +519,7 @@ export function searchTablePageFast(
               for (let s = 0; s < leftTuple.length; s++)
                 curTuple[s] = leftTuple[s];
               curTuple[factSrcIdx] = factRow;
-              if (postDim) curTuple[postDim.srcIdx] = postRow!;
+              if (postDim && postRow) curTuple[postDim.srcIdx] = postRow;
             }
             const vals = new Array<CellValue>(numCols);
             for (let c = 0; c < numCols; c++) {
@@ -577,8 +579,8 @@ export function sortTablePageFast(
   const key = name.toLowerCase();
   const sortColLower = sortColumn.toLowerCase();
   const desc = sortDirection === 'DESC';
-  const hasSearch = searchTerm !== undefined && searchTerm !== '';
-  const queryLower = hasSearch ? searchTerm!.toLowerCase() : '';
+  const queryLower = searchTerm ? searchTerm.toLowerCase() : '';
+  const hasSearch = queryLower !== '';
   const canMatchNumber = hasSearch ? /^[0-9.+\-e]+$/.test(queryLower) : false;
 
   const master = ctx.masterRows.find(
@@ -732,10 +734,10 @@ export function sortTablePageFast(
         const rIdx = viewRowIdx++;
         let tupleReady = false;
 
-        if (hasSearch) {
+        if (hasSearch && matchedLeftKeys && matchedPostDimKeys) {
           let matched =
-            matchedLeftKeys!.has(k0) ||
-            (postDim !== undefined && matchedPostDimKeys!.has(k1));
+            matchedLeftKeys.has(k0) ||
+            (postDim !== undefined && matchedPostDimKeys.has(k1));
           if (!matched) {
             for (let i = 0; i < factDirectLen; i++) {
               const cell = factRow[factDirectCols[i]];
@@ -757,7 +759,7 @@ export function sortTablePageFast(
             for (let s = 0; s < leftTuple.length; s++)
               curTuple[s] = leftTuple[s];
             curTuple[factSrcIdx] = factRow;
-            if (postDim) curTuple[postDim.srcIdx] = postRow!;
+            if (postDim && postRow) curTuple[postDim.srcIdx] = postRow;
             tupleReady = true;
             for (let f = 0; f < factOtherLen; f++) {
               if (cellMatches(factOtherFns[f](curTuple, tmpRow))) {
@@ -792,7 +794,7 @@ export function sortTablePageFast(
             for (let s = 0; s < leftTuple.length; s++)
               curTuple[s] = leftTuple[s];
             curTuple[factSrcIdx] = factRow;
-            if (postDim) curTuple[postDim.srcIdx] = postRow!;
+            if (postDim && postRow) curTuple[postDim.srcIdx] = postRow;
           }
           val = sortFn(curTuple, tmpRow);
         }
@@ -831,13 +833,16 @@ export function sortTablePageFast(
         rows[i] = new Array<CellValue>(numCols).fill(null);
         continue;
       }
-      const leftTuple = uniqueLeft.get(factRow[factKeyCol0])!;
+      const leftTuple = uniqueLeft.get(factRow[factKeyCol0]);
+      if (!leftTuple) {
+        rows[i] = new Array<CellValue>(numCols).fill(null);
+        continue;
+      }
       for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
       curTuple[factSrcIdx] = factRow;
       if (postDim)
-        curTuple[postDim.srcIdx] = postDim.uniqueRight.get(
-          factRow[postDim.factKeyCol],
-        )!;
+        curTuple[postDim.srcIdx] =
+          postDim.uniqueRight.get(factRow[postDim.factKeyCol]) ?? null;
 
       const vals = new Array<CellValue>(numCols);
       for (let c = 0; c < numCols; c++) {

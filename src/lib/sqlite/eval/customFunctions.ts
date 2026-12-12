@@ -1,24 +1,31 @@
 import type { CellValue } from '../core/types';
 
+type BivariantCallback<Args extends unknown[], R> = {
+  bivarianceHack(...args: Args): R;
+}['bivarianceHack'];
+
 export interface CustomScalarFunction {
   name: string;
   arity: number; // -1 for varargs
   deterministic: boolean;
   directOnly: boolean;
   safeIntegers: boolean;
-  fn: (...args: any[]) => unknown;
+  fn: BivariantCallback<unknown[], unknown>;
 }
 
-export interface CustomAggregateFunction<T = any> {
+export interface CustomAggregateFunction<T = unknown> {
   name: string;
   arity: number; // -1 for varargs
   deterministic: boolean;
   directOnly: boolean;
   safeIntegers: boolean;
   start: T | (() => T) | undefined;
-  step: (accumulator: T, ...args: any[]) => T | undefined;
-  inverse?: ((accumulator: T, ...args: any[]) => T | undefined) | null;
-  result?: ((accumulator: T) => unknown) | null;
+  step: BivariantCallback<[accumulator: T, ...args: unknown[]], T | undefined>;
+  inverse?: BivariantCallback<
+    [accumulator: T, ...args: unknown[]],
+    T | undefined
+  > | null;
+  result?: BivariantCallback<[accumulator: T], unknown> | null;
 }
 
 export interface CustomFunctionRegistry {
@@ -53,7 +60,10 @@ export function getActiveCustomRegistry(): CustomFunctionRegistry | null {
 const INT64_MIN = -(1n << 63n);
 const INT64_MAX = (1n << 63n) - 1n;
 
-export function toJsFunctionArg(val: CellValue, safeIntegers: boolean): any {
+export function toJsFunctionArg(
+  val: CellValue,
+  safeIntegers: boolean,
+): CellValue {
   if (val === null || val === undefined) return null;
   if (val instanceof Uint8Array) return val;
   if (typeof val === 'bigint') {
@@ -109,7 +119,7 @@ export function invokeCustomScalar(
   entry: CustomScalarFunction,
   args: CellValue[],
 ): CellValue {
-  const jsArgs = new Array<any>(args.length);
+  const jsArgs = new Array<unknown>(args.length);
   for (let i = 0; i < args.length; i++) {
     jsArgs[i] = toJsFunctionArg(args[i], entry.safeIntegers);
   }
@@ -125,11 +135,11 @@ export function invokeCustomScalar(
 export function initCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
-): any {
+): unknown {
   if (typeof entry.start === 'function') {
     registry.enterBusy();
     try {
-      return (entry.start as () => any).call(undefined);
+      return (entry.start as () => unknown).call(undefined);
     } finally {
       registry.exitBusy();
     }
@@ -140,10 +150,10 @@ export function initCustomAggregateState(
 export function stepCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
-  acc: any,
+  acc: unknown,
   args: CellValue[],
-): any {
-  const jsArgs = new Array<any>(args.length);
+): unknown {
+  const jsArgs = new Array<unknown>(args.length);
   for (let i = 0; i < args.length; i++) {
     jsArgs[i] = toJsFunctionArg(args[i], entry.safeIntegers);
   }
@@ -159,16 +169,18 @@ export function stepCustomAggregateState(
 export function inverseCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
-  acc: any,
+  acc: unknown,
   args: CellValue[],
-): any {
-  const jsArgs = new Array<any>(args.length);
+): unknown {
+  const inverseFn = entry.inverse;
+  if (!inverseFn) return acc;
+  const jsArgs = new Array<unknown>(args.length);
   for (let i = 0; i < args.length; i++) {
     jsArgs[i] = toJsFunctionArg(args[i], entry.safeIntegers);
   }
   registry.enterBusy();
   try {
-    const next = entry.inverse!(acc, ...jsArgs);
+    const next = inverseFn(acc, ...jsArgs);
     return next === undefined ? acc : next;
   } finally {
     registry.exitBusy();
@@ -178,7 +190,7 @@ export function inverseCustomAggregateState(
 export function finalizeCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
-  acc: any,
+  acc: unknown,
 ): CellValue {
   if (entry.result) {
     registry.enterBusy();

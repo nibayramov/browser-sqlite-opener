@@ -69,9 +69,9 @@ export function readTableRowsDirect(
 
     if (pageType === 0x0d) {
       const cellPointerArrayStart = pageHeaderStart + 8;
-      if (hasMask) {
-        const mask = colMask!;
-        const stopCol = maxNeededCol!;
+      if (colMask !== undefined && maxNeededCol !== undefined) {
+        const mask = colMask;
+        const stopCol = maxNeededCol;
         for (let i = 0; i < cellCount; i++) {
           const ptrOff = cellPointerArrayStart + (i << 1);
           let pos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
@@ -273,7 +273,7 @@ export function readTableRowsDirect(
                 rowidTracker.rowids = list;
               }
             } else {
-              rowidTracker.rowids!.push(rowid);
+              rowidTracker.rowids?.push(rowid);
             }
           }
 
@@ -736,7 +736,7 @@ export function scanTableRowsDirect(
             }
           }
 
-          if (filterOnRowid && !allowedKeys!.has(rowid)) continue;
+          if (filterOnRowid && allowedKeys && !allowedKeys.has(rowid)) continue;
 
           if (payloadSize <= maxLocal) {
             let headerSize = bytes[pos];
@@ -827,7 +827,7 @@ export function scanTableRowsDirect(
               }
               if (
                 preDecodedFilterVal === null ||
-                !allowedKeys!.has(preDecodedFilterVal)
+                (allowedKeys && !allowedKeys.has(preDecodedFilterVal))
               )
                 continue;
             }
@@ -1121,7 +1121,7 @@ export function scanTableRowsPaginatedJoin(
         }
 
         if (key0IsRowid && !keySet0.has(rowid)) continue;
-        if (key1IsRowid && !keySet1!.has(rowid)) continue;
+        if (key1IsRowid && keySet1 && !keySet1.has(rowid)) continue;
 
         if (payloadSize <= maxLocal) {
           if (maxKeyCol >= 0) {
@@ -1175,7 +1175,7 @@ export function scanTableRowsPaginatedJoin(
                 else if (st >= 12) p1 += (st - 12) >>> 1;
               }
               const k1 = decodeKeyFast(stBuf[keyCol1], p1);
-              if (k1 === null || !keySet1!.has(k1)) continue;
+              if (k1 === null || (keySet1 && !keySet1.has(k1))) continue;
             }
           }
 
@@ -1227,7 +1227,7 @@ export function scanTableRowsPaginatedJoin(
           }
           if (hasKey1 && !key1IsRowid) {
             const k1 = decoded[keyCol1];
-            if (k1 === null || !keySet1!.has(k1)) continue;
+            if (k1 === null || (keySet1 && !keySet1.has(k1))) continue;
           }
           const idx = matched++;
           if (idx >= offset && idx < endOffset) {
@@ -1373,8 +1373,9 @@ export function sortTableRowsPageDirect(
   const heap = new TopKRowidHeap(k, desc);
   let totalRows = 0;
 
-  const hasSearch = queryLower !== undefined && queryLower !== '';
-  const canMatchNumber = hasSearch ? /^[0-9.+\-e]+$/.test(queryLower!) : false;
+  const searchQuery = queryLower ?? '';
+  const hasSearch = searchQuery !== '';
+  const canMatchNumber = hasSearch ? /^[0-9.+\-e]+$/.test(searchQuery) : false;
   const activeColMask = hasSearch ? undefined : (filterColMask ?? colMask);
   const activeMaxCol = hasSearch
     ? undefined
@@ -1399,12 +1400,12 @@ export function sortTableRowsPageDirect(
           const cell = row[c];
           if (cell === null) continue;
           if (typeof cell === 'number') {
-            if (canMatchNumber && String(cell).includes(queryLower!)) {
+            if (canMatchNumber && String(cell).includes(searchQuery)) {
               matched = true;
               break;
             }
           } else if (typeof cell === 'string') {
-            if (cell.toLowerCase().includes(queryLower!)) {
+            if (cell.toLowerCase().includes(searchQuery)) {
               matched = true;
               break;
             }

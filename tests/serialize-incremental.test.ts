@@ -98,7 +98,7 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.tableCache.has('overflow_untouched')).toBe(false);
     expect(db.tablePageLayouts.has('big_untouched')).toBe(true);
     expect(db.tablePageLayouts.has('overflow_untouched')).toBe(true);
-    expect(db.tablePageLayouts.get('overflow_untouched')!.hasOverflow).toBe(
+    expect(db.tablePageLayouts.get('overflow_untouched')?.hasOverflow).toBe(
       true,
     );
 

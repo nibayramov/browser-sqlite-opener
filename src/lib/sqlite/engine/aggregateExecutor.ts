@@ -69,7 +69,7 @@ interface AggState {
   distinctSet?: Set<CellValue>;
   parts?: string[];
   sep?: string;
-  customAcc?: any;
+  customAcc?: unknown;
 }
 
 interface GroupBucket {
@@ -202,7 +202,7 @@ export function executeAggregatedSelect(
       const st = states[a];
       const customEntry = customAggEntries[a];
       if (customEntry && customReg) {
-        const argFns = customAggArgFns[a]!;
+        const argFns = customAggArgFns[a] ?? [];
         const argVals = new Array<CellValue>(argFns.length);
         for (let k = 0; k < argFns.length; k++) argVals[k] = argFns[k](tuple);
         if (st.distinctSet) {
@@ -256,10 +256,12 @@ export function executeAggregatedSelect(
           st.hasVal = true;
         }
       } else if (node.name === 'GROUP_CONCAT') {
-        const sepVal = aggSepFns[a] ? aggSepFns[a]!(tuple) : ',';
+        const sepFn = aggSepFns[a];
+        const sepVal = sepFn ? sepFn(tuple) : ',';
         if (sepVal !== null) {
           st.sep = String(sepVal);
-          st.parts!.push(String(v));
+          if (!st.parts) st.parts = [];
+          st.parts.push(String(v));
           st.hasVal = true;
         }
       }
@@ -499,7 +501,7 @@ export function executeAggregatedSelect(
           rawK = row[gColIdx];
         } else {
           tmpTuple[0] = row;
-          rawK = gFn!(tmpTuple);
+          rawK = gFn ? gFn(tmpTuple) : null;
         }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
@@ -553,7 +555,7 @@ export function executeAggregatedSelect(
           rawK = row[gColIdx];
         } else {
           tmpTuple[0] = row;
-          rawK = gFn!(tmpTuple);
+          rawK = gFn ? gFn(tmpTuple) : null;
         }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
@@ -590,20 +592,26 @@ export function executeAggregatedSelect(
           }
           const rFn = argRowFns[a];
           const cIdx = argColIdxs[a];
+          const argFn = aggArgFns[a];
           const v =
             rFn !== null
               ? rFn(row)
               : cIdx >= 0
                 ? row[cIdx]
-                : aggArgFns[a]!(tmpTuple);
+                : argFn
+                  ? argFn(tmpTuple)
+                  : null;
           if (v === null) continue;
           if (kind === 6) {
-            const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue =
-              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
-            if (!ds.has(dk)) {
-              ds.add(dk);
-              aggCounts[a][gIdx]++;
+            const dsArr = aggDistinctSets[a];
+            if (dsArr) {
+              const ds = dsArr[gIdx];
+              const dk: CellValue =
+                v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+              if (!ds.has(dk)) {
+                ds.add(dk);
+                aggCounts[a][gIdx]++;
+              }
             }
             continue;
           }
@@ -653,7 +661,7 @@ export function executeAggregatedSelect(
           rawK = row[gColIdx];
         } else {
           tmpTuple[0] = row;
-          rawK = gFn!(tmpTuple);
+          rawK = gFn ? gFn(tmpTuple) : null;
         }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
@@ -687,20 +695,26 @@ export function executeAggregatedSelect(
           }
           const rFn = argRowFns[a];
           const cIdx = argColIdxs[a];
+          const argFn = aggArgFns[a];
           const v =
             rFn !== null
               ? rFn(row)
               : cIdx >= 0
                 ? row[cIdx]
-                : aggArgFns[a]!(tmpTuple);
+                : argFn
+                  ? argFn(tmpTuple)
+                  : null;
           if (v === null) continue;
           if (kind === 6) {
-            const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue =
-              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
-            if (!ds.has(dk)) {
-              ds.add(dk);
-              aggCounts[a][gIdx]++;
+            const dsArr = aggDistinctSets[a];
+            if (dsArr) {
+              const ds = dsArr[gIdx];
+              const dk: CellValue =
+                v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+              if (!ds.has(dk)) {
+                ds.add(dk);
+                aggCounts[a][gIdx]++;
+              }
             }
             continue;
           }
@@ -742,12 +756,15 @@ export function executeAggregatedSelect(
       }
     } else if (streamTuples !== undefined) {
       streamTuples((t) => {
+        const gRow = gSrcIdx >= 0 ? t[gSrcIdx] : null;
         const rawK =
           gSrcIdx >= 0
-            ? t[gSrcIdx] !== null
-              ? t[gSrcIdx]![gColIdx]
+            ? gRow !== null
+              ? gRow[gColIdx]
               : null
-            : gFn!(t);
+            : gFn
+              ? gFn(t)
+              : null;
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
         if (hasLast && k === lastKey) {
@@ -791,16 +808,20 @@ export function executeAggregatedSelect(
             const r = t[sIdx];
             v = r !== null ? r[cIdx] : null;
           } else {
-            v = aggArgFns[a]!(t);
+            const argFn = aggArgFns[a];
+            v = argFn ? argFn(t) : null;
           }
           if (v === null) continue;
           if (kind === 6) {
-            const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue =
-              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
-            if (!ds.has(dk)) {
-              ds.add(dk);
-              aggCounts[a][gIdx]++;
+            const dsArr = aggDistinctSets[a];
+            if (dsArr) {
+              const ds = dsArr[gIdx];
+              const dk: CellValue =
+                v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+              if (!ds.has(dk)) {
+                ds.add(dk);
+                aggCounts[a][gIdx]++;
+              }
             }
             continue;
           }
@@ -844,12 +865,15 @@ export function executeAggregatedSelect(
       const nTuples = tuples.length;
       for (let i = 0; i < nTuples; i++) {
         const t = tuples[i];
+        const gRow = gSrcIdx >= 0 ? t[gSrcIdx] : null;
         const rawK =
           gSrcIdx >= 0
-            ? t[gSrcIdx] !== null
-              ? t[gSrcIdx]![gColIdx]
+            ? gRow !== null
+              ? gRow[gColIdx]
               : null
-            : gFn!(t);
+            : gFn
+              ? gFn(t)
+              : null;
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
         if (hasLast && k === lastKey) {
@@ -890,16 +914,20 @@ export function executeAggregatedSelect(
             const r = t[sIdx];
             v = r !== null ? r[cIdx] : null;
           } else {
-            v = aggArgFns[a]!(t);
+            const argFn = aggArgFns[a];
+            v = argFn ? argFn(t) : null;
           }
           if (v === null) continue;
           if (kind === 6) {
-            const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue =
-              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
-            if (!ds.has(dk)) {
-              ds.add(dk);
-              aggCounts[a][gIdx]++;
+            const dsArr = aggDistinctSets[a];
+            if (dsArr) {
+              const ds = dsArr[gIdx];
+              const dk: CellValue =
+                v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+              if (!ds.has(dk)) {
+                ds.add(dk);
+                aggCounts[a][gIdx]++;
+              }
             }
             continue;
           }
@@ -1171,36 +1199,42 @@ export function executeAggregatedSelect(
     };
 
     const updateTuple2 = (t: RowTuple, cloneRep: boolean) => {
+      const g0Row = g0SrcIdx >= 0 ? t[g0SrcIdx] : null;
       const rawK0 =
         g0SrcIdx >= 0
-          ? t[g0SrcIdx] !== null
-            ? t[g0SrcIdx]![g0ColIdx]
+          ? g0Row !== null
+            ? g0Row[g0ColIdx]
             : null
-          : g0Fn!(t);
+          : g0Fn
+            ? g0Fn(t)
+            : null;
       const k0 = g0Collation
         ? normalizeCollationKey(rawK0, g0Collation)
         : rawK0;
+      const g1Row = g1SrcIdx >= 0 ? t[g1SrcIdx] : null;
       const rawK1 =
         g1SrcIdx >= 0
-          ? t[g1SrcIdx] !== null
-            ? t[g1SrcIdx]![g1ColIdx]
+          ? g1Row !== null
+            ? g1Row[g1ColIdx]
             : null
-          : g1Fn!(t);
+          : g1Fn
+            ? g1Fn(t)
+            : null;
       const k1 = g1Collation
         ? normalizeCollationKey(rawK1, g1Collation)
         : rawK1;
 
       let gIdx: number;
-      if (hasLast && k0 === lastK0) {
+      if (hasLast && k0 === lastK0 && lastInnerMap) {
         if (k1 === lastK1) {
           gIdx = lastGroupIdx;
         } else {
-          const existing = lastInnerMap!.get(k1);
+          const existing = lastInnerMap.get(k1);
           gIdx =
             existing !== undefined
               ? existing
               : allocGroupSlot2(
-                  lastInnerMap!,
+                  lastInnerMap,
                   k1,
                   cloneRep
                     ? cloneRepTuple(t)
@@ -1252,10 +1286,13 @@ export function executeAggregatedSelect(
           const lv = lr[argMulLCol[a]];
           const rv = rr[argMulRCol[a]];
           if (lv === null || rv === null) continue;
+          const argFn = aggArgFns[a];
           v =
             typeof lv === 'number' && typeof rv === 'number'
               ? lv * rv
-              : aggArgFns[a]!(t);
+              : argFn
+                ? argFn(t)
+                : null;
         } else {
           const sIdx = argSrcIdxs[a];
           const rFn = argRowFns[a];
@@ -1267,7 +1304,8 @@ export function executeAggregatedSelect(
             const r = t[sIdx];
             v = r !== null ? r[cIdx] : null;
           } else {
-            v = aggArgFns[a]!(t);
+            const argFn = aggArgFns[a];
+            v = argFn ? argFn(t) : null;
           }
         }
         if (v === null) continue;
@@ -1547,14 +1585,17 @@ export function executeAggregatedSelect(
       if (streamSingleTable !== undefined) {
         streamSingleTable((row) => {
           tmpTuple[0] = row;
-          const rawK = gSrcIdx === 0 ? row[gColIdx] : gFn!(tmpTuple);
+          const rawK =
+            gSrcIdx === 0 ? row[gColIdx] : gFn ? gFn(tmpTuple) : null;
           const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
-          let bucket: GroupBucket | undefined;
-          if (hasLast && k === lastKey) {
+          let bucket: GroupBucket;
+          if (hasLast && k === lastKey && lastBucket) {
             bucket = lastBucket;
           } else {
-            bucket = groupMap.get(k);
-            if (!bucket) {
+            const existing = groupMap.get(k);
+            if (existing) {
+              bucket = existing;
+            } else {
               bucket = { repTuple: [row.slice()], states: createAggStates() };
               groupMap.set(k, bucket);
               groupBuckets.push(bucket);
@@ -1563,23 +1604,28 @@ export function executeAggregatedSelect(
             lastKey = k;
             lastBucket = bucket;
           }
-          updateAggStates(bucket!.states, tmpTuple);
+          updateAggStates(bucket.states, tmpTuple);
         });
       } else if (streamTuples !== undefined) {
         streamTuples((t) => {
+          const gRow = gSrcIdx >= 0 ? t[gSrcIdx] : null;
           const rawK =
             gSrcIdx >= 0
-              ? t[gSrcIdx] !== null
-                ? t[gSrcIdx]![gColIdx]
+              ? gRow !== null
+                ? gRow[gColIdx]
                 : null
-              : gFn!(t);
+              : gFn
+                ? gFn(t)
+                : null;
           const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
-          let bucket: GroupBucket | undefined;
-          if (hasLast && k === lastKey) {
+          let bucket: GroupBucket;
+          if (hasLast && k === lastKey && lastBucket) {
             bucket = lastBucket;
           } else {
-            bucket = groupMap.get(k);
-            if (!bucket) {
+            const existing = groupMap.get(k);
+            if (existing) {
+              bucket = existing;
+            } else {
               bucket = {
                 repTuple: cloneRepTuple(t),
                 states: createAggStates(),
@@ -1591,7 +1637,7 @@ export function executeAggregatedSelect(
             lastKey = k;
             lastBucket = bucket;
           }
-          updateAggStates(bucket!.states, t);
+          updateAggStates(bucket.states, t);
         });
       } else {
         for (let i = 0; i < rowCount; i++) {
@@ -1602,19 +1648,24 @@ export function executeAggregatedSelect(
           } else {
             t = tuples[i];
           }
+          const gRow = gSrcIdx >= 0 ? t[gSrcIdx] : null;
           const rawK =
             gSrcIdx >= 0
-              ? t[gSrcIdx] !== null
-                ? t[gSrcIdx]![gColIdx]
+              ? gRow !== null
+                ? gRow[gColIdx]
                 : null
-              : gFn!(t);
+              : gFn
+                ? gFn(t)
+                : null;
           const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
-          let bucket: GroupBucket | undefined;
-          if (hasLast && k === lastKey) {
+          let bucket: GroupBucket;
+          if (hasLast && k === lastKey && lastBucket) {
             bucket = lastBucket;
           } else {
-            bucket = groupMap.get(k);
-            if (!bucket) {
+            const existing = groupMap.get(k);
+            if (existing) {
+              bucket = existing;
+            } else {
               const rep =
                 singleTableRows !== undefined ? [singleTableRows[i]] : t;
               bucket = { repTuple: rep, states: createAggStates() };
@@ -1625,7 +1676,7 @@ export function executeAggregatedSelect(
             lastKey = k;
             lastBucket = bucket;
           }
-          updateAggStates(bucket!.states, t);
+          updateAggStates(bucket.states, t);
         }
       }
     } else {

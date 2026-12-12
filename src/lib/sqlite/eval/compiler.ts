@@ -982,7 +982,7 @@ export function compileTupleExpr(
           // Precompile RegExp once for any other constant LIKE pattern
           const escaped = pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const re = new RegExp(
-            '^' + escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.') + '$',
+            `^${escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.')}$`,
             'i',
           );
           return (t, o, a) => {

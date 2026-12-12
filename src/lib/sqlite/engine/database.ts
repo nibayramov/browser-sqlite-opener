@@ -21,6 +21,7 @@ import { constants } from '../core/constants';
 import { SQLiteError, wrapSQLiteError } from '../core/error';
 import type {
   AggregateOptions,
+  BivariantCallback,
   CellValue,
   Changes,
   CollationName,
@@ -322,8 +323,13 @@ export class Database implements EngineContext, Disposable {
   private _closed = false;
   private _busyDepth = 0;
 
-  private readonly queryCache = new Map<string, Statement<any, any>>();
-  private readonly openStatements = new Set<Statement<any, any>>();
+  private readonly queryCache = new Map<
+    string,
+    Statement<unknown, SQLQueryBindings[]>
+  >();
+  private readonly openStatements = new Set<
+    Statement<unknown, SQLQueryBindings[]>
+  >();
 
   private readonly scalarFuncs = new Map<
     string,
@@ -1273,7 +1279,9 @@ export class Database implements EngineContext, Disposable {
     if (rowidTracker) {
       this.tableBinaryRowids.set(
         key,
-        rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!,
+        rowidTracker.contiguous || !rowidTracker.rowids
+          ? 'contiguous'
+          : rowidTracker.rowids,
       );
     }
 
@@ -1609,8 +1617,9 @@ export class Database implements EngineContext, Disposable {
         }
         const results = this.execRaw(partSql);
         for (let r = 0; r < results.length; r++) {
-          if (results[r].rowsAffected !== undefined) {
-            totalChanges += results[r].rowsAffected!;
+          const affected = results[r].rowsAffected;
+          if (affected !== undefined) {
+            totalChanges += affected;
           }
         }
       }
@@ -1637,13 +1646,15 @@ export class Database implements EngineContext, Disposable {
 
   prepare<
     ReturnType = unknown,
-    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+    ParamsType extends
+      | SQLQueryBindings
+      | SQLQueryBindings[] = SQLQueryBindings[],
   >(
     sql: string,
     params?: ParamsType,
   ): Statement<
     ReturnType,
-    ParamsType extends any[] ? ParamsType : [ParamsType]
+    ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
   > {
     this.assertOpen();
     const initialParams =
@@ -1654,35 +1665,39 @@ export class Database implements EngineContext, Disposable {
           : [params];
     const stmt = new Statement<
       ReturnType,
-      ParamsType extends any[] ? ParamsType : [ParamsType]
+      ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
     >(this.stmtHost, sql, initialParams);
-    this.openStatements.add(stmt);
+    this.openStatements.add(
+      stmt as unknown as Statement<unknown, SQLQueryBindings[]>,
+    );
     return stmt;
   }
 
   query<
     ReturnType = unknown,
-    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+    ParamsType extends
+      | SQLQueryBindings
+      | SQLQueryBindings[] = SQLQueryBindings[],
   >(
     sql: string,
   ): Statement<
     ReturnType,
-    ParamsType extends any[] ? ParamsType : [ParamsType]
+    ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
   > {
     this.assertOpen();
     const cached = this.queryCache.get(sql);
     if (cached && !cached.isFinalized) {
       this.queryCache.delete(sql);
       this.queryCache.set(sql, cached);
-      return cached as Statement<
+      return cached as unknown as Statement<
         ReturnType,
-        ParamsType extends any[] ? ParamsType : [ParamsType]
+        ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
       >;
     }
 
     const stmt = new Statement<
       ReturnType,
-      ParamsType extends any[] ? ParamsType : [ParamsType]
+      ParamsType extends SQLQueryBindings[] ? ParamsType : [ParamsType]
     >(this.stmtHost, sql);
 
     const maxCache = Math.max(0, Database.MAX_QUERY_CACHE_SIZE);
@@ -1694,7 +1709,10 @@ export class Database implements EngineContext, Disposable {
         this.queryCache.delete(oldestKey);
         evicted?.finalize();
       }
-      this.queryCache.set(sql, stmt);
+      this.queryCache.set(
+        sql,
+        stmt as unknown as Statement<unknown, SQLQueryBindings[]>,
+      );
     }
 
     return stmt;
@@ -1708,7 +1726,7 @@ export class Database implements EngineContext, Disposable {
     this.queryCache.clear();
   }
 
-  transaction<A extends any[], T>(
+  transaction<A extends unknown[], T>(
     insideTransaction: (...args: A) => T,
   ): {
     (...args: A): T;
@@ -1762,13 +1780,17 @@ export class Database implements EngineContext, Disposable {
         if (
           result !== null &&
           typeof result === 'object' &&
-          typeof (result as any).then === 'function'
+          'then' in result &&
+          typeof (result as { then?: unknown }).then === 'function'
         ) {
           let isSyncRejected = false;
-          const inspect = (globalThis as any).Bun?.peek;
-          if (typeof inspect === 'function') {
-            const status = (globalThis as any).Bun.peek.status(result);
-            if (status === 'rejected') {
+          const bunGlobal = (
+            globalThis as {
+              Bun?: { peek?: { status?: (v: unknown) => string } };
+            }
+          ).Bun;
+          if (typeof bunGlobal?.peek?.status === 'function') {
+            if (bunGlobal.peek.status(result) === 'rejected') {
               isSyncRejected = true;
             }
           }
@@ -1795,20 +1817,25 @@ export class Database implements EngineContext, Disposable {
     return fn;
   }
 
-  function(name: string, fn: (...args: any[]) => SQLFunctionResult): this;
   function(
     name: string,
-    options: FunctionOptions,
-    fn: (...args: any[]) => SQLFunctionResult,
+    fn: BivariantCallback<unknown[], SQLFunctionResult>,
   ): this;
   function(
     name: string,
-    optionsOrFn: FunctionOptions | ((...args: any[]) => SQLFunctionResult),
-    maybeFn?: (...args: any[]) => SQLFunctionResult,
+    options: FunctionOptions,
+    fn: BivariantCallback<unknown[], SQLFunctionResult>,
+  ): this;
+  function(
+    name: string,
+    optionsOrFn:
+      | FunctionOptions
+      | BivariantCallback<unknown[], SQLFunctionResult>,
+    maybeFn?: BivariantCallback<unknown[], SQLFunctionResult>,
   ): this {
     this.assertOpen();
     let opts: FunctionOptions;
-    let fn: (...args: any[]) => SQLFunctionResult;
+    let fn: BivariantCallback<unknown[], SQLFunctionResult>;
     if (typeof optionsOrFn === 'function') {
       opts = {};
       fn = optionsOrFn;
@@ -1838,7 +1865,7 @@ export class Database implements EngineContext, Disposable {
     return this;
   }
 
-  aggregate<T = any>(name: string, options: AggregateOptions<T>): this {
+  aggregate<T = unknown>(name: string, options: AggregateOptions<T>): this {
     this.assertOpen();
     if (!options || typeof options.step !== 'function') {
       throw new TypeError('Database.aggregate() requires a step function');
@@ -1921,8 +1948,8 @@ export class Database implements EngineContext, Disposable {
       } else if (binaryRowids === 'contiguous') {
         rowid = ri + 1;
       } else {
-        if (ri >= binaryRowids!.length) return null;
-        rowid = binaryRowids![ri];
+        if (!binaryRowids || ri >= binaryRowids.length) return null;
+        rowid = binaryRowids[ri];
       }
       patchRows.push({ rowid, values: row });
     }

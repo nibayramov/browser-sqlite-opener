@@ -732,10 +732,10 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
 
     const rightLoaded = loadSourceRows(rightSrcIdx);
     const rightRows = rightLoaded.rows;
-    const rightInlineFilters = rightLoaded.inlineFilters;
-    const rFltLen = rightInlineFilters ? rightInlineFilters.length : 0;
-    const rFlt0Col = rFltLen === 1 ? rightInlineFilters![0].colIdx : -1;
-    const rFlt0Set = rFltLen === 1 ? rightInlineFilters![0].allowedKeys : null;
+    const rightInlineFilters = rightLoaded.inlineFilters ?? [];
+    const rFltLen = rightInlineFilters.length;
+    const rFlt0Col = rFltLen === 1 ? rightInlineFilters[0].colIdx : -1;
+    const rFlt0Set = rFltLen === 1 ? rightInlineFilters[0].allowedKeys : null;
 
     let nextTuples: RowTuple[] = [];
 
@@ -787,8 +787,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
                 if (
-                  !rightInlineFilters![f].allowedKeys.has(
-                    r[rightInlineFilters![f].colIdx],
+                  !rightInlineFilters[f].allowedKeys.has(
+                    r[rightInlineFilters[f].colIdx],
                   )
                 ) {
                   ok = false;
@@ -878,8 +878,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
                 if (
-                  !rightInlineFilters![f].allowedKeys.has(
-                    r[rightInlineFilters![f].colIdx],
+                  !rightInlineFilters[f].allowedKeys.has(
+                    r[rightInlineFilters[f].colIdx],
                   )
                 ) {
                   ok = false;
@@ -921,8 +921,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
                 if (
-                  !rightInlineFilters![f].allowedKeys.has(
-                    r[rightInlineFilters![f].colIdx],
+                  !rightInlineFilters[f].allowedKeys.has(
+                    r[rightInlineFilters[f].colIdx],
                   )
                 ) {
                   ok = false;
@@ -961,8 +961,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
             let ok = true;
             for (let f = 0; f < rFltLen; f++) {
               if (
-                !rightInlineFilters![f].allowedKeys.has(
-                  r[rightInlineFilters![f].colIdx],
+                !rightInlineFilters[f].allowedKeys.has(
+                  r[rightInlineFilters[f].colIdx],
                 )
               ) {
                 ok = false;
@@ -1057,8 +1057,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
           let ok = true;
           for (let f = 0; f < rFltLen; f++) {
             if (
-              !rightInlineFilters![f].allowedKeys.has(
-                r[rightInlineFilters![f].colIdx],
+              !rightInlineFilters[f].allowedKeys.has(
+                r[rightInlineFilters[f].colIdx],
               )
             ) {
               ok = false;
@@ -1119,8 +1119,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
             let ok = true;
             for (let f = 0; f < rFltLen; f++) {
               if (
-                !rightInlineFilters![f].allowedKeys.has(
-                  r[rightInlineFilters![f].colIdx],
+                !rightInlineFilters[f].allowedKeys.has(
+                  r[rightInlineFilters[f].colIdx],
                 )
               ) {
                 ok = false;

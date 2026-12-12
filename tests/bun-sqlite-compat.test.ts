@@ -106,7 +106,12 @@ describe('bun:sqlite 100% API compatibility', () => {
       const nativeFromCustom = NativeDatabase.deserialize(customBytes);
       const nativeRow = nativeFromCustom
         .query('SELECT id, name, score, raw FROM users')
-        .get() as any;
+        .get() as {
+        id: number;
+        name: string;
+        score: number;
+        raw: Uint8Array;
+      };
       expect(nativeRow.id).toBe(1);
       expect(nativeRow.name).toBe('Alice');
       expect(nativeRow.score).toBe(9.5);
@@ -326,8 +331,11 @@ describe('bun:sqlite 100% API compatibility', () => {
       // raw() returns raw little-endian binary / UTF-8 Uint8Arrays matching native bun:sqlite
       const rawRows = stmt.raw();
       expect(rawRows.length).toBe(3);
-      expect(Array.from(rawRows[0][0]!)).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
-      expect(new TextDecoder().decode(rawRows[0][1]!)).toBe('Alice');
+      const rawCol0 = rawRows[0][0];
+      const rawCol1 = rawRows[0][1];
+      if (!rawCol0 || !rawCol1) throw new Error('expected raw columns');
+      expect(Array.from(rawCol0)).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+      expect(new TextDecoder().decode(rawCol1)).toBe('Alice');
 
       // get() returns null when no matching row
       expect(db.query('SELECT id FROM users WHERE id = 999').get()).toBeNull();
@@ -370,7 +378,9 @@ describe('bun:sqlite 100% API compatibility', () => {
       db.run("INSERT INTO users (name) VALUES ('Ada'), ('Grace')");
 
       const stmt = db.query('SELECT id, name FROM users ORDER BY id').as(User);
-      const first = stmt.get()!;
+      const first = stmt.get();
+      expect(first).not.toBeNull();
+      if (!first) throw new Error('expected first user');
       expect(first).toBeInstanceOf(User);
       expect(first.greet()).toBe('Hello, Ada');
       expect(ctorCalled).toBe(0);
@@ -512,7 +522,7 @@ describe('bun:sqlite 100% API compatibility', () => {
       expect(db.query('SELECT inc64(41) AS v').get()).toEqual({ v: 42 });
 
       // Unsupported return type throws TypeError
-      db.function('bad_ret', () => ({ not: 'supported' }) as any);
+      db.function('bad_ret', () => ({ not: 'supported' }) as unknown as string);
       expect(() => db.query('SELECT bad_ret()').get()).toThrow(TypeError);
 
       // User error propagates
@@ -706,7 +716,7 @@ describe('bun:sqlite 100% API compatibility', () => {
         capturedStmt = stmt;
         expect(stmt.get()).toEqual({ answer: 42 });
       }
-      expect(capturedStmt!.isFinalized).toBe(true);
+      expect(capturedStmt?.isFinalized).toBe(true);
     });
 
     test('setCustomSQLite, fileControl, and loadExtension match documented behavior', () => {

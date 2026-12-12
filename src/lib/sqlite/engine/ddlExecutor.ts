@@ -87,8 +87,7 @@ export function addColumnFromSql(
   if (master.sql) {
     const closeIdx = master.sql.lastIndexOf(')');
     if (closeIdx !== -1) {
-      master.sql =
-        master.sql.slice(0, closeIdx).trimEnd() + `,\n  ${colDefSql}\n)`;
+      master.sql = `${master.sql.slice(0, closeIdx).trimEnd()},\n  ${colDefSql}\n)`;
     }
   }
 

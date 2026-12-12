@@ -281,8 +281,8 @@ export function bindSqlParams(
 
     if (tok.kind === 'named') {
       if (namedObj) {
-        const fullKey = tok.fullKey!;
-        const bareKey = tok.bareKey!;
+        const fullKey = tok.fullKey ?? '';
+        const bareKey = tok.bareKey ?? '';
         if (options.strict) {
           if (Object.hasOwn(namedObj, bareKey)) {
             val = namedObj[bareKey];

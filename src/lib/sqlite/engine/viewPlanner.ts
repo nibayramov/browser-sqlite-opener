@@ -340,7 +340,8 @@ export function getOrBuildStreamingJoinViewPlan(
     for (let idx = 0; idx < remaining.length; idx++) {
       const jIdx = remaining[idx];
       const rSrc = jIdx + 1;
-      const onExpr = stmt.joins[jIdx].on!;
+      const onExpr = stmt.joins[jIdx].on;
+      if (!onExpr) continue;
       const refs = collectExprSources(onExpr, sources);
       let ready = true;
       for (const s of refs) {

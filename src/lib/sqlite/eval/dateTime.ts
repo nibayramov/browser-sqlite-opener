@@ -25,7 +25,7 @@ export function evalSqliteDateBase(
     } else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
       d = new Date(`${s}T00:00:00.000Z`);
     } else if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
-      d = new Date(s.replace(' ', 'T') + 'Z');
+      d = new Date(`${s.replace(' ', 'T')}Z`);
     } else if (/^\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
       d = new Date(`2000-01-01T${s}Z`);
     } else {

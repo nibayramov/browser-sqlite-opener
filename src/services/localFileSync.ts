@@ -109,7 +109,8 @@ export async function pickLocalSqliteFile(): Promise<{
 } | null> {
   if (!supportsFileSystemAccess()) return null;
   const win = window as unknown as WindowWithFsAccess;
-  const handles = await win.showOpenFilePicker!({
+  if (!win.showOpenFilePicker) return null;
+  const handles = await win.showOpenFilePicker({
     multiple: false,
   });
   const handle = handles[0];
@@ -123,7 +124,8 @@ export async function pickSaveLocalSqliteFile(
 ): Promise<LocalFileHandleLike | null> {
   if (!supportsFileSystemAccess()) return null;
   const win = window as unknown as WindowWithFsAccess;
-  const handle = await win.showSaveFilePicker!({
+  if (!win.showSaveFilePicker) return null;
+  const handle = await win.showSaveFilePicker({
     suggestedName,
     types: SQLITE_PICKER_TYPES,
   });

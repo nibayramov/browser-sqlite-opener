@@ -736,8 +736,8 @@ export function prepareSelectTuples(
   }
 
   for (const [srcIdx, exprs] of pushedPredicates.entries()) {
-    if (prefilteredRows.has(srcIdx)) {
-      const existingRows = prefilteredRows.get(srcIdx)!;
+    const existingRows = prefilteredRows.get(srcIdx);
+    if (existingRows !== undefined) {
       const filtered = applySingleSourcePredicates(srcIdx, existingRows, exprs);
       prefilteredRows.set(srcIdx, filtered);
       if (filtered.length < existingRows.length * 0.5) {
@@ -1085,8 +1085,9 @@ export function prepareSelectTuples(
     }
 
     let indexCoveredAll = false;
-    if (rawRows === null && ctx.tableCache.has(srcKey)) {
-      const cachedData = ctx.tableCache.get(srcKey)!;
+    const cachedData =
+      rawRows === null ? ctx.tableCache.get(srcKey) : undefined;
+    if (cachedData) {
       const cols = ctx.getTableColumns(srcName);
       const litFlt = extractLiteralFilter(srcIdx, exprs);
       if (litFlt && litFlt.lookupSet.size > 0 && litFlt.lookupSet.size <= 64) {
@@ -1199,7 +1200,8 @@ export function prepareSelectTuples(
       }
 
       if (filteredSide && targetSide) {
-        const fRows = prefilteredRows.get(filteredSide.srcIdx)!;
+        const fRows = prefilteredRows.get(filteredSide.srcIdx);
+        if (!fRows) continue;
         const allowedKeys = new Set<CellValue>();
         const fCol = filteredSide.colIdx;
         for (let i = 0; i < fRows.length; i++) {
@@ -1501,10 +1503,10 @@ export function prepareSelectTuples(
                 let multiRight: Map<CellValue, CellValue[][]> | null = null;
                 for (let i = 0; i < rightRows.length; i++) {
                   const r = rightRows[i];
-                  if (rFltLen > 0) {
+                  if (rFlts && rFltLen > 0) {
                     let ok = true;
                     for (let f = 0; f < rFltLen; f++) {
-                      if (!rFlts![f].allowedKeys.has(r[rFlts![f].colIdx])) {
+                      if (!rFlts[f].allowedKeys.has(r[rFlts[f].colIdx])) {
                         ok = false;
                         break;
                       }

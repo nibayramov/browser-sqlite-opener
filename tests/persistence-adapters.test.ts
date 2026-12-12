@@ -104,17 +104,19 @@ function createMockIdbFactory(): IDBFactory {
           stores = new Map();
           dbs.set(dbName, stores);
         }
+        const dbStores = stores;
 
         const dbHandle = {
           objectStoreNames: {
-            contains: (name: string) => stores!.has(name),
+            contains: (name: string) => dbStores.has(name),
           },
           createObjectStore: (name: string) => {
-            if (!stores!.has(name)) stores!.set(name, new Map());
+            if (!dbStores.has(name)) dbStores.set(name, new Map());
             return {};
           },
           transaction: (storeName: string) => {
-            const storeMap = stores!.get(storeName)!;
+            const storeMap = dbStores.get(storeName);
+            if (!storeMap) throw new Error(`Missing store: ${storeName}`);
             const tx: Record<string, unknown> = {
               error: null,
               oncomplete: null,
@@ -191,8 +193,8 @@ describe('Server & Browser Persistence Adapters', () => {
 
   afterEach(() => {
     while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      const dir = tempDirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -317,7 +319,8 @@ describe('Server & Browser Persistence Adapters', () => {
       await db.close();
 
       expect(saveCount).toBe(2);
-      const native = NativeBunSqlite.deserialize(stored!);
+      if (!stored) throw new Error('expected stored bytes');
+      const native = NativeBunSqlite.deserialize(stored);
       expect(native.query('SELECT v FROM log ORDER BY v').values()).toEqual([
         [1],
         [2],
@@ -371,8 +374,9 @@ describe('Server & Browser Persistence Adapters', () => {
       expect(await adapter.exists()).toBe(true);
       const raw = await adapter.load();
       expect(raw).not.toBeNull();
+      if (!raw) throw new Error('expected raw bytes');
 
-      const native = NativeBunSqlite.deserialize(raw!);
+      const native = NativeBunSqlite.deserialize(raw);
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
       expect(native.query('SELECT body FROM notes').values()).toEqual([
         ['hello opfs'],
@@ -411,8 +415,8 @@ describe('Server & Browser Persistence Adapters', () => {
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
       native.close();
 
-      await adapter.remove!();
-      expect(await adapter.exists!()).toBe(false);
+      await adapter.remove?.();
+      expect(await adapter.exists?.()).toBe(false);
     });
 
     test('NodeFileStorageAdapter uses random-access savePages on in-place updates and enforces file locks', async () => {
@@ -579,7 +583,8 @@ describe('Server & Browser Persistence Adapters', () => {
       await db.close();
 
       const raw = await adapter.load();
-      const native = NativeBunSqlite.deserialize(raw!);
+      if (!raw) throw new Error('expected raw bytes');
+      const native = NativeBunSqlite.deserialize(raw);
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
       expect(native.query('SELECT msg FROM logs ORDER BY id').values()).toEqual(
         [['first'], ['updated-in-place']],

@@ -351,9 +351,9 @@ export function evaluateWindowNodes(
             v === null
               ? 'N'
               : v instanceof Uint8Array
-                ? 'B:' + bytesToHex(v)
-                : typeof v + ':' + String(v);
-          key = i === 0 ? seg : key + '\0' + seg;
+                ? `B:${bytesToHex(v)}`
+                : `${typeof v}:${String(v)}`;
+          key = i === 0 ? seg : `${key}\0${seg}`;
         }
         let bucket = partitions.get(key);
         if (!bucket) {
@@ -510,7 +510,7 @@ export function evaluateWindowNodes(
         const sr = getTuple(r)[ord0Src];
         return sr !== null ? sr[ord0Col] : null;
       }
-      return flatKey0![r];
+      return flatKey0 ? flatKey0[r] : null;
     };
     const getKey1 = (r: number): CellValue => {
       if (ord1Src >= 0) {
@@ -518,7 +518,7 @@ export function evaluateWindowNodes(
         const sr = getTuple(r)[ord1Src];
         return sr !== null ? sr[ord1Col] : null;
       }
-      return flatKey1![r];
+      return flatKey1 ? flatKey1[r] : null;
     };
 
     const dir0 = ordSpecs[0]?.direction === 'DESC' ? -1 : 1;
@@ -838,8 +838,9 @@ export function evaluateWindowNodes(
             fastCmp(getKey1(r1), getKey1(r2), col1) === 0
           );
         }
-        const k1 = ordKeys![p1];
-        const k2 = ordKeys![p2];
+        if (!ordKeys) return true;
+        const k1 = ordKeys[p1];
+        const k2 = ordKeys[p2];
         for (let i = 0; i < ordSpecs.length; i++) {
           if (compareValues(k1[i], k2[i], ordSpecs[i].collation) !== 0)
             return false;

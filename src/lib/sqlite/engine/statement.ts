@@ -362,7 +362,7 @@ function inferRuntimeColumnType(val: CellValue): ColumnTypeName {
 
 export class Statement<
   ReturnType = unknown,
-  ParamsType extends SQLQueryBindings[] = any[],
+  ParamsType extends SQLQueryBindings[] = SQLQueryBindings[],
 > implements Disposable
 {
   private readonly host: StatementHost;
@@ -374,7 +374,7 @@ export class Statement<
   private _finalized = false;
   private _closedByDb = false;
   private _safeIntegers: boolean;
-  private _rowClass: (new (...args: any[]) => any) | null = null;
+  private _rowClass: (new (...args: never[]) => unknown) | null = null;
   private _lastParams: unknown[] = [];
   private _cursorGeneration = 0;
 
@@ -383,16 +383,18 @@ export class Statement<
   private fastPlan: PreparedFastPlan | null = null;
   private fastPlanCheckedVersion = -1;
 
-  readonly native: any;
+  readonly native: this;
 
   constructor(
-    hostOrNative: StatementHost | any,
+    hostOrNative: StatementHost | unknown,
     sql?: string,
     initialParams?: unknown[],
   ) {
     if (
       !hostOrNative ||
-      typeof hostOrNative.execSingleInternal !== 'function'
+      typeof hostOrNative !== 'object' ||
+      !('execSingleInternal' in hostOrNative) ||
+      typeof (hostOrNative as StatementHost).execSingleInternal !== 'function'
     ) {
       throw new TypeError(
         'Statement constructor is internal; use Database.prepare() or Database.query()',
@@ -586,8 +588,8 @@ export class Statement<
     if (constraints.primaryKey.length === 1 && !pkIdx) return null;
 
     const valRow: CellValue[] = [];
-    if (hasOneLiteralRow) {
-      const litRow = stmt.literalRows![0];
+    if (stmt.literalRows !== undefined && stmt.literalRows.length === 1) {
+      const litRow = stmt.literalRows[0];
       for (let i = 0; i < litRow.length; i++) valRow.push(litRow[i]);
     } else {
       const exprRow = stmt.rows[0];
@@ -598,11 +600,13 @@ export class Statement<
       }
     }
     const bindings: FastInsertPlan['bindings'] = [];
-    if (stmt.columns) {
-      if (stmt.columns.length !== valRow.length) return null;
-      for (let i = 0; i < stmt.columns.length; i++) {
+    const stmtCols = stmt.columns;
+    if (stmtCols) {
+      if (stmtCols.length !== valRow.length) return null;
+      for (let i = 0; i < stmtCols.length; i++) {
+        const targetColLower = stmtCols[i].toLowerCase();
         const colIdx = cols.findIndex(
-          (c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase(),
+          (c) => c.name.toLowerCase() === targetColLower,
         );
         if (colIdx === -1) return null;
         const val = valRow[i];
@@ -712,8 +716,9 @@ export class Statement<
     ) {
       return null;
     }
+    const colNameLower = colExpr.name.toLowerCase();
     const whereColIdx = cols.findIndex(
-      (c) => c.name.toLowerCase() === colExpr!.name.toLowerCase(),
+      (c) => c.name.toLowerCase() === colNameLower,
     );
     if (whereColIdx !== pkIdx.colIdx) return null;
 
@@ -833,9 +838,8 @@ export class Statement<
       ) {
         return -1;
       }
-      return cols.findIndex(
-        (c) => c.name.toLowerCase() === expr.name!.toLowerCase(),
-      );
+      const exprNameLower = expr.name.toLowerCase();
+      return cols.findIndex((c) => c.name.toLowerCase() === exprNameLower);
     };
 
     let targetColIdx = -1;
@@ -958,6 +962,10 @@ export class Statement<
     plan: FastRangeSelectPlan,
     params: unknown[],
   ): { ok: boolean; lo: number; hi: number; rowIndices: Int32Array } {
+    const slice = plan.secIdx.col0Slice;
+    if (!slice) {
+      return { ok: false, lo: 0, hi: 0, rowIndices: new Int32Array(0) };
+    }
     let minVal: CellValue | null = null;
     let maxVal: CellValue | null = null;
     if (plan.hasMin) {
@@ -972,7 +980,7 @@ export class Statement<
             ok: false,
             lo: 0,
             hi: 0,
-            rowIndices: plan.secIdx.col0Slice!.rowIndices,
+            rowIndices: slice.rowIndices,
           };
         minVal = resolved.value;
       } else {
@@ -983,7 +991,7 @@ export class Statement<
           ok: true,
           lo: 0,
           hi: 0,
-          rowIndices: plan.secIdx.col0Slice!.rowIndices,
+          rowIndices: slice.rowIndices,
         };
       }
     }
@@ -999,7 +1007,7 @@ export class Statement<
             ok: false,
             lo: 0,
             hi: 0,
-            rowIndices: plan.secIdx.col0Slice!.rowIndices,
+            rowIndices: slice.rowIndices,
           };
         maxVal = resolved.value;
       } else {
@@ -1010,11 +1018,10 @@ export class Statement<
           ok: true,
           lo: 0,
           hi: 0,
-          rowIndices: plan.secIdx.col0Slice!.rowIndices,
+          rowIndices: slice.rowIndices,
         };
       }
     }
-    const slice = plan.secIdx.col0Slice!;
     const bounds = lookupSliceRange(
       slice,
       minVal,
@@ -1211,7 +1218,7 @@ export class Statement<
                 ? lookup.hi - 1 - plan.offset - i
                 : lookup.lo + plan.offset + i;
               const row = srcRows[rIdx[pos]];
-              out[i] = [row[c0] as any, row[c1] as any];
+              out[i] = [row[c0] ?? null, row[c1] ?? null];
             }
           } else {
             for (let i = 0; i < count; i++) {
@@ -1670,7 +1677,9 @@ export class Statement<
     return this;
   }
 
-  as<T = unknown>(Class: new (...args: any[]) => T): Statement<T, ParamsType> {
+  as<T = unknown>(
+    Class: new (...args: never[]) => T,
+  ): Statement<T, ParamsType> {
     this.assertActive();
     if (typeof Class !== 'function') {
       throw new TypeError('Statement.as() expects a class constructor');

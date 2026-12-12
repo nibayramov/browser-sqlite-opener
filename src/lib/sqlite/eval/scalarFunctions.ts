@@ -47,8 +47,7 @@ export function likeMatch(
     }
   }
   const escaped = pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regexStr =
-    '^' + escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.') + '$';
+  const regexStr = `^${escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.')}$`;
   return new RegExp(regexStr, 'i').test(str);
 }
 
@@ -67,7 +66,7 @@ export function globMatch(value: CellValue, pattern: CellValue): boolean {
       const close = pat.indexOf(']', i + 1);
       if (close !== -1) {
         let cls = pat.slice(i + 1, close);
-        if (cls.startsWith('!')) cls = '^' + cls.slice(1);
+        if (cls.startsWith('!')) cls = `^${cls.slice(1)}`;
         regexStr += `[${cls}]`;
         i = close;
       } else {

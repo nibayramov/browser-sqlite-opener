@@ -136,14 +136,21 @@ export interface FunctionOptions {
   safeIntegers?: boolean | undefined;
 }
 
-export interface AggregateOptions<T = any> extends FunctionOptions {
+export type BivariantCallback<Args extends unknown[], R> = {
+  bivarianceHack(...args: Args): R;
+}['bivarianceHack'];
+
+export interface AggregateOptions<T = unknown> extends FunctionOptions {
   start?: T | (() => T) | undefined;
-  step: (accumulator: T, ...args: any[]) => T | undefined;
+  step: BivariantCallback<[accumulator: T, ...args: unknown[]], T | undefined>;
   inverse?:
-    | ((accumulator: T, ...args: any[]) => T | undefined)
+    | BivariantCallback<[accumulator: T, ...args: unknown[]], T | undefined>
     | null
     | undefined;
-  result?: ((accumulator: T) => SQLFunctionResult) | null | undefined;
+  result?:
+    | BivariantCallback<[accumulator: T], SQLFunctionResult>
+    | null
+    | undefined;
 }
 
 export type UpdateHook = (

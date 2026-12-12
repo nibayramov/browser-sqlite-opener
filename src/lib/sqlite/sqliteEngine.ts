@@ -205,7 +205,7 @@ export function queryTablePage(
 
   // Sort path
   if (sortColumn && sortDirection) {
-    const colIdx = data.columns.findIndex((c) => c === sortColumn);
+    const colIdx = data.columns.indexOf(sortColumn);
     if (colIdx !== -1) {
       const desc = sortDirection === 'DESC';
       const k = offset + limit;

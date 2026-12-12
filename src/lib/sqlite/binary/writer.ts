@@ -988,11 +988,11 @@ class PageAllocator {
       const needed = c.byteLength + 2;
       if (currentCells.length > 0 && currentUsed + needed > maxLeafPayload) {
         if (i === cells.length - 1 && currentCells.length > 1) {
-          const promoted = currentCells.pop()!;
+          const promoted = currentCells.pop();
           const alloc = this.allocate();
           writeIndexLeafPage(alloc.page, currentCells);
           childPages.push(alloc.pageNum);
-          separators.push(promoted);
+          if (promoted) separators.push(promoted);
           currentCells = [c];
           currentUsed = needed;
         } else {
@@ -1900,15 +1900,16 @@ export function serializeSqliteDatabaseWithMetadata(
           }
         }
       } else {
+        const pageMap = generalPageMap ?? new Int32Array(srcPageCount + 1);
         newTableLayout = allocator.copyGeneralBTree(
           sourceBytes,
           rt.rootPage,
-          generalPageMap!,
+          pageMap,
         );
         if (rt.patchedLeafPages && rt.patchedLeafPages.length > 0) {
           for (let pi = 0; pi < rt.patchedLeafPages.length; pi++) {
             const p = rt.patchedLeafPages[pi];
-            const newPage = generalPageMap![p.oldPageNum];
+            const newPage = pageMap[p.oldPageNum];
             if (newPage >= 2) {
               allocator.buffer.set(p.pageBytes, (newPage - 1) * PAGE_SIZE);
             }
@@ -2047,7 +2048,8 @@ export function serializeSqliteDatabaseWithMetadata(
       if (!isStrictlyAscending && rowCount > 1) {
         order = new Int32Array(rowCount);
         for (let i = 0; i < rowCount; i++) order[i] = i;
-        order.sort((a, b) => rowids![a] - rowids![b]);
+        const rids = rowids;
+        order.sort((a, b) => rids[a] - rids[b]);
 
         let prev = -Infinity;
         for (let i = 0; i < rowCount; i++) {
@@ -2059,13 +2061,17 @@ export function serializeSqliteDatabaseWithMetadata(
         }
       }
 
-      streamed = allocator.buildTableBTreeStreaming(
+      const rebuilt = allocator.buildTableBTreeStreaming(
         rows,
         colHints,
         rowidAliasIdx,
         rowids,
         order,
-      )!;
+      );
+      if (!rebuilt) {
+        throw new Error(`Failed to build B-Tree for table ${table.name}`);
+      }
+      streamed = rebuilt;
     }
 
     masterEntries.push([

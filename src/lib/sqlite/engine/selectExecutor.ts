@@ -54,8 +54,8 @@ function serializeRowKey(r: CellValue[]): string {
       v === null
         ? 'N'
         : v instanceof Uint8Array
-          ? 'B:' + bytesToHex(v)
-          : typeof v + ':' + String(v),
+          ? `B:${bytesToHex(v)}`
+          : `${typeof v}:${String(v)}`,
     )
     .join('\0');
 }
@@ -419,9 +419,9 @@ export function executeSelectCore(
   }
 
   const fromIsPhysical =
-    Boolean(stmt.from) &&
-    !stmt.from!.subquery &&
-    !ctx.getActiveCte(stmt.from!.name);
+    stmt.from !== undefined &&
+    !stmt.from.subquery &&
+    !ctx.getActiveCte(stmt.from.name);
   const hasWinInStmt =
     stmt.items.some((it) => hasWindowFunc(it.expr)) ||
     stmt.orderBy.some((o) => hasWindowFunc(o.expr));
@@ -1737,7 +1737,6 @@ export function executeSelectCore(
           if (ref && ref.kind === 'source' && ref.srcIdx === 0)
             directCol0 = ref.colIdx;
         }
-        const fn0 = directCol0 >= 0 ? null : itemFns[0];
         const seen = new Set<CellValue>();
         streamSingleTable((row) => {
           let v: CellValue;
@@ -1745,7 +1744,7 @@ export function executeSelectCore(
             v = row[directCol0];
           } else {
             tmpTuple[0] = row;
-            v = fn0!(tmpTuple);
+            v = itemFns[0](tmpTuple);
           }
           const key: CellValue =
             v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
@@ -1770,8 +1769,6 @@ export function executeSelectCore(
           if (ref && ref.kind === 'source' && ref.srcIdx === 0)
             directCol1 = ref.colIdx;
         }
-        const fn0 = directCol0 >= 0 ? null : itemFns[0];
-        const fn1 = directCol1 >= 0 ? null : itemFns[1];
         const rootMap = new Map<CellValue, Set<CellValue>>();
         streamSingleTable((row) => {
           let v0: CellValue;
@@ -1781,8 +1778,8 @@ export function executeSelectCore(
             v1 = row[directCol1];
           } else {
             tmpTuple[0] = row;
-            v0 = directCol0 >= 0 ? row[directCol0] : fn0!(tmpTuple);
-            v1 = directCol1 >= 0 ? row[directCol1] : fn1!(tmpTuple);
+            v0 = directCol0 >= 0 ? row[directCol0] : itemFns[0](tmpTuple);
+            v1 = directCol1 >= 0 ? row[directCol1] : itemFns[1](tmpTuple);
           }
           const k0: CellValue =
             v0 instanceof Uint8Array ? `__blob__:${bytesToHex(v0)}` : v0;
@@ -2020,12 +2017,15 @@ export function executeSelectCore(
       stmt.limit !== undefined;
 
     // Fast path 3: Bounded Top-K binary heap for ORDER BY ... LIMIT N [OFFSET M] (O(N log K))
-    if (canTopK) {
+    if (canTopK && stmt.limit !== undefined) {
       const useSingleRows =
         singleTableRows !== undefined && tuples.length === 0;
-      const totalRows = useSingleRows ? singleTableRows!.length : tuples.length;
+      const totalRows =
+        useSingleRows && singleTableRows
+          ? singleTableRows.length
+          : tuples.length;
       const offset = stmt.offset ?? 0;
-      const limit = stmt.limit!;
+      const limit = stmt.limit;
       if (limit <= 0 || offset >= totalRows) {
         return {
           columns: expandedItems.map((i) => i.label),
@@ -2090,14 +2090,14 @@ export function executeSelectCore(
         const desc0 = o0.desc;
         const coll0 = o0.collation;
 
-        if (useSingleRows) {
-          const rows = singleTableRows!;
+        if (useSingleRows && singleTableRows) {
+          const rows = singleTableRows;
           const tmpTa: RowTuple = [null];
           const tmpTb: RowTuple = [null];
           const getVal0 = (idx: number): CellValue => {
             if (dCol0 >= 0) return rows[idx][dCol0];
             tmpTa[0] = rows[idx];
-            return oFn0!(tmpTa);
+            return oFn0 ? oFn0(tmpTa) : null;
           };
           const cmpIdx =
             ordLen === 1
@@ -2130,8 +2130,8 @@ export function executeSelectCore(
                     } else {
                       tmpTa[0] = ra;
                       tmpTb[0] = rb;
-                      va = spec.fn!(tmpTa);
-                      vb = spec.fn!(tmpTb);
+                      va = spec.fn ? spec.fn(tmpTa) : null;
+                      vb = spec.fn ? spec.fn(tmpTb) : null;
                     }
                     let c: number;
                     if (
@@ -2263,7 +2263,7 @@ export function executeSelectCore(
             const r = t[dSrc0];
             return r !== null ? r[dCol0] : null;
           }
-          return oFn0!(t);
+          return oFn0 ? oFn0(t) : null;
         };
         const cmpIdx =
           ordLen === 1
@@ -2291,11 +2291,15 @@ export function executeSelectCore(
                   const va =
                     spec.directSrc >= 0
                       ? (ta[spec.directSrc]?.[spec.directCol] ?? null)
-                      : spec.fn!(ta);
+                      : spec.fn
+                        ? spec.fn(ta)
+                        : null;
                   const vb =
                     spec.directSrc >= 0
                       ? (tb[spec.directSrc]?.[spec.directCol] ?? null)
-                      : spec.fn!(tb);
+                      : spec.fn
+                        ? spec.fn(tb)
+                        : null;
                   let c: number;
                   if (
                     !spec.collation &&
@@ -2389,9 +2393,10 @@ export function executeSelectCore(
     if (hasWindows) {
       const canSliceBeforeProject =
         !stmt.distinct && (skipOrderAndLimit || stmt.orderBy.length === 0);
-      const totalWinRows = canSliceWindowSingleTable
-        ? singleTableRows!.length
-        : tuples.length;
+      const totalWinRows =
+        canSliceWindowSingleTable && singleTableRows
+          ? singleTableRows.length
+          : tuples.length;
       let startIdx = 0;
       let endIdx = totalWinRows;
       if (canSliceBeforeProject && !skipOrderAndLimit) {
@@ -2416,11 +2421,11 @@ export function executeSelectCore(
       if (canSliceBeforeProject) {
         const count = Math.max(0, endIdx - startIdx);
         const outRows = new Array<CellValue[]>(count);
-        if (canSliceWindowSingleTable) {
+        if (canSliceWindowSingleTable && singleTableRows) {
           const tmpTuple: RowTuple = [null];
           for (let i = 0; i < count; i++) {
             const idx = startIdx + i;
-            tmpTuple[0] = singleTableRows![idx];
+            tmpTuple[0] = singleTableRows[idx];
             const wv = winValsPerRow[idx];
             const values = new Array<CellValue>(numItems);
             for (let c = 0; c < numItems; c++) {

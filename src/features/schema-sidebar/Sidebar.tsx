@@ -264,13 +264,15 @@ const SchemaItemRow = memo(function SchemaItemRow({
                 type="button"
                 className="flex min-w-0 cursor-pointer items-center gap-1 truncate border-0 bg-transparent p-0 font-mono text-[11px] text-accent hover:underline"
                 onClick={() => {
-                  const key = item.tableName!.toLowerCase();
+                  const tableName = item.tableName;
+                  if (!tableName) return;
+                  const key = tableName.toLowerCase();
                   const canonical = dbStore
                     .getState()
                     .schema.find(
                       (s) => s.type === 'table' && s.name.toLowerCase() === key,
                     )?.name;
-                  selectSchemaObject(canonical ?? item.tableName!);
+                  selectSchemaObject(canonical ?? tableName);
                 }}
                 title={`Jump to table ${item.tableName}`}
               >

@@ -188,7 +188,12 @@ export class OpfsSyncStorageAdapter implements SqliteStorageAdapter {
   }
 
   async save(bytes: Uint8Array): Promise<void> {
-    const access = (await this.openSyncHandle(true))!;
+    const access = await this.openSyncHandle(true);
+    if (!access) {
+      throw new Error(
+        `Failed to open OPFS sync access handle: ${this.fileName}`,
+      );
+    }
     try {
       access.truncate(bytes.byteLength);
       access.write(bytes, { at: 0 });

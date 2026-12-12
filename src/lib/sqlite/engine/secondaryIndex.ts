@@ -403,7 +403,8 @@ export function lookupSliceRange(
     );
   }
 
-  const keys = slice.keys!;
+  const keys = slice.keys;
+  if (!keys) return null;
   const n = keys.length;
   let lo = slice.firstNonNull;
   let hi = n;
