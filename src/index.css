@@ -97,11 +97,15 @@
 
     .data-table th,
     .data-table td {
-        @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border-subtle px-2.5 py-1.5 text-left;
+        @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border-subtle px-2.5 text-left align-middle;
     }
 
     .data-table thead th {
-        @apply sticky top-0 z-2 border-b border-border bg-bg-elevated font-sans text-[11px] font-semibold tracking-wide text-text-muted;
+        @apply sticky top-0 z-2 h-8 border-b border-border bg-bg-elevated py-0 font-sans text-[11px] font-semibold tracking-wide text-text-muted;
+    }
+
+    .data-table tbody tr:not(.virtual-spacer-row) td {
+        @apply h-8 py-0 leading-none;
     }
 
     .data-table tbody tr:nth-child(even) td {
@@ -127,7 +131,7 @@
 
     .data-table td.actions-col,
     .data-table th.actions-col {
-        @apply w-9 px-1 py-0.5 text-center;
+        @apply w-9 px-1 py-0 text-center;
     }
 
     .data-table td.inline-edit-cell {
@@ -135,6 +139,6 @@
     }
 
     .data-table td.no-rows-cell {
-        @apply p-6 text-center font-sans text-text-muted;
+        @apply h-auto p-6 text-center font-sans leading-normal text-text-muted;
     }
 }

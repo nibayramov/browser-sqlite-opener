@@ -31,10 +31,13 @@ export function useVirtualRows({
       setViewportHeight(el.clientHeight || 600);
     };
     const handleScroll = () => {
-      setScrollTop(el.scrollTop);
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const clamped = Math.max(0, Math.min(el.scrollTop, maxScrollTop));
+      setScrollTop(clamped);
     };
 
     updateSize();
+    handleScroll();
     el.addEventListener('scroll', handleScroll, { passive: true });
 
     const observer =
@@ -52,8 +55,9 @@ export function useVirtualRows({
   }
 
   const visibleCount = Math.ceil(viewportHeight / rowHeight);
+  const maxStartIndex = Math.max(0, totalCount - visibleCount);
   const startIndex = Math.min(
-    totalCount,
+    maxStartIndex,
     Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
   );
   const endIndex = Math.min(totalCount, startIndex + visibleCount + overscan * 2);

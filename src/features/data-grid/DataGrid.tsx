@@ -19,7 +19,7 @@ import { exportAsCsv, exportAsJson } from '../../services/exportService';
 import { CellInspectorModal, type InspectedCell } from './CellInspectorModal';
 import { useVirtualRows } from './useVirtualRows';
 
-const ROW_HEIGHT_PX = 31;
+const ROW_HEIGHT_PX = 32;
 
 interface DataGridProps {
   result: QueryResult | null;
@@ -198,7 +198,7 @@ export function DataGrid({
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 overflow-auto">
+      <div ref={scrollRef} className="flex-1 overflow-auto overscroll-contain [overflow-anchor:none]">
         <table className="data-table">
           <thead>
             <tr>
@@ -257,7 +257,7 @@ export function DataGrid({
             ) : (
               <>
                 {paddingTop > 0 && (
-                  <tr aria-hidden="true">
+                  <tr aria-hidden="true" className="virtual-spacer-row">
                     <td
                       colSpan={colSpanCount}
                       style={{ height: paddingTop, padding: 0, border: 0 }}
@@ -298,7 +298,7 @@ export function DataGrid({
                             <td key={colIdx} className="inline-edit-cell relative">
                               <input
                                 type="text"
-                                className="h-full w-full min-w-[90px] border-0 bg-bg py-1.5 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
+                                className="block h-8 w-full min-w-[90px] border-0 bg-bg py-0 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
                                 value={inlineEdit.value}
                                 autoFocus
                                 onChange={(e) =>
@@ -404,7 +404,7 @@ export function DataGrid({
                   );
                 })}
                 {paddingBottom > 0 && (
-                  <tr aria-hidden="true">
+                  <tr aria-hidden="true" className="virtual-spacer-row">
                     <td
                       colSpan={colSpanCount}
                       style={{ height: paddingBottom, padding: 0, border: 0 }}
