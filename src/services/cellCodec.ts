@@ -1,0 +1,196 @@
+import type { CellValue, ColumnInfo } from '../lib/sqlite/core/types';
+
+export type ValueEditType = 'TEXT' | 'INTEGER' | 'REAL' | 'BLOB' | 'NULL';
+
+export function bytesToSpacedHex(bytes: Uint8Array, maxBytes = 4096): string {
+  const slice = bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
+  const parts = new Array<string>(slice.length);
+  for (let i = 0; i < slice.length; i++) {
+    parts[i] = slice[i].toString(16).padStart(2, '0').toUpperCase();
+  }
+  return parts.join(' ');
+}
+
+export function parseHexInput(raw: string): Uint8Array {
+  let trimmed = raw.trim();
+  if ((trimmed.startsWith("X'") || trimmed.startsWith("x'")) && trimmed.endsWith("'")) {
+    trimmed = trimmed.slice(2, -1);
+  } else {
+    trimmed = trimmed.replace(/^0x/i, '');
+  }
+  const clean = trimmed.replace(/[\s:_-]+/g, '');
+  if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
+    throw new Error('Enter valid even-length hex bytes (e.g. 48 65 6C 6C 6F).');
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function detectBlobImageDataUrl(bytes: Uint8Array): string | null {
+  if (bytes.byteLength < 8) return null;
+  let mime: string | null = null;
+  let slice = bytes;
+
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    mime = 'image/png';
+  } else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    mime = 'image/jpeg';
+  } else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    mime = 'image/gif';
+  } else if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    mime = 'image/webp';
+  } else if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    mime = 'image/bmp';
+  } else if (bytes.byteLength > 80 && bytes[78] === 0x42 && bytes[79] === 0x4d) {
+    // Classic Access/Northwind OLE-wrapped BMP header (78-byte prefix)
+    mime = 'image/bmp';
+    slice = bytes.subarray(78);
+  }
+
+  if (!mime) return null;
+
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < slice.length; i += chunk) {
+    bin += String.fromCharCode(...slice.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+export function detectValueType(val: CellValue, colMeta?: ColumnInfo): ValueEditType {
+  if (val === null) return 'NULL';
+  if (val instanceof Uint8Array) return 'BLOB';
+  if (typeof val === 'bigint') return 'INTEGER';
+  if (typeof val === 'number') return Number.isInteger(val) ? 'INTEGER' : 'REAL';
+  const upper = colMeta?.type.toUpperCase() ?? '';
+  if (upper.includes('BLOB')) return 'BLOB';
+  if (upper.includes('INT')) return 'INTEGER';
+  if (upper.includes('REAL') || upper.includes('FLOAT')) return 'REAL';
+  return 'TEXT';
+}
+
+export function formatCellPreview(val: CellValue): {
+  text: string;
+  kind: 'null' | 'blob' | 'number' | 'text';
+} {
+  if (val === null) return { text: 'NULL', kind: 'null' };
+  if (val instanceof Uint8Array) return { text: `BLOB (${val.byteLength} B)`, kind: 'blob' };
+  if (typeof val === 'number' || typeof val === 'bigint') {
+    return { text: String(val), kind: 'number' };
+  }
+  return { text: val, kind: 'text' };
+}
+
+export function tryPrettyJson(val: string): string | null {
+  const trimmed = val.trim();
+  if (!(trimmed.startsWith('{') || trimmed.startsWith('['))) return null;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return null;
+  }
+}
+
+export function coerceEditedCellValue(
+  type: ValueEditType,
+  draft: string,
+  existingBlob?: Uint8Array | null
+): CellValue {
+  if (type === 'NULL') return null;
+
+  if (type === 'BLOB') {
+    if (existingBlob && draft.trim() === '' && existingBlob.byteLength > 4096) {
+      return existingBlob;
+    }
+    return parseHexInput(draft);
+  }
+
+  if (type === 'INTEGER') {
+    const trimmed = draft.trim();
+    const n = Number(trimmed);
+    if (trimmed === '' || Number.isNaN(n) || !Number.isFinite(n)) {
+      throw new Error('Enter a valid integer or switch type to NULL / TEXT.');
+    }
+    return Math.trunc(n);
+  }
+
+  if (type === 'REAL') {
+    const trimmed = draft.trim();
+    const n = Number(trimmed);
+    if (trimmed === '' || Number.isNaN(n) || !Number.isFinite(n)) {
+      throw new Error('Enter a valid decimal number or switch type to NULL / TEXT.');
+    }
+    return n;
+  }
+
+  return draft;
+}
+
+export function coerceInlineCellValue(raw: string, colMeta?: ColumnInfo): CellValue {
+  const upperType = colMeta?.type.toUpperCase() ?? '';
+  if (raw.toUpperCase() === 'NULL' && colMeta && !colMeta.notnull) {
+    return null;
+  }
+  if (upperType.includes('INT') && raw.trim() !== '' && !Number.isNaN(Number(raw))) {
+    return Math.trunc(Number(raw));
+  }
+  if (
+    (upperType.includes('REAL') || upperType.includes('FLOAT')) &&
+    raw.trim() !== '' &&
+    !Number.isNaN(Number(raw))
+  ) {
+    return Number(raw);
+  }
+  return raw;
+}
+
+export function coerceInsertFieldValue(
+  raw: string,
+  isNull: boolean,
+  col: ColumnInfo
+): CellValue {
+  if (isNull) return null;
+  const upperType = col.type.toUpperCase();
+
+  if (col.pk && upperType === 'INTEGER' && raw.trim() === '') {
+    return null;
+  }
+  if (upperType.includes('INT')) {
+    if (raw.trim() === '') return null;
+    const n = Number(raw);
+    if (Number.isNaN(n) || !Number.isFinite(n)) {
+      throw new Error(`"${col.name}" expects an integer.`);
+    }
+    return Math.trunc(n);
+  }
+  if (upperType.includes('REAL') || upperType.includes('FLOAT') || upperType.includes('DOUBLE')) {
+    if (raw.trim() === '') return null;
+    const n = Number(raw);
+    if (Number.isNaN(n) || !Number.isFinite(n)) {
+      throw new Error(`"${col.name}" expects a number.`);
+    }
+    return n;
+  }
+  if (upperType.includes('BLOB')) {
+    if (raw.trim() === '') return new Uint8Array(0);
+    try {
+      return parseHexInput(raw);
+    } catch {
+      throw new Error(`"${col.name}" expects valid even-length hex bytes (e.g. 48 65 6C 6C 6F).`);
+    }
+  }
+  return raw;
+}

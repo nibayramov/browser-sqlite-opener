@@ -1,35 +1,4 @@
-:root {
-  --bg: #0d1117;
-  --bg-elevated: #161b22;
-  --bg-hover: #1f2630;
-  --border: #2a313c;
-  --text: #e6edf3;
-  --text-muted: #8b949e;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --danger: #f85149;
-  --danger-bg: rgba(248, 81, 73, 0.12);
-  --warning: #d29922;
-  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--sans);
-  font-size: 13px;
-  -webkit-font-smoothing: antialiased;
-}
+/* Component & workspace styles (design tokens live in src/styles/tokens.css) */
 
 .hidden-input {
   display: none;
@@ -1150,4 +1119,113 @@ code {
   justify-content: flex-end;
   gap: 8px;
   padding-top: 4px;
+}
+
+.mr-auto {
+  margin-right: auto;
+}
+
+/* Sidebar Filter */
+.sidebar-filter {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.search-box-full {
+  width: 100%;
+}
+
+.search-box-full input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* SQL Workbench Tabs & History Header */
+.sql-tabs-bar {
+  display: flex;
+  align-items: center;
+  padding: 4px 10px 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.sql-tabs-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.sql-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sql-tab:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.sql-tab.active {
+  color: var(--text);
+  background: var(--bg-elevated);
+  border-color: var(--border);
+}
+
+.sql-history-header {
+  justify-content: space-between;
+}
+
+.sql-history-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* BLOB Inspector */
+.blob-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blob-toolbar-actions .chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.blob-editor-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blob-image-preview {
+  text-align: center;
+  padding: 8px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+}
+
+.blob-image-preview img {
+  max-width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+.sql-cm-container {
+  width: 100%;
+  background: var(--bg);
 }

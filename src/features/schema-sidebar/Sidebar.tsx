@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -8,48 +8,77 @@ import {
   KeyRound,
   ListTree,
   Plus,
+  Search,
   Table2,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
-import type { SchemaItem } from '../lib/sqlite/core/types';
+import type { SchemaItem } from '../../lib/sqlite/core/types';
+import { dropSchemaObject } from '../../stores/dbStore';
+import {
+  openQuickQuery,
+  reconcileSelectedObject,
+  selectSchemaObject,
+} from '../../stores/workspaceStore';
 
 interface SidebarProps {
   schema: SchemaItem[];
   selectedObject: string | null;
-  onSelectObject: (name: string) => void;
-  onQuickQuery: (sql: string) => void;
   onOpenCreateTable: () => void;
   onOpenCreateView: () => void;
   onOpenAddColumn: (tableName: string) => void;
   onOpenEditView: (item: SchemaItem) => void;
-  onDropTable: (tableName: string) => void;
-  onDropView: (viewName: string) => void;
 }
 
 export function Sidebar({
   schema,
   selectedObject,
-  onSelectObject,
-  onQuickQuery,
   onOpenCreateTable,
   onOpenCreateView,
   onOpenAddColumn,
   onOpenEditView,
-  onDropTable,
-  onDropView,
 }: SidebarProps) {
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null);
+  const [filterText, setFilterText] = useState('');
 
-  const tables = schema.filter((item) => item.type === 'table');
-  const views = schema.filter((item) => item.type === 'view');
-  const indexes = schema.filter((item) => item.type === 'index');
-  const triggers = schema.filter((item) => item.type === 'trigger');
+  useEffect(() => {
+    if (!confirmDrop) return;
+    const handleReset = (e: KeyboardEvent | MouseEvent) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
+      setConfirmDrop(null);
+    };
+    window.addEventListener('keydown', handleReset);
+    return () => window.removeEventListener('keydown', handleReset);
+  }, [confirmDrop]);
+
+  const filteredSchema = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return schema;
+    return schema.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.columns?.some((c) => c.name.toLowerCase().includes(q))
+    );
+  }, [schema, filterText]);
+
+  const tables = filteredSchema.filter((item) => item.type === 'table');
+  const views = filteredSchema.filter((item) => item.type === 'view');
+  const indexes = filteredSchema.filter((item) => item.type === 'index');
+  const triggers = filteredSchema.filter((item) => item.type === 'trigger');
 
   const toggleExpand = (name: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setExpandedItems((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
+
+  const handleDrop = async (kind: 'table' | 'view', name: string) => {
+    setConfirmDrop(null);
+    const nextSchema = await dropSchemaObject(kind, name);
+    if (nextSchema) {
+      reconcileSelectedObject(nextSchema);
+    }
   };
 
   const renderSection = (
@@ -81,9 +110,9 @@ export function Sidebar({
                   className={`schema-item ${isSelected ? 'active' : ''}`}
                   onClick={() => {
                     if (browsable) {
-                      onSelectObject(item.name);
+                      selectSchemaObject(item.name);
                     } else if (item.sql) {
-                      onQuickQuery(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
+                      openQuickQuery(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
                     }
                   }}
                   title={item.sql ?? item.name}
@@ -120,10 +149,7 @@ export function Sidebar({
                           <button
                             type="button"
                             className="confirm-drop-btn"
-                            onClick={() => {
-                              setConfirmDrop(null);
-                              onDropTable(item.name);
-                            }}
+                            onClick={() => handleDrop('table', item.name)}
                           >
                             Drop?
                           </button>
@@ -153,10 +179,7 @@ export function Sidebar({
                           <button
                             type="button"
                             className="confirm-drop-btn"
-                            onClick={() => {
-                              setConfirmDrop(null);
-                              onDropView(item.name);
-                            }}
+                            onClick={() => handleDrop('view', item.name)}
                           >
                             Drop?
                           </button>
@@ -227,11 +250,38 @@ export function Sidebar({
           </button>
         </div>
       </div>
+
+      {schema.length > 0 && (
+        <div className="sidebar-filter">
+          <div className="search-box search-box-full">
+            <Search size={13} className="search-icon" />
+            <input
+              type="text"
+              placeholder="Filter tables & columns..."
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+            {filterText && (
+              <button
+                type="button"
+                className="icon-btn-tiny"
+                onClick={() => setFilterText('')}
+                aria-label="Clear schema filter"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="sidebar-scroll">
         {schema.length === 0 ? (
           <div className="sidebar-empty">
             No tables yet. Click <strong>+ Table</strong> to create one.
           </div>
+        ) : filteredSchema.length === 0 ? (
+          <div className="sidebar-empty">No matching schema objects.</div>
         ) : (
           <>
             {renderSection('Tables', tables, <Table2 size={14} />, true, 'table')}

@@ -1,4 +1,4 @@
-import type { CellValue, QueryResult } from './sqlite/core/types';
+import type { CellValue, QueryResult } from '../lib/sqlite/core/types';
 
 function formatCellForExport(val: CellValue): string {
   if (val === null) return '';
@@ -50,6 +50,12 @@ export function exportDatabaseBytes(bytes: Uint8Array, filename: string): void {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   downloadBlob(new Blob([copy], { type: 'application/x-sqlite3' }), filename);
+}
+
+export function downloadBinaryBytes(bytes: Uint8Array, filename: string): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  downloadBlob(new Blob([copy.buffer], { type: 'application/octet-stream' }), filename);
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
