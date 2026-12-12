@@ -1,66 +1,66 @@
 :root {
   color-scheme: dark;
 
-  /* Surfaces */
-  --bg: #0d1117;
-  --bg-elevated: #161b22;
-  --bg-inset: #090d13;
-  --bg-hover: #1f2630;
-  --bg-subtle: rgba(255, 255, 255, 0.025);
-  --surface-overlay: rgba(1, 4, 9, 0.72);
+  /* Surfaces (Zinc dark) */
+  --bg: #09090b;
+  --bg-elevated: #111113;
+  --bg-inset: #050507;
+  --bg-hover: #1c1c20;
+  --bg-subtle: rgba(255, 255, 255, 0.022);
+  --surface-overlay: rgba(0, 0, 0, 0.78);
 
   /* Borders */
-  --border: #2a313c;
-  --border-subtle: rgba(240, 246, 252, 0.07);
-  --border-strong: #3d4654;
+  --border: #27272a;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: #3f3f46;
 
   /* Text */
-  --text: #e6edf3;
-  --text-muted: #8b949e;
-  --text-subtle: #6e7681;
-  --text-on-accent: #ffffff;
+  --text: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --text-subtle: #71717a;
+  --text-on-accent: #09090b;
 
-  /* Accent & semantic states */
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --accent-border: rgba(59, 130, 246, 0.38);
+  /* Accent (Monochrome Zinc) & semantic states */
+  --accent: #f4f4f5;
+  --accent-hover: #d4d4d8;
+  --accent-soft: rgba(244, 244, 245, 0.09);
+  --accent-border: rgba(244, 244, 245, 0.22);
 
-  --danger: #f85149;
-  --danger-bg: rgba(248, 81, 73, 0.12);
-  --danger-border: rgba(248, 81, 73, 0.38);
+  --danger: #f87171;
+  --danger-bg: rgba(239, 68, 68, 0.12);
+  --danger-border: rgba(239, 68, 68, 0.36);
 
-  --warning: #d29922;
-  --warning-bg: rgba(210, 153, 34, 0.14);
-  --warning-border: rgba(210, 153, 34, 0.38);
+  --warning: #fbbf24;
+  --warning-bg: rgba(245, 158, 11, 0.13);
+  --warning-border: rgba(245, 158, 11, 0.36);
 
-  --success: #3fb950;
-  --success-bg: rgba(63, 185, 80, 0.13);
-  --success-border: rgba(63, 185, 80, 0.38);
+  --success: #4ade80;
+  --success-bg: rgba(34, 197, 94, 0.12);
+  --success-border: rgba(34, 197, 94, 0.36);
 
   /* Data grid & SQL syntax */
-  --cell-number: #79c0ff;
-  --cell-null-bg: rgba(139, 148, 158, 0.14);
-  --cell-blob-bg: rgba(163, 113, 247, 0.14);
-  --cell-blob-text: #d2a8ff;
+  --cell-number: #60a5fa;
+  --cell-null-bg: rgba(161, 161, 170, 0.12);
+  --cell-blob-bg: rgba(168, 85, 247, 0.14);
+  --cell-blob-text: #c084fc;
 
-  --syntax-keyword: #ff7b72;
-  --syntax-string: #a5d6ff;
-  --syntax-number: #79c0ff;
-  --syntax-comment: #8b949e;
-  --syntax-type: #ffa657;
-  --syntax-operator: #79c0ff;
-  --syntax-function: #d2a8ff;
-  --syntax-punctuation: #8b949e;
-  --syntax-selection: rgba(59, 130, 246, 0.28);
-  --syntax-active-line: rgba(255, 255, 255, 0.03);
-  --syntax-active-gutter: rgba(255, 255, 255, 0.045);
+  --syntax-keyword: #f87171;
+  --syntax-string: #93c5fd;
+  --syntax-number: #60a5fa;
+  --syntax-comment: #71717a;
+  --syntax-type: #fbbf24;
+  --syntax-operator: #60a5fa;
+  --syntax-function: #c084fc;
+  --syntax-punctuation: #71717a;
+  --syntax-selection: rgba(244, 244, 245, 0.18);
+  --syntax-active-line: rgba(255, 255, 255, 0.025);
+  --syntax-active-gutter: rgba(255, 255, 255, 0.04);
 
   /* Elevation & scrollbars */
-  --shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.5);
-  --shadow-toast: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --scrollbar-thumb: rgba(139, 148, 158, 0.28);
-  --scrollbar-thumb-hover: rgba(139, 148, 158, 0.46);
+  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72);
+  --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.6);
+  --scrollbar-thumb: rgba(161, 161, 170, 0.24);
+  --scrollbar-thumb-hover: rgba(161, 161, 170, 0.42);
 
   /* Radii & layering */
   --radius-sm: 4px;
@@ -81,66 +81,66 @@
 [data-theme='light'] {
   color-scheme: light;
 
-  /* Surfaces */
+  /* Surfaces (Zinc light) */
   --bg: #ffffff;
-  --bg-elevated: #f6f8fa;
-  --bg-inset: #eef2f6;
-  --bg-hover: #eaeef2;
-  --bg-subtle: rgba(31, 35, 40, 0.025);
-  --surface-overlay: rgba(31, 35, 40, 0.45);
+  --bg-elevated: #fafafa;
+  --bg-inset: #f4f4f5;
+  --bg-hover: #f0f0f3;
+  --bg-subtle: rgba(24, 24, 27, 0.022);
+  --surface-overlay: rgba(9, 9, 11, 0.48);
 
   /* Borders */
-  --border: #d0d7de;
-  --border-subtle: rgba(31, 35, 40, 0.08);
-  --border-strong: #afb8c1;
+  --border: #e4e4e7;
+  --border-subtle: rgba(24, 24, 27, 0.07);
+  --border-strong: #d4d4d8;
 
   /* Text */
-  --text: #1f2328;
-  --text-muted: #59636e;
-  --text-subtle: #6e7781;
-  --text-on-accent: #ffffff;
+  --text: #09090b;
+  --text-muted: #52525b;
+  --text-subtle: #71717a;
+  --text-on-accent: #fafafa;
 
-  /* Accent & semantic states */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.11);
-  --accent-border: rgba(37, 99, 235, 0.34);
+  /* Accent (Monochrome Zinc) & semantic states */
+  --accent: #18181b;
+  --accent-hover: #27272a;
+  --accent-soft: rgba(24, 24, 27, 0.07);
+  --accent-border: rgba(24, 24, 27, 0.2);
 
-  --danger: #cf222e;
-  --danger-bg: rgba(207, 34, 46, 0.09);
-  --danger-border: rgba(207, 34, 46, 0.32);
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.08);
+  --danger-border: rgba(220, 38, 38, 0.3);
 
-  --warning: #9a6700;
-  --warning-bg: rgba(154, 103, 0, 0.11);
-  --warning-border: rgba(154, 103, 0, 0.32);
+  --warning: #b45309;
+  --warning-bg: rgba(180, 83, 9, 0.1);
+  --warning-border: rgba(180, 83, 9, 0.3);
 
-  --success: #1a7f37;
-  --success-bg: rgba(26, 127, 55, 0.1);
-  --success-border: rgba(26, 127, 55, 0.32);
+  --success: #15803d;
+  --success-bg: rgba(21, 128, 61, 0.09);
+  --success-border: rgba(21, 128, 61, 0.3);
 
   /* Data grid & SQL syntax */
-  --cell-number: #0550ae;
-  --cell-null-bg: rgba(89, 99, 110, 0.11);
-  --cell-blob-bg: rgba(130, 80, 223, 0.1);
-  --cell-blob-text: #6639ba;
+  --cell-number: #1d4ed8;
+  --cell-null-bg: rgba(82, 82, 91, 0.1);
+  --cell-blob-bg: rgba(126, 34, 206, 0.09);
+  --cell-blob-text: #7e22ce;
 
-  --syntax-keyword: #cf222e;
-  --syntax-string: #0a3069;
-  --syntax-number: #0550ae;
-  --syntax-comment: #6e7781;
-  --syntax-type: #953800;
-  --syntax-operator: #0550ae;
-  --syntax-function: #8250df;
-  --syntax-punctuation: #59636e;
-  --syntax-selection: rgba(37, 99, 235, 0.18);
-  --syntax-active-line: rgba(31, 35, 40, 0.035);
-  --syntax-active-gutter: rgba(31, 35, 40, 0.055);
+  --syntax-keyword: #dc2626;
+  --syntax-string: #1e40af;
+  --syntax-number: #1d4ed8;
+  --syntax-comment: #71717a;
+  --syntax-type: #b45309;
+  --syntax-operator: #1d4ed8;
+  --syntax-function: #7e22ce;
+  --syntax-punctuation: #52525b;
+  --syntax-selection: rgba(24, 24, 27, 0.14);
+  --syntax-active-line: rgba(24, 24, 27, 0.03);
+  --syntax-active-gutter: rgba(24, 24, 27, 0.05);
 
   /* Elevation & scrollbars */
-  --shadow-modal: 0 20px 50px rgba(31, 35, 40, 0.18);
-  --shadow-toast: 0 8px 24px rgba(31, 35, 40, 0.14);
-  --scrollbar-thumb: rgba(89, 99, 110, 0.28);
-  --scrollbar-thumb-hover: rgba(89, 99, 110, 0.48);
+  --shadow-modal: 0 20px 50px rgba(9, 9, 11, 0.16);
+  --shadow-toast: 0 8px 24px rgba(9, 9, 11, 0.12);
+  --scrollbar-thumb: rgba(82, 82, 91, 0.25);
+  --scrollbar-thumb-hover: rgba(82, 82, 91, 0.45);
 }
 
 * {
