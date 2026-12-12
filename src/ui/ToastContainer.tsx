@@ -3,9 +3,9 @@ import { useStore } from '../stores/createStore';
 import { dismissToast, toastStore, type ToastKind } from '../stores/toastStore';
 
 const KIND_CLASSES: Record<ToastKind, string> = {
-  error: 'border-danger/50 text-danger',
-  success: 'border-success/45 text-success',
-  info: 'border-accent/45 text-text',
+  error: 'border-danger-border text-danger',
+  success: 'border-success-border text-success',
+  info: 'border-accent-border text-text',
 };
 
 export function ToastContainer() {
@@ -21,7 +21,7 @@ export function ToastContainer() {
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className={`pointer-events-auto flex items-start justify-between gap-2.5 rounded-md border bg-bg-elevated px-3 py-2.5 text-xs leading-snug shadow-[0_8px_24px_rgba(0,0,0,0.45)] ${KIND_CLASSES[toast.kind]}`}
+          className={`pointer-events-auto flex items-start justify-between gap-2.5 rounded-md border bg-bg-elevated px-3 py-2.5 text-xs leading-snug shadow-[var(--shadow-toast)] ${KIND_CLASSES[toast.kind]}`}
         >
           <div className="flex items-start gap-2">
             {toast.kind === 'error' ? (
