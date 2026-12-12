@@ -60,6 +60,7 @@ import {
   workspaceStore,
 } from './stores/workspaceStore';
 import { ErrorBoundary } from './ui/ErrorBoundary';
+import { FsAccessBanner } from './ui/FsAccessBanner';
 import { ToastContainer } from './ui/ToastContainer';
 
 const THEME_STORAGE_KEY = 'sqlite-lens-theme';
@@ -423,6 +424,8 @@ export function App() {
             </button>
           </div>
         </header>
+
+        <FsAccessBanner />
 
         {!fileName ? (
           <LandingDropzone

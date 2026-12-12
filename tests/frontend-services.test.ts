@@ -135,3 +135,40 @@ describe('cellCodec service', () => {
     expect(tryPrettyJson('plain text')).toBeNull();
   });
 });
+
+describe('localFileSync service', () => {
+  it('reports File System Access API status cleanly across window states', async () => {
+    const { FS_ACCESS_FLAG_URL, getFileSystemAccessStatus } = await import(
+      '../src/services/localFileSync'
+    );
+    const originalWindow = globalThis.window;
+
+    try {
+      // Disabled / unsupported in secure context
+      (globalThis as Record<string, unknown>).window = { isSecureContext: true };
+      expect(getFileSystemAccessStatus()).toEqual({
+        supported: false,
+        reason: 'disabled-or-unsupported',
+        flagUrl: FS_ACCESS_FLAG_URL,
+      });
+
+      // Insecure context
+      (globalThis as Record<string, unknown>).window = { isSecureContext: false };
+      expect(getFileSystemAccessStatus()).toEqual({
+        supported: false,
+        reason: 'insecure-context',
+        flagUrl: FS_ACCESS_FLAG_URL,
+      });
+
+      // Supported
+      (globalThis as Record<string, unknown>).window = {
+        isSecureContext: true,
+        showOpenFilePicker: () => Promise.resolve([]),
+        showSaveFilePicker: () => Promise.resolve({}),
+      };
+      expect(getFileSystemAccessStatus()).toEqual({ supported: true });
+    } finally {
+      (globalThis as Record<string, unknown>).window = originalWindow;
+    }
+  });
+});

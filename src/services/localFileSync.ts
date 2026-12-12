@@ -61,10 +61,32 @@ const IDB_NAME = 'sqlite_lens_hybrid_sync_v1';
 const IDB_STORE = 'sessions';
 const ACTIVE_SESSION_KEY = 'active';
 
+export const FS_ACCESS_FLAG_URL = 'chrome://flags/#file-system-access-api';
+
+export type FileSystemAccessStatus =
+  | { supported: true }
+  | {
+      supported: false;
+      reason: 'insecure-context' | 'disabled-or-unsupported';
+      flagUrl: string;
+    };
+
 export function supportsFileSystemAccess(): boolean {
   if (typeof window === 'undefined') return false;
   const win = window as unknown as WindowWithFsAccess;
   return typeof win.showOpenFilePicker === 'function' && typeof win.showSaveFilePicker === 'function';
+}
+
+export function getFileSystemAccessStatus(): FileSystemAccessStatus {
+  if (supportsFileSystemAccess()) {
+    return { supported: true };
+  }
+  const isInsecure = typeof window !== 'undefined' && window.isSecureContext === false;
+  return {
+    supported: false,
+    reason: isInsecure ? 'insecure-context' : 'disabled-or-unsupported',
+    flagUrl: FS_ACCESS_FLAG_URL,
+  };
 }
 
 export function isAbortError(err: unknown): boolean {
