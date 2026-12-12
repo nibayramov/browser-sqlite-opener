@@ -76,12 +76,12 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
                       {col.type || 'ANY'}
                     </span>
                     {col.pk && (
-                      <span className="rounded bg-warning/18 px-1 py-0.2 text-[9px] font-semibold text-warning">
+                      <span className="rounded bg-warning-bg px-1.5 py-0.5 text-[11px] font-semibold leading-none text-warning">
                         PK
                       </span>
                     )}
                     {col.notnull && (
-                      <span className="rounded-sm border border-border px-1 text-[9px] text-text-muted">
+                      <span className="rounded-sm border border-border px-1.5 py-0.5 text-[11px] leading-none text-text-muted">
                         NOT NULL
                       </span>
                     )}

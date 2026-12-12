@@ -94,7 +94,7 @@ export function Sidebar({
       <div className="mb-3">
         <div className="flex items-center justify-between px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
           <span>{title}</span>
-          <span className="rounded-full border border-border bg-bg px-1.5 text-[10px]">
+          <span className="rounded-full border border-border bg-bg px-1.5 font-mono text-[11px] tabular-nums text-text-muted">
             {items.length}
           </span>
         </div>
@@ -109,8 +109,10 @@ export function Sidebar({
             return (
               <li key={`${item.type}-${item.name}`}>
                 <div
-                  className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 pl-1.5 pr-2.5 ${
-                    isSelected ? 'bg-accent-soft text-white' : 'hover:bg-bg-hover'
+                  className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 border-l-2 pl-1.5 pr-2.5 transition-colors ${
+                    isSelected
+                      ? 'border-l-accent bg-accent-soft font-medium text-text'
+                      : 'border-l-transparent text-text hover:bg-bg-hover'
                   }`}
                   onClick={() => {
                     if (browsable) {
@@ -161,7 +163,7 @@ export function Sidebar({
                         {isConfirming ? (
                           <button
                             type="button"
-                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
                             onClick={() => handleDrop('table', item.name)}
                           >
                             Drop?
@@ -194,7 +196,7 @@ export function Sidebar({
                         {isConfirming ? (
                           <button
                             type="button"
-                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
                             onClick={() => handleDrop('view', item.name)}
                           >
                             Drop?
@@ -212,7 +214,7 @@ export function Sidebar({
                       </div>
                     )}
                     {item.rowCount !== undefined && (
-                      <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted">
                         {item.rowCount.toLocaleString()}
                       </span>
                     )}
@@ -220,7 +222,7 @@ export function Sidebar({
                 </div>
 
                 {isExpanded && item.columns && (
-                  <ul className="m-0 ml-3.5 list-none border-l border-border pl-6">
+                  <ul className="m-0 ml-3.5 list-none border-l border-border pl-5">
                     {item.columns.map((col) => (
                       <li
                         key={col.cid}
@@ -231,11 +233,11 @@ export function Sidebar({
                           {col.name}
                         </span>
                         <span className="flex shrink-0 items-center gap-1">
-                          <span className="font-mono text-[10px] text-text-muted">
+                          <span className="font-mono text-[11px] text-text-muted">
                             {col.type || 'ANY'}
                           </span>
                           {col.notnull && (
-                            <span className="rounded-sm border border-border px-1 text-[9px] text-text-muted">
+                            <span className="rounded-sm border border-border px-1 text-[11px] leading-tight text-text-muted">
                               NN
                             </span>
                           )}

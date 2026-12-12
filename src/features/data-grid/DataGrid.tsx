@@ -298,7 +298,7 @@ export function DataGrid({
                             <td key={colIdx} className="inline-edit-cell relative">
                               <input
                                 type="text"
-                                className="h-full w-full min-w-[90px] border-2 border-accent bg-bg py-1 pl-2 pr-7 font-mono text-xs text-text outline-none"
+                                className="h-full w-full min-w-[90px] border-0 bg-bg py-1.5 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
                                 value={inlineEdit.value}
                                 autoFocus
                                 onChange={(e) =>
@@ -338,7 +338,7 @@ export function DataGrid({
                         return (
                           <td
                             key={colIdx}
-                            className={`group relative ${preview.kind === 'number' ? 'text-[#79c0ff]' : ''}`}
+                            className={`group relative ${preview.kind === 'number' ? 'cell-numeric' : ''}`}
                             onClick={() => {
                               if (canInlineEdit) {
                                 setInlineEdit({
@@ -361,11 +361,11 @@ export function DataGrid({
                             }
                           >
                             {preview.kind === 'null' ? (
-                              <span className="rounded bg-text-muted/15 px-1.5 py-0.5 text-[10px] text-text-muted">
+                              <span className="rounded bg-cell-null-bg px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
                                 NULL
                               </span>
                             ) : preview.kind === 'blob' ? (
-                              <span className="rounded bg-text-muted/15 px-1.5 py-0.5 text-[10px] text-text-muted">
+                              <span className="rounded bg-cell-blob-bg px-1.5 py-0.5 text-[11px] font-medium text-cell-blob-text">
                                 {preview.text}
                               </span>
                             ) : (
@@ -419,7 +419,7 @@ export function DataGrid({
 
       {showPagination && (
         <div className="flex items-center justify-between border-t border-border bg-bg-elevated px-3 py-2 text-xs">
-          <div className="text-text-muted">
+          <div className="tabular-nums text-text-muted">
             Page {page} of {totalPages}
           </div>
           <div className="flex items-center gap-2">
@@ -427,7 +427,7 @@ export function DataGrid({
               <select
                 value={pageSize}
                 onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                className="rounded-md border border-border bg-bg px-2 py-1 text-xs text-text"
+                className="rounded-md border border-border bg-bg px-2 py-1 text-xs tabular-nums text-text outline-none focus:border-accent"
                 aria-label="Rows per page"
               >
                 <option value={25}>25 / page</option>

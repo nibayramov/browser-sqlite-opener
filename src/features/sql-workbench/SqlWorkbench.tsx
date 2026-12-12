@@ -179,7 +179,7 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
                 >
                   <code className="mb-1 block truncate text-[11px]">{entry.sql}</code>
                   <div
-                    className={`flex justify-between text-[10px] ${
+                    className={`flex justify-between font-mono text-[11px] tabular-nums ${
                       entry.error ? 'text-danger' : 'text-text-muted'
                     }`}
                   >
