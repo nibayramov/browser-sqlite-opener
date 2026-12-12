@@ -52,7 +52,10 @@ export function useVirtualRows({
   }
 
   const visibleCount = Math.ceil(viewportHeight / rowHeight);
-  const startIndex = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+  const startIndex = Math.min(
+    totalCount,
+    Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
+  );
   const endIndex = Math.min(totalCount, startIndex + visibleCount + overscan * 2);
 
   return {

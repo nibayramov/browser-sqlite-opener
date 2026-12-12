@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -76,6 +76,12 @@ export function DataGrid({
     totalCount: rowCount,
     rowHeight: ROW_HEIGHT_PX,
   });
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [exportBaseName, page]);
 
   if (!result) {
     return (
