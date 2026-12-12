@@ -22,6 +22,7 @@ interface WorkerScope {
 
 const ctx = self as unknown as WorkerScope;
 const STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB chunks for zero-copy streaming writes
+const LARGE_PATCH_LOG_THRESHOLD_BYTES = 50 * 1024 * 1024; // 50 MB: use 4 KB OPFS patch log instead of copying base file
 
 let db: Database | null = null;
 let activeLocalHandle: LocalFileHandleLike | null = null;
@@ -33,8 +34,13 @@ type PendingDiskState =
   | { kind: 'full' };
 
 let pendingDiskState: PendingDiskState = { kind: 'clean' };
+let pendingEditCount = 0;
 
-// Background OPFS seeding state (prevents blocking open on 600+ MB files)
+// When true, OPFS stores only an append-only 4 KB patch log (`active.patchlog`)
+// on top of the linked visible OS file, avoiding any 500+ MB OPFS copy on open/edit.
+let usePatchLogMode = false;
+
+// Background OPFS seeding state (used only for unlinked > 16 MB files)
 let opfsSeedVersion = 0;
 let opfsSeeded = false;
 let opfsSeedPromise: Promise<boolean> | null = null;
@@ -83,6 +89,8 @@ function closeCurrentDb(): void {
   cancelPendingOpfsSeed();
   activeLocalHandle = null;
   pendingDiskState = { kind: 'clean' };
+  pendingEditCount = 0;
+  usePatchLogMode = false;
   if (db) {
     db.close();
     db = null;
@@ -95,6 +103,8 @@ function recordPendingDiskDelta(
   writes?: { offset: number; bytes: Uint8Array }[]
 ): void {
   if (deltaKind === 'clean') return;
+  pendingEditCount += 1;
+
   if (deltaKind === 'full' || !writes || writes.length === 0) {
     pendingDiskState = { kind: 'full' };
     return;
@@ -118,6 +128,7 @@ async function persistActiveDbToOpfs(activeDb: Database): Promise<{
   fileSize: number;
   opfsSaved: boolean;
   deltaKind: DeltaKind;
+  pendingEditCount: number;
 }> {
   const delta = activeDb.exportDelta({ mutateInPlace: true });
   recordPendingDiskDelta(delta.kind, delta.totalBytes, delta.writes);
@@ -125,9 +136,31 @@ async function persistActiveDbToOpfs(activeDb: Database): Promise<{
   if (delta.kind === 'clean') {
     return {
       fileSize: delta.totalBytes,
-      opfsSaved: opfsSeeded,
+      opfsSaved: usePatchLogMode || opfsSeeded,
       deltaKind: 'clean',
+      pendingEditCount,
     };
+  }
+
+  // Fast path for large (>= 50 MB) linked local files: append only the 4 KB dirty pages
+  // to `active.patchlog` in < 1 ms without ever copying the 500+ MB base file to OPFS!
+  if (usePatchLogMode && delta.kind === 'pages' && delta.writes && delta.writes.length > 0) {
+    const saved = await opfs.appendPatchLog(delta.totalBytes, delta.writes);
+    if (saved) {
+      return {
+        fileSize: delta.totalBytes,
+        opfsSaved: true,
+        deltaKind: 'pages',
+        pendingEditCount,
+      };
+    }
+  }
+
+  // If a full rebuild happened while in patch-log mode, drop patch-log mode and persist the
+  // full rebuilt snapshot to OPFS so crash recovery remains intact.
+  if (usePatchLogMode && delta.kind === 'full') {
+    usePatchLogMode = false;
+    await opfs.clearPatchLog();
   }
 
   // If background OPFS seeding is still in progress:
@@ -155,6 +188,7 @@ async function persistActiveDbToOpfs(activeDb: Database): Promise<{
     fileSize: delta.totalBytes,
     opfsSaved,
     deltaKind: delta.kind,
+    pendingEditCount,
   };
 }
 
@@ -173,7 +207,7 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
 
   const totalBytes = activeDb.rawBytes.byteLength;
   if (!forceFull && pendingDiskState.kind === 'clean') {
-    return { fileSize: totalBytes, mode: 'clean', bytesWritten: 0 };
+    return { fileSize: totalBytes, mode: 'clean', bytesWritten: 0, pendingEditCount: 0 };
   }
 
   // Fast path: patch only the dirty 4 KB pages + 100-byte header using keepExistingData
@@ -214,12 +248,17 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
         }
 
         pendingDiskState = { kind: 'clean' };
+        pendingEditCount = 0;
+        await opfs.clearPatchLog();
+        if (totalBytes >= LARGE_PATCH_LOG_THRESHOLD_BYTES) {
+          usePatchLogMode = true;
+        }
         emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'delta' });
-        return { fileSize: totalBytes, mode: 'delta', bytesWritten };
+        return { fileSize: totalBytes, mode: 'delta', bytesWritten, pendingEditCount: 0 };
       }
       await writable.close();
     } catch {
-      // Fall through to full chunked stream if keepExistingData fails (e.g. file moved/truncated)
+      // Fall through to full chunked stream if keepExistingData fails
     }
   }
 
@@ -239,8 +278,13 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
   }
 
   pendingDiskState = { kind: 'clean' };
+  pendingEditCount = 0;
+  await opfs.clearPatchLog();
+  if (totalBytes >= LARGE_PATCH_LOG_THRESHOLD_BYTES) {
+    usePatchLogMode = true;
+  }
   emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'full' });
-  return { fileSize: totalBytes, mode: 'full', bytesWritten: totalBytes };
+  return { fileSize: totalBytes, mode: 'full', bytesWritten: totalBytes, pendingEditCount: 0 };
 }
 
 async function handleRequest(req: WorkerRequest): Promise<{
@@ -254,17 +298,25 @@ async function handleRequest(req: WorkerRequest): Promise<{
       db = nextDb;
       activeLocalHandle = req.localHandle ?? null;
       pendingDiskState = { kind: 'clean' };
+      pendingEditCount = 0;
 
       const schema = readSchema(db);
       const fileSize = req.bytes.byteLength;
+      await opfs.clearPatchLog();
 
-      // For small files (<= 16 MB), persist to OPFS synchronously; for large files,
-      // stream into OPFS in background chunks so the UI renders immediately.
       let opfsSaved = false;
-      if (fileSize <= STREAM_CHUNK_BYTES) {
+      if (fileSize >= LARGE_PATCH_LOG_THRESHOLD_BYTES && activeLocalHandle) {
+        // Large linked local file: zero OPFS copy on open! Edits append 4 KB pages to patch log.
+        const available = await opfs.isAvailable();
+        usePatchLogMode = available;
+        opfsSeeded = false;
+        opfsSaved = available;
+      } else if (fileSize <= STREAM_CHUNK_BYTES) {
+        usePatchLogMode = false;
         opfsSaved = await opfs.writeAll(req.bytes);
         opfsSeeded = opfsSaved;
       } else {
+        usePatchLogMode = false;
         const canOpenOpfs = await opfs.open();
         opfsSaved = canOpenOpfs;
         if (canOpenOpfs) {
@@ -282,6 +334,39 @@ async function handleRequest(req: WorkerRequest): Promise<{
     }
 
     case 'openFromOpfs': {
+      const patchLog = await opfs.readPatchLog();
+      if (patchLog && req.localHandle) {
+        const file = await req.localHandle.getFile();
+        const baseBytes = new Uint8Array(await file.arrayBuffer());
+        if (baseBytes.byteLength === patchLog.baseTotalBytes) {
+          const coalesced = new Map<number, Uint8Array>();
+          for (let i = 0; i < patchLog.patches.length; i++) {
+            const p = patchLog.patches[i];
+            baseBytes.set(p.bytes, p.offset);
+            coalesced.set(p.offset, p.bytes);
+          }
+          const nextDb = Database.deserialize(baseBytes);
+          closeCurrentDb();
+          db = nextDb;
+          activeLocalHandle = req.localHandle;
+          usePatchLogMode = true;
+          pendingDiskState = {
+            kind: 'pages',
+            patches: coalesced,
+            totalBytes: baseBytes.byteLength,
+          };
+          pendingEditCount = Math.max(1, coalesced.size - 1);
+          return {
+            data: {
+              schema: readSchema(db),
+              fileSize: baseBytes.byteLength,
+              opfsSaved: true,
+              pendingEditCount,
+            },
+          };
+        }
+      }
+
       const bytes = await opfs.readAll();
       if (!bytes) {
         throw new Error('No saved OPFS session found.');
@@ -292,11 +377,13 @@ async function handleRequest(req: WorkerRequest): Promise<{
       activeLocalHandle = req.localHandle ?? null;
       opfsSeeded = true;
       pendingDiskState = activeLocalHandle ? { kind: 'full' } : { kind: 'clean' };
+      pendingEditCount = activeLocalHandle ? 1 : 0;
       return {
         data: {
           schema: readSchema(db),
           fileSize: bytes.byteLength,
           opfsSaved: true,
+          pendingEditCount,
         },
       };
     }
@@ -311,6 +398,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
       const nextDb = new Database(':memory:');
       closeCurrentDb();
       db = nextDb;
+      await opfs.clearPatchLog();
       const bytes = db.rawBytes;
       const opfsSaved = await opfs.writeAll(bytes);
       opfsSeeded = opfsSaved;
@@ -372,6 +460,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
             fileSize: persisted.fileSize,
             opfsSaved: persisted.opfsSaved,
             deltaKind: persisted.deltaKind,
+            pendingEditCount: persisted.pendingEditCount,
           },
         };
       }

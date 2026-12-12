@@ -304,10 +304,11 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
   const start = performance.now();
 
   try {
-    const { results, mutated, schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
-      type: 'executeSql',
-      sql: trimmed,
-    });
+    const { results, mutated, schema, fileSize, opfsSaved, deltaKind, pendingEditCount } =
+      await sqliteClient.request({
+        type: 'executeSql',
+        sql: trimmed,
+      });
 
     const totalReturned = results.reduce((acc, r) => acc + r.values.length, 0);
     const entry: QueryHistoryEntry = {
@@ -330,7 +331,7 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
     }));
 
     if (mutated) {
-      notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
+      notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind, pendingEditCount);
     } else {
       dbStore.setState((prev) => ({
         schema,

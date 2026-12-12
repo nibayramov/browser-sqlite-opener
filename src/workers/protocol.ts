@@ -68,17 +68,24 @@ export interface MutationResult {
   fileSize: number;
   opfsSaved: boolean;
   deltaKind: DeltaKind;
+  pendingEditCount: number;
 }
 
 export interface SyncToLocalResult {
   fileSize: number;
   mode: 'clean' | 'delta' | 'full';
   bytesWritten: number;
+  pendingEditCount: number;
 }
 
 export type WorkerResultMap = {
   openBytes: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
-  openFromOpfs: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
+  openFromOpfs: {
+    schema: SchemaItem[];
+    fileSize: number;
+    opfsSaved: boolean;
+    pendingEditCount: number;
+  };
   clearOpfs: void;
   createEmpty: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
   close: void;
@@ -92,6 +99,7 @@ export type WorkerResultMap = {
     fileSize?: number;
     opfsSaved?: boolean;
     deltaKind?: DeltaKind;
+    pendingEditCount?: number;
   };
   createTable: MutationResult;
   addColumn: MutationResult;

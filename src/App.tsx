@@ -84,6 +84,7 @@ export function App() {
   const syncError = useStore(dbStore, (s) => s.syncError);
   const hasLocalFileHandle = useStore(dbStore, (s) => s.hasLocalFileHandle);
   const autoSync = useStore(dbStore, (s) => s.autoSync);
+  const pendingEditCount = useStore(dbStore, (s) => s.pendingEditCount);
 
   // Workspace store slices
   const activeMode = useStore(workspaceStore, (s) => s.activeMode);
@@ -227,8 +228,13 @@ export function App() {
                       Sync error · Retry
                     </button>
                   ) : syncStatus === 'unsynced' || isDirty ? (
-                    <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
-                      OPFS · Unsynced
+                    <span
+                      className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]"
+                      title="Edits are saved instantly in OPFS. Press Cmd/Ctrl+S or click Sync Now to flush to disk."
+                    >
+                      {pendingEditCount > 0
+                        ? `OPFS saved · ${pendingEditCount} unsynced`
+                        : 'OPFS · Unsynced'}
                     </span>
                   ) : (
                     <span

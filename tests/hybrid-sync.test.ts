@@ -131,6 +131,84 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
     expect(await storage.readAll()).toBeNull();
   });
 
+  it('appends, reads back, and clears 4 KB dirty-page patches in active.patchlog without copying base file', async () => {
+    const files = new Map<string, Uint8Array>();
+    const makeHandle = (name: string) => ({
+      createSyncAccessHandle: async () => ({
+        getSize: () => files.get(name)?.byteLength ?? 0,
+        read: (buffer: ArrayBufferView, options?: { at?: number }) => {
+          const offset = options?.at ?? 0;
+          const src = files.get(name) ?? new Uint8Array(0);
+          const dst = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const slice = src.subarray(offset, offset + dst.byteLength);
+          dst.set(slice);
+          return slice.byteLength;
+        },
+        write: (buffer: ArrayBufferView, options?: { at?: number }) => {
+          const offset = options?.at ?? 0;
+          const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const cur = files.get(name) ?? new Uint8Array(0);
+          const needed = offset + src.byteLength;
+          let next = cur;
+          if (needed > cur.byteLength) {
+            next = new Uint8Array(needed);
+            next.set(cur);
+          }
+          next.set(src, offset);
+          files.set(name, next);
+          return src.byteLength;
+        },
+        truncate: (newSize: number) => {
+          const cur = files.get(name) ?? new Uint8Array(0);
+          const next = new Uint8Array(newSize);
+          next.set(cur.subarray(0, Math.min(newSize, cur.byteLength)));
+          files.set(name, next);
+        },
+        flush: () => undefined,
+        close: () => undefined,
+      }),
+    });
+
+    const dirHandle = {
+      getDirectoryHandle: async () => dirHandle,
+      getFileHandle: async (name: string) => makeHandle(name),
+      removeEntry: async (name: string) => {
+        files.delete(name);
+      },
+    };
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { storage: { getDirectory: async () => dirHandle } },
+      configurable: true,
+    });
+
+    const storage = new OpfsSessionStorage();
+    const baseSize = 727_199_744; // ~693.5 MB
+    const pagePatch = new Uint8Array([42, 43, 44, 45]);
+    const headerPatch = new Uint8Array([1, 2, 3, 4]);
+
+    expect(
+      await storage.appendPatchLog(baseSize, [
+        { offset: 40960, bytes: pagePatch },
+        { offset: 0, bytes: headerPatch },
+      ])
+    ).toBe(true);
+
+    // Base `active.sqlite` was never created!
+    expect(files.has('active.sqlite')).toBe(false);
+    expect(files.has('active.patchlog')).toBe(true);
+
+    const decoded = await storage.readPatchLog();
+    expect(decoded?.baseTotalBytes).toBe(baseSize);
+    expect(decoded?.patches).toEqual([
+      { offset: 40960, bytes: pagePatch },
+      { offset: 0, bytes: headerPatch },
+    ]);
+
+    await storage.clearPatchLog();
+    expect(await storage.readPatchLog()).toBeNull();
+  });
+
   it('patches Database.rawBytes in place via exportDelta({ mutateInPlace: true }) without cloning the full buffer', () => {
     const seed = new Database(':memory:');
     seed.run('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)');
