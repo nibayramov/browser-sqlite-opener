@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Code2,
   Database as DatabaseIcon,
   Download,
   FilePlus2,
   FileUp,
   FolderOpen,
+  HardDrive,
+  Link2,
+  RefreshCw,
+  Save,
   Table2,
   X,
 } from 'lucide-react';
@@ -17,6 +22,11 @@ import { CreateTableModal } from './features/schema-modals/CreateTableModal';
 import { ViewModal } from './features/schema-modals/ViewModal';
 import { Sidebar } from './features/schema-sidebar/Sidebar';
 import { SqlWorkbench } from './features/sql-workbench/SqlWorkbench';
+import {
+  extractDroppedFile,
+  supportsFileSystemAccess,
+  type LocalFileHandleLike,
+} from './services/localFileSync';
 import { formatBytes } from './services/sqlBuilder';
 import { useStore } from './stores/createStore';
 import {
@@ -24,10 +34,17 @@ import {
   createNewDatabase,
   dbStore,
   deleteRowInDb,
+  dismissRecoverableSession,
   editCellInDb,
   exportCurrentDatabase,
+  initRecoverableSession,
   openDatabaseFile,
   openPublicDatabase,
+  pickAndOpenLocalDatabase,
+  resumeRecoverableSession,
+  saveOrExportDatabase,
+  syncToLocalFileNow,
+  toggleAutoSync,
 } from './stores/dbStore';
 import {
   clearWorkspace,
@@ -61,6 +78,11 @@ export function App() {
   const isDirty = useStore(dbStore, (s) => s.isDirty);
   const schema = useStore(dbStore, (s) => s.schema);
   const mutationVersion = useStore(dbStore, (s) => s.mutationVersion);
+  const storageMode = useStore(dbStore, (s) => s.storageMode);
+  const syncStatus = useStore(dbStore, (s) => s.syncStatus);
+  const syncError = useStore(dbStore, (s) => s.syncError);
+  const hasLocalFileHandle = useStore(dbStore, (s) => s.hasLocalFileHandle);
+  const autoSync = useStore(dbStore, (s) => s.autoSync);
 
   // Workspace store slices
   const activeMode = useStore(workspaceStore, (s) => s.activeMode);
@@ -73,13 +95,47 @@ export function App() {
   const sortDirection = useStore(workspaceStore, (s) => s.sortDirection);
   const searchTerm = useStore(workspaceStore, (s) => s.searchTerm);
 
+  const fsAccessSupported = supportsFileSystemAccess();
+
+  useEffect(() => {
+    void initRecoverableSession();
+  }, []);
+
   useEffect(() => {
     if (!fileName || !selectedObject) return;
     void refreshBrowsePage();
   }, [fileName, selectedObject, page, pageSize, sortColumn, sortDirection, searchTerm, mutationVersion]);
 
-  const handleOpenFile = async (file: File) => {
-    const ok = await openDatabaseFile(file);
+  useEffect(() => {
+    if (!fileName) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveOrExportDatabase();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fileName]);
+
+  const handleOpenFile = async (file: File, handle: LocalFileHandleLike | null = null) => {
+    const ok = await openDatabaseFile(file, handle);
+    if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
+  };
+
+  const handleChooseFile = async () => {
+    const result = await pickAndOpenLocalDatabase();
+    if (result === 'opened') {
+      resetWorkspaceForSchema(dbStore.getState().schema);
+      return;
+    }
+    if (result === 'unsupported') {
+      fileInputRef.current?.click();
+    }
+  };
+
+  const handleResumeSession = async () => {
+    const ok = await resumeRecoverableSession();
     if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
   };
 
@@ -104,8 +160,10 @@ export function App() {
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) await handleOpenFile(file);
+    const dropped = await extractDroppedFile(e.dataTransfer);
+    if (dropped) {
+      await handleOpenFile(dropped.file, dropped.handle);
+    }
   };
 
   const browsableTables = schema
@@ -135,7 +193,7 @@ export function App() {
           className="hidden"
           onChange={async (e) => {
             const file = e.target.files?.[0];
-            if (file) await handleOpenFile(file);
+            if (file) await handleOpenFile(file, null);
             e.target.value = '';
           }}
         />
@@ -151,11 +209,54 @@ export function App() {
               <div className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-0.5 text-xs">
                 <span className="font-mono font-medium">{fileName}</span>
                 <span className="text-text-muted">{formatBytes(fileSize)}</span>
-                {isDirty && (
-                  <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
-                    Modified
-                  </span>
+
+                {hasLocalFileHandle ? (
+                  syncStatus === 'saving' ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/15 px-1.5 py-0.2 text-[10px] font-semibold text-accent">
+                      <RefreshCw size={10} className="animate-spin" />
+                      Syncing
+                    </span>
+                  ) : syncStatus === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={() => void syncToLocalFileNow({ requestPermission: true })}
+                      title={syncError ?? 'Click to retry syncing to local file'}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-red-400"
+                    >
+                      Sync error · Retry
+                    </button>
+                  ) : syncStatus === 'unsynced' || isDirty ? (
+                    <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
+                      OPFS · Unsynced
+                    </span>
+                  ) : (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-400"
+                      title="Live edits persist in OPFS and auto-sync to your local file"
+                    >
+                      <CheckCircle2 size={10} />
+                      Synced to disk
+                    </span>
+                  )
+                ) : (
+                  <>
+                    {storageMode === 'opfs' && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/12 px-1.5 py-0.2 text-[10px] font-semibold text-accent"
+                        title="Saved live in browser OPFS (sandboxed storage)"
+                      >
+                        <HardDrive size={10} />
+                        OPFS
+                      </span>
+                    )}
+                    {isDirty && (
+                      <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
+                        Modified
+                      </span>
+                    )}
+                  </>
                 )}
+
                 <button
                   type="button"
                   className="icon-btn-tiny"
@@ -168,7 +269,7 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             {fileName && (
               <>
                 <div className="flex rounded-md border border-border bg-bg p-0.5">
@@ -197,14 +298,63 @@ export function App() {
                     SQL Query
                   </button>
                 </div>
+
+                {hasLocalFileHandle && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={toggleAutoSync}
+                    title={
+                      autoSync
+                        ? 'Auto-sync to local file is ON (click to pause)'
+                        : 'Auto-sync to local file is OFF (click to enable)'
+                    }
+                  >
+                    <RefreshCw size={13} className={autoSync ? 'text-emerald-400' : 'text-text-muted'} />
+                    {autoSync ? 'Auto-sync: On' : 'Auto-sync: Off'}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className={isDirty ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
-                  onClick={() => void exportCurrentDatabase()}
+                  onClick={() => void saveOrExportDatabase()}
+                  title={
+                    hasLocalFileHandle
+                      ? 'Flush changes to linked local file (Ctrl/Cmd+S)'
+                      : fsAccessSupported
+                        ? 'Link a local .sqlite file on disk for live sync (Ctrl/Cmd+S)'
+                        : 'Download .sqlite copy (Ctrl/Cmd+S)'
+                  }
                 >
-                  <Download size={14} />
-                  {isDirty ? 'Save .sqlite' : 'Export .sqlite'}
+                  {hasLocalFileHandle ? (
+                    <>
+                      <Save size={14} />
+                      Sync Now
+                    </>
+                  ) : fsAccessSupported ? (
+                    <>
+                      <Link2 size={14} />
+                      Link Local File
+                    </>
+                  ) : (
+                    <>
+                      <Download size={14} />
+                      {isDirty ? 'Save .sqlite' : 'Export .sqlite'}
+                    </>
+                  )}
                 </button>
+
+                {(hasLocalFileHandle || fsAccessSupported) && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void exportCurrentDatabase()}
+                    title="Download a standalone copy"
+                  >
+                    <Download size={14} />
+                  </button>
+                )}
               </>
             )}
             <button type="button" className="btn-secondary btn-sm" onClick={handleCreateNewDb}>
@@ -214,7 +364,7 @@ export function App() {
             <button
               type="button"
               className="btn-primary btn-sm"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => void handleChooseFile()}
             >
               <FolderOpen size={14} />
               Open File
@@ -224,9 +374,11 @@ export function App() {
 
         {!fileName ? (
           <LandingDropzone
-            onChooseFile={() => fileInputRef.current?.click()}
+            onChooseFile={() => void handleChooseFile()}
             onLoadSample={handleLoadSample}
             onCreateNewDb={handleCreateNewDb}
+            onResumeSession={() => void handleResumeSession()}
+            onDismissSession={() => void dismissRecoverableSession()}
           />
         ) : (
           <div className="flex min-h-0 flex-1">

@@ -1,7 +1,7 @@
 import type { QueryResult, SchemaItem } from '../lib/sqlite/core/types';
 import { sqliteClient } from '../workers/sqliteClient';
 import { createStore } from './createStore';
-import { dbStore } from './dbStore';
+import { dbStore, notifyDatabaseMutated } from './dbStore';
 import { pushToast } from './toastStore';
 
 export type ActiveMode = 'browse' | 'sql';
@@ -304,7 +304,7 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
   const start = performance.now();
 
   try {
-    const { results, mutated, schema } = await sqliteClient.request({
+    const { results, mutated, schema, fileSize, opfsSaved } = await sqliteClient.request({
       type: 'executeSql',
       sql: trimmed,
     });
@@ -329,11 +329,14 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
       ),
     }));
 
-    dbStore.setState((prev) => ({
-      schema,
-      isDirty: mutated ? true : prev.isDirty,
-      mutationVersion: prev.mutationVersion + 1,
-    }));
+    if (mutated) {
+      notifyDatabaseMutated(schema, fileSize, opfsSaved);
+    } else {
+      dbStore.setState((prev) => ({
+        schema,
+        mutationVersion: prev.mutationVersion + 1,
+      }));
+    }
 
     reconcileSelectedObject(schema);
   } catch (err) {

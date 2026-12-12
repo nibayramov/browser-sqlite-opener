@@ -18,8 +18,10 @@ export interface TablePageQuery {
 
 export type WorkerAction =
   | { type: 'openBytes'; bytes: Uint8Array }
+  | { type: 'openFromOpfs' }
+  | { type: 'clearOpfs' }
   | { type: 'createEmpty' }
-  | { type: 'close' }
+  | { type: 'close'; clearOpfs?: boolean }
   | { type: 'queryPage'; query: TablePageQuery }
   | { type: 'executeSql'; sql: string }
   | { type: 'createTable'; tableName: string; columns: NewColumnDraft[] }
@@ -56,19 +58,33 @@ export type WorkerAction =
 
 export type WorkerRequest = WorkerAction & { id: number };
 
+export interface MutationResult {
+  schema: SchemaItem[];
+  fileSize: number;
+  opfsSaved: boolean;
+}
+
 export type WorkerResultMap = {
-  openBytes: { schema: SchemaItem[]; fileSize: number };
-  createEmpty: { schema: SchemaItem[]; fileSize: number };
+  openBytes: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
+  openFromOpfs: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
+  clearOpfs: void;
+  createEmpty: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
   close: void;
   queryPage: { result: QueryResult; totalRows: number };
-  executeSql: { results: QueryResult[]; mutated: boolean; schema: SchemaItem[] };
-  createTable: { schema: SchemaItem[] };
-  addColumn: { schema: SchemaItem[] };
-  dropObject: { schema: SchemaItem[] };
-  saveView: { schema: SchemaItem[] };
-  editCell: { schema: SchemaItem[] };
-  insertRow: { schema: SchemaItem[] };
-  deleteRow: { schema: SchemaItem[] };
+  executeSql: {
+    results: QueryResult[];
+    mutated: boolean;
+    schema: SchemaItem[];
+    fileSize?: number;
+    opfsSaved?: boolean;
+  };
+  createTable: MutationResult;
+  addColumn: MutationResult;
+  dropObject: MutationResult;
+  saveView: MutationResult;
+  editCell: MutationResult;
+  insertRow: MutationResult;
+  deleteRow: MutationResult;
   serialize: { bytes: Uint8Array };
 };
 

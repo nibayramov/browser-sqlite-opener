@@ -5,6 +5,7 @@ import {
   formatColumnDef,
   quoteIdent,
 } from '../services/sqlBuilder';
+import { OpfsSessionStorage } from './opfsStorage';
 import type { WorkerRequest, WorkerResponse } from './protocol';
 
 interface WorkerScope {
@@ -15,6 +16,7 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope;
 
 let db: Database | null = null;
+const opfs = new OpfsSessionStorage();
 
 function requireDb(): Database {
   if (!db) {
@@ -30,21 +32,57 @@ function closeCurrentDb(): void {
   }
 }
 
-function handleRequest(req: WorkerRequest): {
+async function persistActiveDbToOpfs(activeDb: Database): Promise<{
+  fileSize: number;
+  opfsSaved: boolean;
+}> {
+  const bytes = activeDb.serialize();
+  const opfsSaved = await opfs.writeAll(bytes);
+  return {
+    fileSize: bytes.byteLength,
+    opfsSaved,
+  };
+}
+
+async function handleRequest(req: WorkerRequest): Promise<{
   data: unknown;
   transfer?: Transferable[];
-} {
+}> {
   switch (req.type) {
     case 'openBytes': {
       const nextDb = Database.deserialize(req.bytes);
       closeCurrentDb();
       db = nextDb;
+      const opfsSaved = await opfs.writeAll(req.bytes);
       return {
         data: {
           schema: readSchema(db),
           fileSize: req.bytes.byteLength,
+          opfsSaved,
         },
       };
+    }
+
+    case 'openFromOpfs': {
+      const bytes = await opfs.readAll();
+      if (!bytes) {
+        throw new Error('No saved OPFS session found.');
+      }
+      const nextDb = Database.deserialize(bytes);
+      closeCurrentDb();
+      db = nextDb;
+      return {
+        data: {
+          schema: readSchema(db),
+          fileSize: bytes.byteLength,
+          opfsSaved: true,
+        },
+      };
+    }
+
+    case 'clearOpfs': {
+      await opfs.clear();
+      return { data: undefined };
     }
 
     case 'createEmpty': {
@@ -52,16 +90,23 @@ function handleRequest(req: WorkerRequest): {
       closeCurrentDb();
       db = nextDb;
       const bytes = db.serialize();
+      const opfsSaved = await opfs.writeAll(bytes);
       return {
         data: {
           schema: readSchema(db),
           fileSize: bytes.byteLength,
+          opfsSaved,
         },
       };
     }
 
     case 'close': {
       closeCurrentDb();
+      if (req.clearOpfs) {
+        await opfs.clear();
+      } else {
+        opfs.close();
+      }
       return { data: undefined };
     }
 
@@ -83,6 +128,18 @@ function handleRequest(req: WorkerRequest): {
     case 'executeSql': {
       const activeDb = requireDb();
       const { results, mutated } = executeSqlStatements(activeDb, req.sql);
+      if (mutated) {
+        const persisted = await persistActiveDbToOpfs(activeDb);
+        return {
+          data: {
+            results,
+            mutated,
+            schema: readSchema(activeDb),
+            fileSize: persisted.fileSize,
+            opfsSaved: persisted.opfsSaved,
+          },
+        };
+      }
       return {
         data: {
           results,
@@ -96,7 +153,8 @@ function handleRequest(req: WorkerRequest): {
       const activeDb = requireDb();
       const colDefs = req.columns.map(formatColumnDef).join(', ');
       activeDb.run(`CREATE TABLE ${quoteIdent(req.tableName)} (${colDefs})`);
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'addColumn': {
@@ -104,14 +162,16 @@ function handleRequest(req: WorkerRequest): {
       activeDb.run(
         `ALTER TABLE ${quoteIdent(req.tableName)} ADD COLUMN ${formatColumnDef(req.column)}`
       );
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'dropObject': {
       const activeDb = requireDb();
       const keyword = req.kind === 'table' ? 'TABLE' : 'VIEW';
       activeDb.run(`DROP ${keyword} ${quoteIdent(req.name)}`);
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'saveView': {
@@ -127,7 +187,8 @@ function handleRequest(req: WorkerRequest): {
       } else {
         activeDb.run(`CREATE VIEW ${quoteIdent(req.name)} AS ${cleanedSql}`);
       }
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'editCell': {
@@ -143,7 +204,8 @@ function handleRequest(req: WorkerRequest): {
         (req.newValue ?? null) as SQLQueryBindings,
         ...params
       );
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'insertRow': {
@@ -154,7 +216,8 @@ function handleRequest(req: WorkerRequest): {
         `INSERT INTO ${quoteIdent(req.tableName)} (${colList}) VALUES (${placeholders})`,
         ...req.values.map((v) => (v ?? null) as SQLQueryBindings)
       );
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'deleteRow': {
@@ -165,7 +228,8 @@ function handleRequest(req: WorkerRequest): {
         `DELETE FROM ${quoteIdent(req.tableName)} WHERE ${whereSql}${limitClause}`,
         ...params
       );
-      return { data: { schema: readSchema(activeDb) } };
+      const persisted = await persistActiveDbToOpfs(activeDb);
+      return { data: { schema: readSchema(activeDb), ...persisted } };
     }
 
     case 'serialize': {
@@ -183,14 +247,20 @@ function handleRequest(req: WorkerRequest): {
 
 ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
-  try {
-    const { data, transfer } = handleRequest(req);
-    ctx.postMessage(
-      { id: req.id, ok: true, data: data as WorkerResponse extends { ok: true; data: infer D } ? D : never },
-      transfer
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Worker operation failed.';
-    ctx.postMessage({ id: req.id, ok: false, error: message });
-  }
+  void (async () => {
+    try {
+      const { data, transfer } = await handleRequest(req);
+      ctx.postMessage(
+        {
+          id: req.id,
+          ok: true,
+          data: data as WorkerResponse extends { ok: true; data: infer D } ? D : never,
+        },
+        transfer
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Worker operation failed.';
+      ctx.postMessage({ id: req.id, ok: false, error: message });
+    }
+  })();
 };
