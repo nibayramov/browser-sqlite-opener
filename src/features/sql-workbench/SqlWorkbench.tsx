@@ -51,15 +51,19 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
   ];
 
   return (
-    <div className="sql-workspace">
-      <div className="sql-tabs-bar">
-        <div className="sql-tabs-list">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center border-b border-border bg-bg px-2.5 pt-1">
+        <div className="flex items-center gap-1 overflow-x-auto">
           {sqlTabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
             return (
               <div
                 key={tab.id}
-                className={`sql-tab ${isActive ? 'active' : ''}`}
+                className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 py-1 text-xs ${
+                  isActive
+                    ? 'border-border bg-bg-elevated text-text'
+                    : 'border-transparent bg-transparent text-text-muted hover:bg-bg-hover hover:text-text'
+                }`}
                 onClick={() => selectSqlTab(tab.id)}
               >
                 <span>{tab.title}</span>
@@ -90,10 +94,10 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
         </div>
       </div>
 
-      <div className="sql-editor-panel">
-        <div className="sql-toolbar">
-          <div className="sql-snippets">
-            <Sparkles size={13} className="snippet-icon" />
+      <div className="flex flex-col border-b border-border bg-bg-elevated">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Sparkles size={13} className="text-accent" />
             {snippets.map((s) => (
               <button
                 key={s.label}
@@ -125,17 +129,19 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
         />
 
         {activeTab?.error && (
-          <div className="sql-error">
-            <AlertCircle size={15} />
+          <div className="flex items-center gap-2 border-t border-danger/35 bg-danger-bg px-3 py-2 font-mono text-xs text-danger">
+            <AlertCircle size={15} className="shrink-0" />
             <span>{activeTab.error}</span>
           </div>
         )}
       </div>
 
-      <div className="sql-bottom-split">
-        <div className="sql-results-area">
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
           {(!activeTab || activeTab.results.length === 0) && !activeTab?.error ? (
-            <div className="empty-grid">Run a query to see results here.</div>
+            <div className="flex flex-1 items-center justify-center p-6 text-text-muted">
+              Run a query to see results here.
+            </div>
           ) : (
             activeTab?.results.map((res, idx) => (
               <DataGrid
@@ -148,9 +154,9 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
         </div>
 
         {history.length > 0 && (
-          <aside className="sql-history">
-            <div className="sql-history-header">
-              <div className="sql-history-title">
+          <aside className="flex min-h-0 w-[260px] shrink-0 flex-col border-l border-border bg-bg-elevated">
+            <div className="flex items-center justify-between border-b border-border px-2.5 py-2 text-[11px] font-semibold uppercase text-text-muted">
+              <div className="flex items-center gap-1.5">
                 <Clock size={13} />
                 <span>History</span>
               </div>
@@ -163,16 +169,20 @@ export function SqlWorkbench({ tableNames }: SqlWorkbenchProps) {
                 <Trash2 size={12} />
               </button>
             </div>
-            <ul className="sql-history-list">
+            <ul className="m-0 list-none overflow-y-auto p-0">
               {history.map((entry) => (
                 <li
                   key={entry.id}
-                  className={`history-item ${entry.error ? 'history-error' : ''}`}
+                  className="cursor-pointer border-b border-border px-2.5 py-2 hover:bg-bg-hover"
                   onClick={() => updateActiveSqlText(entry.sql)}
                   title={entry.sql}
                 >
-                  <code className="history-sql">{entry.sql}</code>
-                  <div className="history-meta">
+                  <code className="mb-1 block truncate text-[11px]">{entry.sql}</code>
+                  <div
+                    className={`flex justify-between text-[10px] ${
+                      entry.error ? 'text-danger' : 'text-text-muted'
+                    }`}
+                  >
                     <span>{entry.durationMs.toFixed(1)} ms</span>
                     <span>{entry.error ? 'Error' : `${entry.rowCount} rows`}</span>
                   </div>

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import styles from './Modal.module.css';
 
 interface ModalProps {
   title: React.ReactNode;
@@ -8,6 +7,12 @@ interface ModalProps {
   onClose: () => void;
   children: React.ReactNode;
 }
+
+const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
+  sm: 'max-w-[480px]',
+  md: 'max-w-[640px]',
+  lg: 'max-w-[720px]',
+};
 
 export function Modal({ title, size = 'sm', onClose, children }: ModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -28,19 +33,22 @@ export function Modal({ title, size = 'sm', onClose, children }: ModalProps) {
   }, [onClose]);
 
   return (
-    <div className={styles.backdrop} onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5"
+      onClick={onClose}
+    >
       <div
         ref={cardRef}
         role="dialog"
         aria-modal="true"
-        className={`${styles.card} ${styles[size]}`}
+        className={`flex max-h-[85vh] w-full flex-col rounded-[10px] border border-border bg-bg-elevated shadow-[0_20px_50px_rgba(0,0,0,0.45)] ${SIZE_CLASSES[size]}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className={styles.header}>
-          <div className={styles.title}>{title}</div>
+        <div className="flex items-center justify-between gap-2.5 border-b border-border px-3.5 py-2.5">
+          <div className="flex items-center gap-2 font-semibold">{title}</div>
           <button
             type="button"
-            className={styles.closeBtn}
+            className="icon-btn-tiny p-1"
             onClick={onClose}
             aria-label="Close modal"
           >

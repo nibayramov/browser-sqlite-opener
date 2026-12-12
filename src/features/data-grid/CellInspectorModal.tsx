@@ -102,9 +102,9 @@ export function CellInspectorModal({
       onClose={onClose}
     >
       {editable && onSave ? (
-        <div className="modal-form">
-          <div className="cell-type-bar">
-            <div className="cell-type-tabs">
+        <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex gap-1.5">
               {(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NULL'] as ValueEditType[]).map((t) => (
                 <button
                   key={t}
@@ -129,11 +129,11 @@ export function CellInspectorModal({
               </button>
             )}
             {modalType === 'BLOB' && (
-              <div className="blob-toolbar-actions">
+              <div className="flex items-center gap-1.5">
                 <input
                   ref={blobFileInputRef}
                   type="file"
-                  className="hidden-input"
+                  className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
@@ -145,7 +145,7 @@ export function CellInspectorModal({
                 />
                 <button
                   type="button"
-                  className="chip-btn"
+                  className="chip-btn inline-flex items-center gap-1"
                   onClick={() => blobFileInputRef.current?.click()}
                 >
                   <Upload size={12} />
@@ -154,7 +154,7 @@ export function CellInspectorModal({
                 {modalBlob && modalBlob.byteLength > 0 && (
                   <button
                     type="button"
-                    className="chip-btn"
+                    className="chip-btn inline-flex items-center gap-1"
                     onClick={() =>
                       downloadBinaryBytes(
                         modalBlob,
@@ -171,24 +171,28 @@ export function CellInspectorModal({
           </div>
 
           {modalType === 'NULL' ? (
-            <div className="null-editor-notice">
+            <div className="rounded-md border border-dashed border-border bg-bg p-5 text-center text-text-muted">
               This cell will be saved as SQL <code>NULL</code>.
             </div>
           ) : modalType === 'BLOB' ? (
-            <div className="blob-editor-stack">
+            <div className="flex flex-col gap-2.5">
               {blobImageUrl && (
-                <div className="blob-image-preview">
-                  <img src={blobImageUrl} alt={`${inspected.column} preview`} />
+                <div className="rounded-md bg-bg-subtle p-2 text-center">
+                  <img
+                    src={blobImageUrl}
+                    alt={`${inspected.column} preview`}
+                    className="mx-auto max-h-[200px] max-w-full rounded object-contain"
+                  />
                 </div>
               )}
               {modalBlob && modalBlob.byteLength > 4096 && modalDraft === '' && (
-                <div className="null-editor-notice">
+                <div className="rounded-md border border-dashed border-border bg-bg p-5 text-center text-text-muted">
                   Binary BLOB ({modalBlob.byteLength.toLocaleString()} bytes). Upload a file to
                   replace, or type hex bytes below to overwrite.
                 </div>
               )}
               <textarea
-                className="cell-editor-textarea"
+                className="w-full resize-y rounded-md border border-border bg-bg p-2.5 font-mono text-xs leading-relaxed text-text outline-none focus:border-accent"
                 rows={6}
                 placeholder="Hex bytes (e.g. 48 65 6C 6C 6F) or X'48656C6C6F'"
                 value={modalDraft}
@@ -198,7 +202,7 @@ export function CellInspectorModal({
             </div>
           ) : (
             <textarea
-              className="cell-editor-textarea"
+              className="w-full resize-y rounded-md border border-border bg-bg p-2.5 font-mono text-xs leading-relaxed text-text outline-none focus:border-accent"
               rows={8}
               value={modalDraft}
               onChange={(e) => setModalDraft(e.target.value)}
@@ -207,9 +211,13 @@ export function CellInspectorModal({
             />
           )}
 
-          {modalError && <div className="modal-error">{modalError}</div>}
+          {modalError && (
+            <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">
+              {modalError}
+            </div>
+          )}
 
-          <div className="modal-footer">
+          <div className="flex justify-end gap-2 pt-1">
             <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
               Cancel
             </button>
@@ -225,14 +233,20 @@ export function CellInspectorModal({
           </div>
         </div>
       ) : inspected.value instanceof Uint8Array ? (
-        <div className="modal-form">
+        <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
           {blobImageUrl && (
-            <div className="blob-image-preview">
-              <img src={blobImageUrl} alt={`${inspected.column} preview`} />
+            <div className="rounded-md bg-bg-subtle p-2 text-center">
+              <img
+                src={blobImageUrl}
+                alt={`${inspected.column} preview`}
+                className="mx-auto max-h-[200px] max-w-full rounded object-contain"
+              />
             </div>
           )}
-          <pre className="cell-modal-body">{readOnlyDisplay}</pre>
-          <div className="modal-footer">
+          <pre className="m-0 overflow-auto whitespace-pre-wrap break-words p-3.5 font-mono text-xs leading-relaxed">
+            {readOnlyDisplay}
+          </pre>
+          <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
               className="btn-secondary btn-sm"
@@ -249,7 +263,9 @@ export function CellInspectorModal({
           </div>
         </div>
       ) : (
-        <pre className="cell-modal-body">{readOnlyDisplay}</pre>
+        <pre className="m-0 overflow-auto whitespace-pre-wrap break-words p-3.5 font-mono text-xs leading-relaxed">
+          {readOnlyDisplay}
+        </pre>
       )}
     </Modal>
   );

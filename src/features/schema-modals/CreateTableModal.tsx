@@ -61,9 +61,11 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
 
   return (
     <Modal title="Create New Table" size="lg" onClose={onClose}>
-      <form onSubmit={handleSubmit} className="modal-form">
-        <div className="form-group">
-          <label htmlFor="new-table-name">Table Name</label>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="new-table-name" className="text-xs font-medium text-text">
+            Table Name
+          </label>
           <input
             id="new-table-name"
             type="text"
@@ -75,18 +77,21 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
           />
         </div>
 
-        <div className="form-group">
-          <div className="form-group-header">
-            <label>Columns</label>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-medium text-text">Columns</label>
             <button type="button" className="btn-secondary btn-sm" onClick={addColRow}>
               <Plus size={13} />
               Add Column
             </button>
           </div>
 
-          <div className="col-builder-list">
+          <div className="flex max-h-[280px] flex-col gap-1.5 overflow-y-auto">
             {columns.map((col, idx) => (
-              <div key={idx} className="col-builder-row">
+              <div
+                key={idx}
+                className="grid grid-cols-[1.4fr_110px_auto_auto_1fr_auto] items-center gap-1.5"
+              >
                 <input
                   type="text"
                   className="form-input"
@@ -105,7 +110,10 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                     </option>
                   ))}
                 </select>
-                <label className="checkbox-pill" title="Primary Key">
+                <label
+                  className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-border bg-bg px-2 py-1 text-[11px]"
+                  title="Primary Key"
+                >
                   <input
                     type="checkbox"
                     checked={col.pk}
@@ -113,7 +121,10 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                   />
                   PK
                 </label>
-                <label className="checkbox-pill" title="Not Null">
+                <label
+                  className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-border bg-bg px-2 py-1 text-[11px]"
+                  title="Not Null"
+                >
                   <input
                     type="checkbox"
                     checked={col.notnull}
@@ -123,14 +134,14 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                 </label>
                 <input
                   type="text"
-                  className="form-input col-default-input"
+                  className="form-input min-w-0"
                   placeholder="Default"
                   value={col.dflt_value}
                   onChange={(e) => updateCol(idx, { dflt_value: e.target.value })}
                 />
                 <button
                   type="button"
-                  className="icon-btn-tiny danger-hover"
+                  className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
                   disabled={columns.length <= 1}
                   onClick={() => removeColRow(idx)}
                   title="Remove column"
@@ -142,9 +153,11 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
           </div>
         </div>
 
-        {error && <div className="modal-error">{error}</div>}
+        {error && (
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+        )}
 
-        <div className="modal-footer">
+        <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
             Cancel
           </button>

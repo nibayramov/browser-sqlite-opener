@@ -16,18 +16,20 @@ export function LandingDropzone({
   const loading = useStore(dbStore, (s) => s.loading);
 
   return (
-    <main className="landing-container">
-      <div className="dropzone-card">
-        <div className="dropzone-icon">
+    <main className="flex flex-1 items-center justify-center p-6">
+      <div className="flex w-full max-w-[520px] flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-bg-elevated px-8 py-10 text-center">
+        <div className="mb-1 flex h-16 w-16 items-center justify-center rounded-[14px] bg-accent/12 text-accent">
           <FileUp size={34} />
         </div>
-        <h1>Open or Edit a SQLite Database in Your Browser</h1>
-        <p>
+        <h1 className="m-0 text-lg font-semibold">
+          Open or Edit a SQLite Database in Your Browser
+        </h1>
+        <p className="m-0 leading-relaxed text-text-muted">
           Runs 100% locally in a Web Worker with a custom zero-dependency TypeScript SQLite3 binary
           reader, writer &amp; SQL engine. Edit cells, add rows, create tables, and export valid{' '}
           <code>.sqlite</code> files.
         </p>
-        <div className="dropzone-actions">
+        <div className="mt-2 flex flex-wrap justify-center gap-2.5">
           <button
             type="button"
             className="btn-primary"
@@ -65,7 +67,7 @@ export function LandingDropzone({
             New Empty DB
           </button>
         </div>
-        <span className="dropzone-hint">
+        <span className="mt-1.5 text-xs text-text-muted">
           Or drag and drop any <code>.sqlite</code>, <code>.db</code>, or <code>.sqlite3</code> file
           anywhere on this window.
         </span>

@@ -22,10 +22,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render() {
     if (this.state.error) {
       return (
-        <div className="landing-container">
-          <div className="dropzone-card">
-            <h1>Something went wrong</h1>
-            <p>{this.state.error.message}</p>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="flex w-full max-w-[520px] flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-bg-elevated px-8 py-10 text-center">
+            <h1 className="m-0 text-lg font-semibold">Something went wrong</h1>
+            <p className="m-0 leading-relaxed text-text-muted">{this.state.error.message}</p>
             <button
               type="button"
               className="btn-primary"

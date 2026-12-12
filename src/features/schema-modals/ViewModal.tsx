@@ -70,9 +70,11 @@ export function ViewModal({
       size="lg"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="modal-form">
-        <div className="form-group">
-          <label htmlFor="view-name-input">View Name</label>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="view-name-input" className="text-xs font-medium text-text">
+            View Name
+          </label>
           <input
             id="view-name-input"
             type="text"
@@ -84,16 +86,18 @@ export function ViewModal({
           />
         </div>
 
-        <div className="form-group">
-          <div className="form-group-header">
-            <label htmlFor="view-sql-textarea">SELECT Query Definition</label>
-            <span className="col-type-hint">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <label htmlFor="view-sql-textarea" className="text-xs font-medium text-text">
+              SELECT Query Definition
+            </label>
+            <span className="font-mono text-[11px] text-text-muted">
               Saved as CREATE VIEW &quot;{viewName.trim() || 'name'}&quot; AS ...
             </span>
           </div>
           <textarea
             id="view-sql-textarea"
-            className="cell-editor-textarea"
+            className="w-full resize-y rounded-md border border-border bg-bg p-2.5 font-mono text-xs leading-relaxed text-text outline-none focus:border-accent"
             rows={10}
             value={selectSql}
             onChange={(e) => setSelectSql(e.target.value)}
@@ -103,9 +107,11 @@ export function ViewModal({
           />
         </div>
 
-        {error && <div className="modal-error">{error}</div>}
+        {error && (
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+        )}
 
-        <div className="modal-footer">
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             className="btn-secondary btn-sm mr-auto"

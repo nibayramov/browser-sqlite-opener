@@ -79,7 +79,7 @@ export function DataGrid({
 
   if (!result) {
     return (
-      <div className="empty-grid">
+      <div className="flex flex-1 items-center justify-center p-6 text-text-muted">
         Select a table from the sidebar or run a SQL query to view results.
       </div>
     );
@@ -87,7 +87,7 @@ export function DataGrid({
 
   if (result.columns.length === 0) {
     return (
-      <div className="empty-grid">
+      <div className="flex flex-1 items-center justify-center p-6 text-text-muted">
         Query executed in {result.executionTimeMs.toFixed(1)} ms
         {result.rowsAffected !== undefined ? ` — ${result.rowsAffected} row(s) affected.` : '.'}
       </div>
@@ -113,14 +113,15 @@ export function DataGrid({
   const visibleRows = result.values.slice(startIndex, endIndex);
 
   return (
-    <div className="datagrid-wrapper">
-      <div className="datagrid-toolbar">
-        <div className="datagrid-toolbar-left">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-bg-elevated px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
           {onSearchChange !== undefined && (
-            <div className="search-box">
-              <Search size={14} className="search-icon" />
+            <div className="flex items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1">
+              <Search size={14} className="text-text-muted" />
               <input
                 type="text"
+                className="w-[180px] border-0 bg-transparent text-xs text-text outline-none"
                 placeholder="Filter rows..."
                 value={searchTerm ?? ''}
                 onChange={(e) => onSearchChange(e.target.value)}
@@ -142,16 +143,18 @@ export function DataGrid({
           </span>
           <span className="meta-pill">{result.executionTimeMs.toFixed(1)} ms</span>
           {editable && (
-            <span className="edit-hint">
+            <span className="text-[11px] text-text-muted">
               Double-click a cell to edit inline, or click to open editor
             </span>
           )}
           {!editable && onEditViewSql && (
-            <span className="edit-hint">Read-only view — edit its SQL query to change output</span>
+            <span className="text-[11px] text-text-muted">
+              Read-only view — edit its SQL query to change output
+            </span>
           )}
         </div>
 
-        <div className="datagrid-toolbar-right">
+        <div className="flex items-center gap-2">
           {onEditViewSql && (
             <button type="button" className="btn-primary btn-sm" onClick={onEditViewSql}>
               <Code2 size={13} />
@@ -183,7 +186,7 @@ export function DataGrid({
         </div>
       </div>
 
-      <div ref={scrollRef} className="table-scroll">
+      <div ref={scrollRef} className="flex-1 overflow-auto">
         <table className="data-table">
           <thead>
             <tr>
@@ -193,13 +196,15 @@ export function DataGrid({
                 return (
                   <th
                     key={col}
-                    className={onSortChange ? 'sortable-th' : ''}
+                    className={
+                      onSortChange ? 'cursor-pointer select-none hover:bg-bg-hover' : ''
+                    }
                     onClick={() => onSortChange?.(col)}
                   >
-                    <div className="th-inner">
+                    <div className="flex items-center justify-between gap-1.5">
                       <span>{col}</span>
                       {onSortChange && (
-                        <span className="sort-icon">
+                        <span className="inline-flex text-accent">
                           {isSorted ? (
                             sortDirection === 'ASC' ? (
                               <ArrowUp size={12} />
@@ -207,7 +212,7 @@ export function DataGrid({
                               <ArrowDown size={12} />
                             )
                           ) : (
-                            <ArrowUpDown size={12} className="sort-idle" />
+                            <ArrowUpDown size={12} className="text-text-muted opacity-45" />
                           )}
                         </span>
                       )}
@@ -226,7 +231,11 @@ export function DataGrid({
                   {editable && onAddRowClick && (
                     <>
                       {' '}
-                      <button type="button" className="link-btn" onClick={onAddRowClick}>
+                      <button
+                        type="button"
+                        className="cursor-pointer border-0 bg-transparent p-0 font-inherit text-accent underline"
+                        onClick={onAddRowClick}
+                      >
                         Insert the first row
                       </button>
                     </>
@@ -237,7 +246,10 @@ export function DataGrid({
               <>
                 {paddingTop > 0 && (
                   <tr aria-hidden="true">
-                    <td colSpan={colSpanCount} style={{ height: paddingTop, padding: 0, border: 0 }} />
+                    <td
+                      colSpan={colSpanCount}
+                      style={{ height: paddingTop, padding: 0, border: 0 }}
+                    />
                   </tr>
                 )}
                 {visibleRows.map((row, sliceIdx) => {
@@ -260,7 +272,7 @@ export function DataGrid({
                             <td key={colIdx} className="inline-edit-cell">
                               <input
                                 type="text"
-                                className="inline-edit-input"
+                                className="h-full w-full min-w-[90px] border-2 border-accent bg-bg px-2 py-1 font-mono text-xs text-text outline-none"
                                 value={inlineEdit.value}
                                 autoFocus
                                 onChange={(e) =>
@@ -283,7 +295,7 @@ export function DataGrid({
                         return (
                           <td
                             key={colIdx}
-                            className={`cell-${preview.kind}`}
+                            className={preview.kind === 'number' ? 'text-[#79c0ff]' : ''}
                             onClick={() =>
                               setInspected({
                                 column: result.columns[colIdx],
@@ -311,11 +323,15 @@ export function DataGrid({
                             }
                           >
                             {preview.kind === 'null' ? (
-                              <span className="null-badge">NULL</span>
+                              <span className="rounded bg-text-muted/15 px-1.5 py-0.5 text-[10px] text-text-muted">
+                                NULL
+                              </span>
                             ) : preview.kind === 'blob' ? (
-                              <span className="blob-badge">{preview.text}</span>
+                              <span className="rounded bg-text-muted/15 px-1.5 py-0.5 text-[10px] text-text-muted">
+                                {preview.text}
+                              </span>
                             ) : (
-                              <span className="cell-text">{preview.text}</span>
+                              <span>{preview.text}</span>
                             )}
                           </td>
                         );
@@ -324,7 +340,7 @@ export function DataGrid({
                         <td className="actions-col">
                           <button
                             type="button"
-                            className="icon-btn-tiny danger-hover"
+                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
                             title="Delete row"
                             onClick={() => onDeleteRow(originalRowIndex)}
                           >
@@ -350,16 +366,16 @@ export function DataGrid({
       </div>
 
       {showPagination && (
-        <div className="pagination-bar">
-          <div className="pagination-info">
+        <div className="flex items-center justify-between border-t border-border bg-bg-elevated px-3 py-2 text-xs">
+          <div className="text-text-muted">
             Page {page} of {totalPages}
           </div>
-          <div className="pagination-controls">
+          <div className="flex items-center gap-2">
             {onPageSizeChange && (
               <select
                 value={pageSize}
                 onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                className="page-size-select"
+                className="rounded-md border border-border bg-bg px-2 py-1 text-xs text-text"
                 aria-label="Rows per page"
               >
                 <option value={25}>25 / page</option>

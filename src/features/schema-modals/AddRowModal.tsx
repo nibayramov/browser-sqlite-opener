@@ -58,22 +58,35 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
       size="lg"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="modal-form">
-        <div className="row-fields-scroll">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+        <div className="flex max-h-[55vh] flex-col gap-2.5 overflow-y-auto pr-1">
           {columns.map((col, idx) => {
             const isAutoPk = col.pk && col.type.toUpperCase() === 'INTEGER';
             const isBlob = col.type.toUpperCase().includes('BLOB');
             const isNull = nullFlags[idx];
             return (
-              <div key={col.cid} className="form-group">
-                <div className="form-group-header">
-                  <label htmlFor={`add-row-col-${col.cid}`}>
+              <div key={col.cid} className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor={`add-row-col-${col.cid}`}
+                    className="flex items-center gap-1.5 text-xs font-medium text-text"
+                  >
                     <code>{col.name}</code>{' '}
-                    <span className="col-type-hint">{col.type || 'ANY'}</span>
-                    {col.pk && <span className="pk-pill">PK</span>}
-                    {col.notnull && <span className="nn-tag">NOT NULL</span>}
+                    <span className="font-mono text-[11px] text-text-muted">
+                      {col.type || 'ANY'}
+                    </span>
+                    {col.pk && (
+                      <span className="rounded bg-warning/18 px-1 py-0.2 text-[9px] font-semibold text-warning">
+                        PK
+                      </span>
+                    )}
+                    {col.notnull && (
+                      <span className="rounded-sm border border-border px-1 text-[9px] text-text-muted">
+                        NOT NULL
+                      </span>
+                    )}
                   </label>
-                  <label className="checkbox-pill">
+                  <label className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-border bg-bg px-2 py-1 text-[11px]">
                     <input
                       type="checkbox"
                       checked={isNull}
@@ -108,9 +121,11 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
           })}
         </div>
 
-        {error && <div className="modal-error">{error}</div>}
+        {error && (
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+        )}
 
-        <div className="modal-footer">
+        <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
             Cancel
           </button>

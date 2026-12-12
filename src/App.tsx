@@ -118,7 +118,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <div
-        className="app-shell"
+        className="relative flex h-full flex-col"
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragging(true);
@@ -132,7 +132,7 @@ export function App() {
           ref={fileInputRef}
           type="file"
           accept=".sqlite,.db,.sqlite3,.db3"
-          className="hidden-input"
+          className="hidden"
           onChange={async (e) => {
             const file = e.target.files?.[0];
             if (file) await handleOpenFile(file);
@@ -140,18 +140,22 @@ export function App() {
           }}
         />
 
-        <header className="topbar">
-          <div className="topbar-left">
-            <div className="brand">
-              <DatabaseIcon size={18} className="brand-icon" />
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-bg-elevated px-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+              <DatabaseIcon size={18} className="text-accent" />
               <span>SQLite Lens</span>
             </div>
 
             {fileName && (
-              <div className="db-pill">
-                <span className="db-pill-name">{fileName}</span>
-                <span className="db-pill-size">{formatBytes(fileSize)}</span>
-                {isDirty && <span className="dirty-badge">Modified</span>}
+              <div className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-0.5 text-xs">
+                <span className="font-mono font-medium">{fileName}</span>
+                <span className="text-text-muted">{formatBytes(fileSize)}</span>
+                {isDirty && (
+                  <span className="rounded-full border border-[#f0b429]/35 bg-[#f0b429]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#f0b429]">
+                    Modified
+                  </span>
+                )}
                 <button
                   type="button"
                   className="icon-btn-tiny"
@@ -164,13 +168,17 @@ export function App() {
             )}
           </div>
 
-          <div className="topbar-right">
+          <div className="flex items-center gap-2.5">
             {fileName && (
               <>
-                <div className="mode-tabs">
+                <div className="flex rounded-md border border-border bg-bg p-0.5">
                   <button
                     type="button"
-                    className={`mode-tab ${activeMode === 'browse' ? 'active' : ''}`}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                      activeMode === 'browse'
+                        ? 'bg-bg-hover text-text'
+                        : 'bg-transparent text-text-muted hover:text-text'
+                    }`}
                     onClick={() => setActiveMode('browse')}
                   >
                     <Table2 size={14} />
@@ -178,7 +186,11 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    className={`mode-tab ${activeMode === 'sql' ? 'active' : ''}`}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                      activeMode === 'sql'
+                        ? 'bg-bg-hover text-text'
+                        : 'bg-transparent text-text-muted hover:text-text'
+                    }`}
                     onClick={() => setActiveMode('sql')}
                   >
                     <Code2 size={14} />
@@ -217,7 +229,7 @@ export function App() {
             onCreateNewDb={handleCreateNewDb}
           />
         ) : (
-          <div className="workspace-body">
+          <div className="flex min-h-0 flex-1">
             <Sidebar
               schema={schema}
               selectedObject={selectedObject}
@@ -228,7 +240,7 @@ export function App() {
                 setViewModalState({ mode: 'edit', name: item.name, sql: item.sql })
               }
             />
-            <main className="main-content">
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col">
               {activeMode === 'browse' ? (
                 <DataGrid
                   result={browseResult}
@@ -318,8 +330,8 @@ export function App() {
         )}
 
         {isDragging && (
-          <div className="drag-overlay">
-            <div className="drag-overlay-box">
+          <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-bg/85">
+            <div className="flex flex-col items-center gap-3 rounded-[14px] border-2 border-dashed border-accent bg-bg-elevated px-12 py-9 text-base font-semibold text-accent">
               <FileUp size={36} />
               <span>Drop SQLite file to open</span>
             </div>

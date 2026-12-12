@@ -48,9 +48,11 @@ export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
       size="sm"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="modal-form">
-        <div className="form-group">
-          <label htmlFor="add-col-name">Column Name</label>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="add-col-name" className="text-xs font-medium text-text">
+            Column Name
+          </label>
           <input
             id="add-col-name"
             type="text"
@@ -62,9 +64,11 @@ export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
           />
         </div>
 
-        <div className="form-row-2">
-          <div className="form-group">
-            <label htmlFor="add-col-type">Type</label>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="add-col-type" className="text-xs font-medium text-text">
+              Type
+            </label>
             <select
               id="add-col-type"
               className="form-select"
@@ -79,8 +83,10 @@ export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
             </select>
           </div>
 
-          <div className="form-group">
-            <label htmlFor="add-col-default">Default Value (optional)</label>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="add-col-default" className="text-xs font-medium text-text">
+              Default Value (optional)
+            </label>
             <input
               id="add-col-default"
               type="text"
@@ -92,9 +98,11 @@ export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
           </div>
         </div>
 
-        {error && <div className="modal-error">{error}</div>}
+        {error && (
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+        )}
 
-        <div className="modal-footer">
+        <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
             Cancel
           </button>

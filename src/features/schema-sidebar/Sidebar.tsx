@@ -91,12 +91,14 @@ export function Sidebar({
     if (items.length === 0) return null;
 
     return (
-      <div className="sidebar-section">
-        <div className="sidebar-section-header">
+      <div className="mb-3">
+        <div className="flex items-center justify-between px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
           <span>{title}</span>
-          <span className="badge-count">{items.length}</span>
+          <span className="rounded-full border border-border bg-bg px-1.5 text-[10px]">
+            {items.length}
+          </span>
         </div>
-        <ul className="schema-list">
+        <ul className="m-0 list-none p-0">
           {items.map((item) => {
             const isSelected = selectedObject === item.name;
             const isExpanded = Boolean(expandedItems[item.name]);
@@ -107,7 +109,9 @@ export function Sidebar({
             return (
               <li key={`${item.type}-${item.name}`}>
                 <div
-                  className={`schema-item ${isSelected ? 'active' : ''}`}
+                  className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 pl-1.5 pr-2.5 ${
+                    isSelected ? 'bg-accent-soft text-white' : 'hover:bg-bg-hover'
+                  }`}
                   onClick={() => {
                     if (browsable) {
                       selectSchemaObject(item.name);
@@ -117,7 +121,7 @@ export function Sidebar({
                   }}
                   title={item.sql ?? item.name}
                 >
-                  <div className="schema-item-left">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     {hasColumns ? (
                       <button
                         type="button"
@@ -128,15 +132,24 @@ export function Sidebar({
                         {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       </button>
                     ) : (
-                      <span className="icon-spacer" />
+                      <span className="w-[17px] shrink-0" />
                     )}
-                    <span className="schema-icon">{icon}</span>
-                    <span className="schema-name">{item.name}</span>
+                    <span
+                      className={`inline-flex shrink-0 ${
+                        isSelected ? 'text-accent' : 'text-text-muted'
+                      }`}
+                    >
+                      {icon}
+                    </span>
+                    <span className="truncate font-mono text-xs">{item.name}</span>
                   </div>
 
-                  <div className="schema-item-right">
+                  <div className="flex shrink-0 items-center gap-1">
                     {sectionKind === 'table' && (
-                      <div className="schema-hover-actions" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="hidden items-center gap-0.5 group-hover:inline-flex"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           className="icon-btn-tiny"
@@ -148,7 +161,7 @@ export function Sidebar({
                         {isConfirming ? (
                           <button
                             type="button"
-                            className="confirm-drop-btn"
+                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[10px] font-semibold text-white"
                             onClick={() => handleDrop('table', item.name)}
                           >
                             Drop?
@@ -156,7 +169,7 @@ export function Sidebar({
                         ) : (
                           <button
                             type="button"
-                            className="icon-btn-tiny danger-hover"
+                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
                             title={`Drop table ${item.name}`}
                             onClick={() => setConfirmDrop(dropKey)}
                           >
@@ -166,7 +179,10 @@ export function Sidebar({
                       </div>
                     )}
                     {sectionKind === 'view' && (
-                      <div className="schema-hover-actions" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="hidden items-center gap-0.5 group-hover:inline-flex"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           className="icon-btn-tiny"
@@ -178,7 +194,7 @@ export function Sidebar({
                         {isConfirming ? (
                           <button
                             type="button"
-                            className="confirm-drop-btn"
+                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[10px] font-semibold text-white"
                             onClick={() => handleDrop('view', item.name)}
                           >
                             Drop?
@@ -186,7 +202,7 @@ export function Sidebar({
                         ) : (
                           <button
                             type="button"
-                            className="icon-btn-tiny danger-hover"
+                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
                             title={`Drop view ${item.name}`}
                             onClick={() => setConfirmDrop(dropKey)}
                           >
@@ -196,22 +212,33 @@ export function Sidebar({
                       </div>
                     )}
                     {item.rowCount !== undefined && (
-                      <span className="row-count">{item.rowCount.toLocaleString()}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                        {item.rowCount.toLocaleString()}
+                      </span>
                     )}
                   </div>
                 </div>
 
                 {isExpanded && item.columns && (
-                  <ul className="column-list">
+                  <ul className="m-0 ml-3.5 list-none border-l border-border pl-6">
                     {item.columns.map((col) => (
-                      <li key={col.cid} className="column-item">
-                        <span className="column-name">
-                          {col.pk && <KeyRound size={11} className="pk-icon" />}
+                      <li
+                        key={col.cid}
+                        className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="flex items-center gap-1 truncate font-mono text-text">
+                          {col.pk && <KeyRound size={11} className="shrink-0 text-warning" />}
                           {col.name}
                         </span>
-                        <span className="column-meta">
-                          <span className="column-type">{col.type || 'ANY'}</span>
-                          {col.notnull && <span className="nn-tag">NN</span>}
+                        <span className="flex shrink-0 items-center gap-1">
+                          <span className="font-mono text-[10px] text-text-muted">
+                            {col.type || 'ANY'}
+                          </span>
+                          {col.notnull && (
+                            <span className="rounded-sm border border-border px-1 text-[9px] text-text-muted">
+                              NN
+                            </span>
+                          )}
                         </span>
                       </li>
                     ))}
@@ -226,10 +253,12 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar">
-      <div className="sidebar-top">
-        <span className="sidebar-title">Schema</span>
-        <div className="sidebar-top-actions">
+    <aside className="flex min-h-0 w-[260px] shrink-0 flex-col border-r border-border bg-bg-elevated">
+      <div className="flex items-center justify-between gap-1.5 border-b border-border px-3 py-2.5">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+          Schema
+        </span>
+        <div className="flex items-center gap-1">
           <button
             type="button"
             className="btn-secondary btn-xs"
@@ -252,11 +281,12 @@ export function Sidebar({
       </div>
 
       {schema.length > 0 && (
-        <div className="sidebar-filter">
-          <div className="search-box search-box-full">
-            <Search size={13} className="search-icon" />
+        <div className="border-b border-border px-2.5 py-2">
+          <div className="flex w-full items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1">
+            <Search size={13} className="shrink-0 text-text-muted" />
             <input
               type="text"
+              className="min-w-0 w-full border-0 bg-transparent text-xs text-text outline-none"
               placeholder="Filter tables & columns..."
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
@@ -275,13 +305,13 @@ export function Sidebar({
         </div>
       )}
 
-      <div className="sidebar-scroll">
+      <div className="flex-1 overflow-y-auto py-2">
         {schema.length === 0 ? (
-          <div className="sidebar-empty">
+          <div className="px-3 py-4 text-xs text-text-muted">
             No tables yet. Click <strong>+ Table</strong> to create one.
           </div>
         ) : filteredSchema.length === 0 ? (
-          <div className="sidebar-empty">No matching schema objects.</div>
+          <div className="px-3 py-4 text-xs text-text-muted">No matching schema objects.</div>
         ) : (
           <>
             {renderSection('Tables', tables, <Table2 size={14} />, true, 'table')}
