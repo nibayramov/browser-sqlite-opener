@@ -5,6 +5,7 @@ import type {
   QueryResult,
   SchemaItem,
 } from '../lib/sqlite/core/types';
+import type { LocalFileHandleLike } from '../services/localFileSync';
 
 export interface TablePageQuery {
   tableName: string;
@@ -16,12 +17,16 @@ export interface TablePageQuery {
   columns?: ColumnInfo[];
 }
 
+export type DeltaKind = 'clean' | 'pages' | 'full';
+
 export type WorkerAction =
-  | { type: 'openBytes'; bytes: Uint8Array }
-  | { type: 'openFromOpfs' }
+  | { type: 'openBytes'; bytes: Uint8Array; localHandle?: LocalFileHandleLike | null }
+  | { type: 'openFromOpfs'; localHandle?: LocalFileHandleLike | null }
   | { type: 'clearOpfs' }
   | { type: 'createEmpty' }
   | { type: 'close'; clearOpfs?: boolean }
+  | { type: 'setLocalHandle'; handle: LocalFileHandleLike | null }
+  | { type: 'syncToLocal'; forceFull?: boolean }
   | { type: 'queryPage'; query: TablePageQuery }
   | { type: 'executeSql'; sql: string }
   | { type: 'createTable'; tableName: string; columns: NewColumnDraft[] }
@@ -62,6 +67,13 @@ export interface MutationResult {
   schema: SchemaItem[];
   fileSize: number;
   opfsSaved: boolean;
+  deltaKind: DeltaKind;
+}
+
+export interface SyncToLocalResult {
+  fileSize: number;
+  mode: 'clean' | 'delta' | 'full';
+  bytesWritten: number;
 }
 
 export type WorkerResultMap = {
@@ -70,6 +82,8 @@ export type WorkerResultMap = {
   clearOpfs: void;
   createEmpty: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
   close: void;
+  setLocalHandle: void;
+  syncToLocal: SyncToLocalResult;
   queryPage: { result: QueryResult; totalRows: number };
   executeSql: {
     results: QueryResult[];
@@ -77,6 +91,7 @@ export type WorkerResultMap = {
     schema: SchemaItem[];
     fileSize?: number;
     opfsSaved?: boolean;
+    deltaKind?: DeltaKind;
   };
   createTable: MutationResult;
   addColumn: MutationResult;
@@ -88,6 +103,11 @@ export type WorkerResultMap = {
   serialize: { bytes: Uint8Array };
 };
 
+export type WorkerEvent =
+  | { kind: 'event'; type: 'syncProgress'; percent: number; phase: 'delta' | 'full' }
+  | { kind: 'event'; type: 'opfsSeeded'; ok: boolean };
+
 export type WorkerResponse =
   | { id: number; ok: true; data: WorkerResultMap[keyof WorkerResultMap] }
-  | { id: number; ok: false; error: string };
+  | { id: number; ok: false; error: string }
+  | WorkerEvent;

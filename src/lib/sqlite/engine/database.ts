@@ -1633,12 +1633,25 @@ export class Database implements EngineContext, Disposable {
     };
   }
 
-  exportDelta(forceFullRebuild = false): {
+  exportDelta(
+    forceFullRebuildOrOptions:
+      | boolean
+      | { forceFullRebuild?: boolean; mutateInPlace?: boolean } = false
+  ): {
     kind: 'clean' | 'pages' | 'full';
     bytes: Uint8Array;
     totalBytes: number;
     writes?: { offset: number; bytes: Uint8Array }[];
   } {
+    const forceFullRebuild =
+      typeof forceFullRebuildOrOptions === 'boolean'
+        ? forceFullRebuildOrOptions
+        : Boolean(forceFullRebuildOrOptions.forceFullRebuild);
+    const mutateInPlace =
+      typeof forceFullRebuildOrOptions === 'object' && forceFullRebuildOrOptions !== null
+        ? Boolean(forceFullRebuildOrOptions.mutateInPlace)
+        : false;
+
     if (!this.isDirty && !forceFullRebuild) {
       return { kind: 'clean', bytes: this.rawBytes, totalBytes: this.rawBytes.byteLength };
     }
@@ -1650,7 +1663,7 @@ export class Database implements EngineContext, Disposable {
       this.header.textEncoding === 'UTF-8';
 
     if (canReuseBinaryPages && !this.schemaDirty && this.dirtyTables.size === 0) {
-      const out = this.rawBytes.slice();
+      const out = mutateInPlace ? this.rawBytes : this.rawBytes.slice();
       const hv = new DataView(out.buffer, out.byteOffset, 100);
       const nextCounter = (hv.getUint32(24, false) + 1) >>> 0;
       hv.setUint32(24, nextCounter, false);
@@ -1692,7 +1705,8 @@ export class Database implements EngineContext, Disposable {
           this.rawBytes,
           patchSpecs,
           this.userVersion,
-          this.applicationId
+          this.applicationId,
+          mutateInPlace
         );
         if (patched !== null) {
           this.rawBytes = patched.bytes;

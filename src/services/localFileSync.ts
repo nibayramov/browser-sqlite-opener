@@ -3,14 +3,18 @@
  * for Hybrid (OPFS + local OS file sync) persistence.
  */
 
+export interface WritableFileStreamLike {
+  write(data: Uint8Array | Blob): Promise<void>;
+  seek?(position: number): Promise<void>;
+  truncate?(size: number): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface LocalFileHandleLike {
   readonly kind: 'file';
   readonly name: string;
   getFile(): Promise<File>;
-  createWritable(): Promise<{
-    write(data: Uint8Array | Blob): Promise<void>;
-    close(): Promise<void>;
-  }>;
+  createWritable(options?: { keepExistingData?: boolean }): Promise<WritableFileStreamLike>;
   queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
   requestPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
 }

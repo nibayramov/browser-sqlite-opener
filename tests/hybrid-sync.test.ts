@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import { Database } from '../src/lib/sqlite';
 import {
   ensureHandleWritePermission,
   writeBytesToFileHandle,
@@ -10,6 +11,8 @@ function createMockOpfsEnvironment() {
   let backing = new Uint8Array(0);
   let closed = false;
   let flushedCount = 0;
+  let truncateCount = 0;
+  const writeOffsets: number[] = [];
 
   const syncHandle = {
     getSize: () => backing.byteLength,
@@ -22,6 +25,7 @@ function createMockOpfsEnvironment() {
     },
     write: (buffer: ArrayBufferView, options?: { at?: number }) => {
       const offset = options?.at ?? 0;
+      writeOffsets.push(offset);
       const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
       const needed = offset + src.byteLength;
       if (needed > backing.byteLength) {
@@ -33,6 +37,7 @@ function createMockOpfsEnvironment() {
       return src.byteLength;
     },
     truncate: (newSize: number) => {
+      truncateCount += 1;
       const resized = new Uint8Array(newSize);
       resized.set(backing.subarray(0, Math.min(newSize, backing.byteLength)));
       backing = resized;
@@ -65,6 +70,8 @@ function createMockOpfsEnvironment() {
     getBacking: () => backing,
     isClosed: () => closed,
     getFlushedCount: () => flushedCount,
+    getTruncateCount: () => truncateCount,
+    getWriteOffsets: () => writeOffsets,
   };
 }
 
@@ -78,7 +85,7 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
     });
   });
 
-  it('writes, flushes, reads back, and clears bytes in OpfsSessionStorage via SyncAccessHandle', async () => {
+  it('writes, applies in-place page patches without truncating, seeds in chunks, and clears in OpfsSessionStorage', async () => {
     const mockOpfs = createMockOpfsEnvironment();
     Object.defineProperty(globalThis, 'navigator', {
       value: {
@@ -90,20 +97,66 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
     });
 
     const storage = new OpfsSessionStorage();
-    const initial = new Uint8Array([1, 2, 3, 4, 5]);
-    expect(await storage.writeAll(initial)).toBe(true);
-    expect(mockOpfs.getFlushedCount()).toBe(1);
+    const initial = new Uint8Array(8192);
+    initial.set([1, 2, 3, 4], 0);
+    initial.set([10, 20, 30, 40], 4096);
+
+    expect(await storage.writeAllChunked(initial, () => false, 4096)).toBe(true);
+    expect(mockOpfs.getTruncateCount()).toBe(1);
+    expect(mockOpfs.getWriteOffsets()).toEqual([0, 4096]);
     expect(await storage.readAll()).toEqual(initial);
 
-    // Truncate + overwrite with smaller payload
-    const updated = new Uint8Array([9, 8]);
-    expect(await storage.writeAll(updated)).toBe(true);
-    expect(await storage.readAll()).toEqual(updated);
-    expect(mockOpfs.getBacking().byteLength).toBe(2);
+    // Apply targeted delta patch at offset 4096 and header offset 0 without truncating
+    const patched = await storage.writePatches(
+      [
+        { offset: 4096, bytes: new Uint8Array([99, 88, 77, 66]) },
+        { offset: 0, bytes: new Uint8Array([5, 6, 7, 8]) },
+      ],
+      8192
+    );
+    expect(patched).toBe(true);
+    expect(mockOpfs.getTruncateCount()).toBe(1); // No truncate on page delta!
+
+    const afterPatch = await storage.readAll();
+    expect(afterPatch?.subarray(0, 4)).toEqual(new Uint8Array([5, 6, 7, 8]));
+    expect(afterPatch?.subarray(4096, 4100)).toEqual(new Uint8Array([99, 88, 77, 66]));
+
+    // Size mismatch cleanly returns false so caller can fall back to writeAll
+    expect(await storage.writePatches([{ offset: 0, bytes: new Uint8Array([1]) }], 12288)).toBe(
+      false
+    );
 
     await storage.clear();
     expect(mockOpfs.isClosed()).toBe(true);
     expect(await storage.readAll()).toBeNull();
+  });
+
+  it('patches Database.rawBytes in place via exportDelta({ mutateInPlace: true }) without cloning the full buffer', () => {
+    const seed = new Database(':memory:');
+    seed.run('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)');
+    seed.run("INSERT INTO items (id, label) VALUES (1, 'alpha'), (2, 'beta')");
+    const bytes = new Uint8Array(seed.serialize());
+    seed.close();
+
+    const db = Database.deserialize(bytes);
+    const originalBuffer = db.rawBytes.buffer;
+
+    db.run("UPDATE items SET label = 'gamma' WHERE id = 2");
+    const delta = db.exportDelta({ mutateInPlace: true });
+
+    expect(delta.kind).toBe('pages');
+    expect(delta.bytes.buffer).toBe(originalBuffer); // Zero full-buffer clone!
+    expect(delta.writes && delta.writes.length).toBeGreaterThanOrEqual(2);
+
+    // Verify the patched bytes deserialize cleanly with the updated row
+    const reopened = Database.deserialize(delta.bytes);
+    const rows = reopened.query('SELECT id, label FROM items ORDER BY id').all();
+    expect(rows).toEqual([
+      { id: 1, label: 'alpha' },
+      { id: 2, label: 'gamma' },
+    ]);
+    reopened.close();
+    db.close();
   });
 
   it('verifies permissions and writes bytes atomically to a LocalFileHandleLike', async () => {

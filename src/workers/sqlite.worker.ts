@@ -1,4 +1,5 @@
 import { Database, queryTablePage, readSchema, type SQLQueryBindings } from '../lib/sqlite';
+import type { LocalFileHandleLike } from '../services/localFileSync';
 import {
   buildRowWhereClause,
   executeSqlStatements,
@@ -6,7 +7,13 @@ import {
   quoteIdent,
 } from '../services/sqlBuilder';
 import { OpfsSessionStorage } from './opfsStorage';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import type {
+  DeltaKind,
+  SyncToLocalResult,
+  WorkerEvent,
+  WorkerRequest,
+  WorkerResponse,
+} from './protocol';
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<WorkerRequest>) => void) | null;
@@ -14,9 +21,27 @@ interface WorkerScope {
 }
 
 const ctx = self as unknown as WorkerScope;
+const STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB chunks for zero-copy streaming writes
 
 let db: Database | null = null;
+let activeLocalHandle: LocalFileHandleLike | null = null;
 const opfs = new OpfsSessionStorage();
+
+type PendingDiskState =
+  | { kind: 'clean' }
+  | { kind: 'pages'; patches: Map<number, Uint8Array>; totalBytes: number }
+  | { kind: 'full' };
+
+let pendingDiskState: PendingDiskState = { kind: 'clean' };
+
+// Background OPFS seeding state (prevents blocking open on 600+ MB files)
+let opfsSeedVersion = 0;
+let opfsSeeded = false;
+let opfsSeedPromise: Promise<boolean> | null = null;
+
+function emitEvent(event: WorkerEvent): void {
+  ctx.postMessage(event);
+}
 
 function requireDb(): Database {
   if (!db) {
@@ -25,23 +50,197 @@ function requireDb(): Database {
   return db;
 }
 
+function cancelPendingOpfsSeed(): void {
+  opfsSeedVersion += 1;
+  opfsSeeded = false;
+  opfsSeedPromise = null;
+}
+
+function startBackgroundOpfsSeed(bytes: Uint8Array): void {
+  cancelPendingOpfsSeed();
+  const version = opfsSeedVersion;
+  opfsSeedPromise = opfs
+    .writeAllChunked(bytes, () => version !== opfsSeedVersion)
+    .then((ok) => {
+      if (version === opfsSeedVersion) {
+        opfsSeeded = ok;
+        opfsSeedPromise = null;
+        emitEvent({ kind: 'event', type: 'opfsSeeded', ok });
+      }
+      return ok;
+    })
+    .catch(() => {
+      if (version === opfsSeedVersion) {
+        opfsSeeded = false;
+        opfsSeedPromise = null;
+        emitEvent({ kind: 'event', type: 'opfsSeeded', ok: false });
+      }
+      return false;
+    });
+}
+
 function closeCurrentDb(): void {
+  cancelPendingOpfsSeed();
+  activeLocalHandle = null;
+  pendingDiskState = { kind: 'clean' };
   if (db) {
     db.close();
     db = null;
   }
 }
 
+function recordPendingDiskDelta(
+  deltaKind: DeltaKind,
+  totalBytes: number,
+  writes?: { offset: number; bytes: Uint8Array }[]
+): void {
+  if (deltaKind === 'clean') return;
+  if (deltaKind === 'full' || !writes || writes.length === 0) {
+    pendingDiskState = { kind: 'full' };
+    return;
+  }
+  if (pendingDiskState.kind === 'full') return;
+  if (pendingDiskState.kind === 'clean') {
+    pendingDiskState = { kind: 'pages', patches: new Map(), totalBytes };
+  }
+  if (pendingDiskState.totalBytes !== totalBytes) {
+    pendingDiskState = { kind: 'full' };
+    return;
+  }
+  for (let i = 0; i < writes.length; i++) {
+    const w = writes[i];
+    // Clone the small 4 KB page / 100-byte header so later in-place mutations never alias it
+    pendingDiskState.patches.set(w.offset, w.bytes.slice());
+  }
+}
+
 async function persistActiveDbToOpfs(activeDb: Database): Promise<{
   fileSize: number;
   opfsSaved: boolean;
+  deltaKind: DeltaKind;
 }> {
-  const bytes = activeDb.serialize();
-  const opfsSaved = await opfs.writeAll(bytes);
+  const delta = activeDb.exportDelta({ mutateInPlace: true });
+  recordPendingDiskDelta(delta.kind, delta.totalBytes, delta.writes);
+
+  if (delta.kind === 'clean') {
+    return {
+      fileSize: delta.totalBytes,
+      opfsSaved: opfsSeeded,
+      deltaKind: 'clean',
+    };
+  }
+
+  // If background OPFS seeding is still in progress:
+  // - for a full rebuild, abort the old seed and write the new buffer directly
+  // - for a small page delta, let seeding finish first so OPFS has the base pages
+  if (opfsSeedPromise) {
+    if (delta.kind === 'full') {
+      cancelPendingOpfsSeed();
+    } else {
+      await opfsSeedPromise;
+    }
+  }
+
+  let opfsSaved = false;
+  if (delta.kind === 'pages' && delta.writes && opfsSeeded) {
+    opfsSaved = await opfs.writePatches(delta.writes, delta.totalBytes);
+  }
+
+  if (!opfsSaved) {
+    opfsSaved = await opfs.writeAll(delta.bytes);
+    opfsSeeded = opfsSaved;
+  }
+
   return {
-    fileSize: bytes.byteLength,
+    fileSize: delta.totalBytes,
     opfsSaved,
+    deltaKind: delta.kind,
   };
+}
+
+async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocalResult> {
+  const activeDb = requireDb();
+  const handle = activeLocalHandle;
+  if (!handle) {
+    throw new Error('No local file handle is linked.');
+  }
+
+  // Flush any unserialized dirty state in place before syncing
+  if (activeDb.isDirty) {
+    const delta = activeDb.exportDelta({ mutateInPlace: true });
+    recordPendingDiskDelta(delta.kind, delta.totalBytes, delta.writes);
+  }
+
+  const totalBytes = activeDb.rawBytes.byteLength;
+  if (!forceFull && pendingDiskState.kind === 'clean') {
+    return { fileSize: totalBytes, mode: 'clean', bytesWritten: 0 };
+  }
+
+  // Fast path: patch only the dirty 4 KB pages + 100-byte header using keepExistingData
+  if (!forceFull && pendingDiskState.kind === 'pages' && pendingDiskState.patches.size > 0) {
+    const patches = pendingDiskState.patches;
+    try {
+      emitEvent({ kind: 'event', type: 'syncProgress', percent: 10, phase: 'delta' });
+      const writable = await handle.createWritable({ keepExistingData: true });
+      if (typeof writable.seek === 'function') {
+        let bytesWritten = 0;
+        let headerPatch: Uint8Array | null = null;
+        const dataEntries: [number, Uint8Array][] = [];
+
+        for (const [offset, bytes] of patches.entries()) {
+          if (offset === 0) {
+            headerPatch = bytes;
+          } else {
+            dataEntries.push([offset, bytes]);
+          }
+        }
+
+        try {
+          for (let i = 0; i < dataEntries.length; i++) {
+            const [offset, bytes] = dataEntries[i];
+            await writable.seek(offset);
+            await writable.write(bytes);
+            bytesWritten += bytes.byteLength;
+          }
+          // Write SQLite header last so fileChangeCounter updates after data pages
+          if (headerPatch) {
+            await writable.seek(0);
+            await writable.write(headerPatch);
+            bytesWritten += headerPatch.byteLength;
+          }
+          emitEvent({ kind: 'event', type: 'syncProgress', percent: 90, phase: 'delta' });
+        } finally {
+          await writable.close();
+        }
+
+        pendingDiskState = { kind: 'clean' };
+        emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'delta' });
+        return { fileSize: totalBytes, mode: 'delta', bytesWritten };
+      }
+      await writable.close();
+    } catch {
+      // Fall through to full chunked stream if keepExistingData fails (e.g. file moved/truncated)
+    }
+  }
+
+  // Full path: zero-copy chunked streaming of activeDb.rawBytes directly in the worker
+  emitEvent({ kind: 'event', type: 'syncProgress', percent: 0, phase: 'full' });
+  const writable = await handle.createWritable({ keepExistingData: false });
+  const bytes = activeDb.rawBytes;
+  try {
+    for (let offset = 0; offset < bytes.byteLength; offset += STREAM_CHUNK_BYTES) {
+      const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.byteLength);
+      await writable.write(bytes.subarray(offset, end));
+      const percent = Math.min(95, Math.round((end / bytes.byteLength) * 95));
+      emitEvent({ kind: 'event', type: 'syncProgress', percent, phase: 'full' });
+    }
+  } finally {
+    await writable.close();
+  }
+
+  pendingDiskState = { kind: 'clean' };
+  emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'full' });
+  return { fileSize: totalBytes, mode: 'full', bytesWritten: totalBytes };
 }
 
 async function handleRequest(req: WorkerRequest): Promise<{
@@ -53,11 +252,30 @@ async function handleRequest(req: WorkerRequest): Promise<{
       const nextDb = Database.deserialize(req.bytes);
       closeCurrentDb();
       db = nextDb;
-      const opfsSaved = await opfs.writeAll(req.bytes);
+      activeLocalHandle = req.localHandle ?? null;
+      pendingDiskState = { kind: 'clean' };
+
+      const schema = readSchema(db);
+      const fileSize = req.bytes.byteLength;
+
+      // For small files (<= 16 MB), persist to OPFS synchronously; for large files,
+      // stream into OPFS in background chunks so the UI renders immediately.
+      let opfsSaved = false;
+      if (fileSize <= STREAM_CHUNK_BYTES) {
+        opfsSaved = await opfs.writeAll(req.bytes);
+        opfsSeeded = opfsSaved;
+      } else {
+        const canOpenOpfs = await opfs.open();
+        opfsSaved = canOpenOpfs;
+        if (canOpenOpfs) {
+          startBackgroundOpfsSeed(req.bytes);
+        }
+      }
+
       return {
         data: {
-          schema: readSchema(db),
-          fileSize: req.bytes.byteLength,
+          schema,
+          fileSize,
           opfsSaved,
         },
       };
@@ -71,6 +289,9 @@ async function handleRequest(req: WorkerRequest): Promise<{
       const nextDb = Database.deserialize(bytes);
       closeCurrentDb();
       db = nextDb;
+      activeLocalHandle = req.localHandle ?? null;
+      opfsSeeded = true;
+      pendingDiskState = activeLocalHandle ? { kind: 'full' } : { kind: 'clean' };
       return {
         data: {
           schema: readSchema(db),
@@ -81,6 +302,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
     }
 
     case 'clearOpfs': {
+      cancelPendingOpfsSeed();
       await opfs.clear();
       return { data: undefined };
     }
@@ -89,8 +311,9 @@ async function handleRequest(req: WorkerRequest): Promise<{
       const nextDb = new Database(':memory:');
       closeCurrentDb();
       db = nextDb;
-      const bytes = db.serialize();
+      const bytes = db.rawBytes;
       const opfsSaved = await opfs.writeAll(bytes);
+      opfsSeeded = opfsSaved;
       return {
         data: {
           schema: readSchema(db),
@@ -108,6 +331,17 @@ async function handleRequest(req: WorkerRequest): Promise<{
         opfs.close();
       }
       return { data: undefined };
+    }
+
+    case 'setLocalHandle': {
+      activeLocalHandle = req.handle;
+      pendingDiskState = req.handle ? { kind: 'full' } : { kind: 'clean' };
+      return { data: undefined };
+    }
+
+    case 'syncToLocal': {
+      const result = await syncActiveDbToLocalHandle(req.forceFull ?? false);
+      return { data: result };
     }
 
     case 'queryPage': {
@@ -137,6 +371,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
             schema: readSchema(activeDb),
             fileSize: persisted.fileSize,
             opfsSaved: persisted.opfsSaved,
+            deltaKind: persisted.deltaKind,
           },
         };
       }

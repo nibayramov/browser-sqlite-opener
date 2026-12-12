@@ -80,6 +80,7 @@ export function App() {
   const mutationVersion = useStore(dbStore, (s) => s.mutationVersion);
   const storageMode = useStore(dbStore, (s) => s.storageMode);
   const syncStatus = useStore(dbStore, (s) => s.syncStatus);
+  const syncProgress = useStore(dbStore, (s) => s.syncProgress);
   const syncError = useStore(dbStore, (s) => s.syncError);
   const hasLocalFileHandle = useStore(dbStore, (s) => s.hasLocalFileHandle);
   const autoSync = useStore(dbStore, (s) => s.autoSync);
@@ -214,7 +215,7 @@ export function App() {
                   syncStatus === 'saving' ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/15 px-1.5 py-0.2 text-[10px] font-semibold text-accent">
                       <RefreshCw size={10} className="animate-spin" />
-                      Syncing
+                      {syncProgress !== null ? `Syncing ${syncProgress}%` : 'Syncing'}
                     </span>
                   ) : syncStatus === 'error' ? (
                     <button

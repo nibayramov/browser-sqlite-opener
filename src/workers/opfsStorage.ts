@@ -1,8 +1,13 @@
 /**
  * Worker-side Origin Private File System (OPFS) storage helper.
- * Uses FileSystemSyncAccessHandle for fast, in-place byte-level persistence
- * with graceful fallback when OPFS is unavailable (e.g. tests or restricted contexts).
+ * Uses FileSystemSyncAccessHandle for fast, in-place page-level delta writes
+ * and chunked background seeding, with graceful fallback when OPFS is unavailable.
  */
+
+export interface BytePatch {
+  offset: number;
+  bytes: Uint8Array;
+}
 
 interface SyncAccessHandleLike {
   getSize(): number;
@@ -33,6 +38,7 @@ interface OpfsDirectoryHandleLike {
 
 const OPFS_DIR_NAME = 'sqlite-lens';
 const ACTIVE_OPFS_FILE = 'active.sqlite';
+const DEFAULT_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB chunks
 
 export class OpfsSessionStorage {
   private syncHandle: SyncAccessHandleLike | null = null;
@@ -80,9 +86,28 @@ export class OpfsSessionStorage {
   }
 
   /**
-   * Writes the full database byte buffer to OPFS in place using SyncAccessHandle
-   * (zero swap-file overhead) or falls back to WritableStream if SyncAccessHandle
-   * is not exposed in this environment.
+   * Applies targeted 4 KB dirty-page + header patches in place via SyncAccessHandle
+   * without truncating or rewriting the full database file.
+   * Returns false if SyncAccessHandle is unavailable or file size does not match.
+   */
+  async writePatches(writes: BytePatch[], totalBytes: number): Promise<boolean> {
+    const ready = await this.open();
+    if (!ready || !this.syncHandle) return false;
+    if (this.syncHandle.getSize() !== totalBytes) return false;
+
+    for (let i = 0; i < writes.length; i++) {
+      const w = writes[i];
+      if (w.bytes.byteLength > 0) {
+        this.syncHandle.write(w.bytes, { at: w.offset });
+      }
+    }
+    this.syncHandle.flush();
+    return true;
+  }
+
+  /**
+   * Writes the full database buffer to OPFS in place using SyncAccessHandle
+   * (zero swap-file overhead) or falls back to WritableStream if unavailable.
    */
   async writeAll(bytes: Uint8Array): Promise<boolean> {
     const ready = await this.open();
@@ -105,6 +130,37 @@ export class OpfsSessionStorage {
     }
 
     return false;
+  }
+
+  /**
+   * Streams a large database into OPFS in chunks, yielding to the worker event loop
+   * between chunks so UI queries stay responsive. Aborts cleanly if `shouldAbort()` returns true.
+   */
+  async writeAllChunked(
+    bytes: Uint8Array,
+    shouldAbort: () => boolean,
+    chunkBytes = DEFAULT_CHUNK_BYTES
+  ): Promise<boolean> {
+    const ready = await this.open();
+    if (!ready) return false;
+    if (shouldAbort()) return false;
+
+    if (this.syncHandle) {
+      this.syncHandle.truncate(bytes.byteLength);
+      for (let offset = 0; offset < bytes.byteLength; offset += chunkBytes) {
+        if (shouldAbort()) return false;
+        const end = Math.min(offset + chunkBytes, bytes.byteLength);
+        this.syncHandle.write(bytes.subarray(offset, end), { at: offset });
+        if (end < bytes.byteLength) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      if (shouldAbort()) return false;
+      this.syncHandle.flush();
+      return true;
+    }
+
+    return this.writeAll(bytes);
   }
 
   /**

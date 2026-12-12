@@ -304,7 +304,7 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
   const start = performance.now();
 
   try {
-    const { results, mutated, schema, fileSize, opfsSaved } = await sqliteClient.request({
+    const { results, mutated, schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
       type: 'executeSql',
       sql: trimmed,
     });
@@ -330,7 +330,7 @@ export async function runActiveSql(overrideSql?: string): Promise<void> {
     }));
 
     if (mutated) {
-      notifyDatabaseMutated(schema, fileSize, opfsSaved);
+      notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
     } else {
       dbStore.setState((prev) => ({
         schema,

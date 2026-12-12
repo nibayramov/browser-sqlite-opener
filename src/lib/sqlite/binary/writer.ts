@@ -421,7 +421,8 @@ export function tryPatchDatabaseInPlaceDetailed(
   sourceBytes: Uint8Array,
   tablePatches: TablePatchSpec[],
   userVersion?: number,
-  applicationId?: number
+  applicationId?: number,
+  mutateInPlace = false
 ): InPlacePatchResult | null {
   const allPatchedPages: PatchedLeafPage[] = [];
   for (let i = 0; i < tablePatches.length; i++) {
@@ -430,7 +431,7 @@ export function tryPatchDatabaseInPlaceDetailed(
     for (let j = 0; j < pages.length; j++) allPatchedPages.push(pages[j]);
   }
 
-  const out = sourceBytes.slice();
+  const out = mutateInPlace ? sourceBytes : sourceBytes.slice();
   const writes: { offset: number; bytes: Uint8Array }[] = new Array(allPatchedPages.length + 1);
   for (let i = 0; i < allPatchedPages.length; i++) {
     const p = allPatchedPages[i];

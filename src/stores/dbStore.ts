@@ -14,9 +14,9 @@ import {
   pickSaveLocalSqliteFile,
   savePersistedSessionMeta,
   supportsFileSystemAccess,
-  writeBytesToFileHandle,
   type LocalFileHandleLike,
 } from '../services/localFileSync';
+import type { DeltaKind } from '../workers/protocol';
 import { sqliteClient } from '../workers/sqliteClient';
 import { createStore } from './createStore';
 import { pushToast } from './toastStore';
@@ -40,6 +40,7 @@ export interface DbState {
   mutationVersion: number;
   storageMode: StorageMode;
   syncStatus: SyncStatus;
+  syncProgress: number | null;
   syncError: string | null;
   hasLocalFileHandle: boolean;
   autoSync: boolean;
@@ -56,6 +57,7 @@ export const dbStore = createStore<DbState>({
   mutationVersion: 0,
   storageMode: 'memory',
   syncStatus: 'idle',
+  syncProgress: null,
   syncError: null,
   hasLocalFileHandle: false,
   autoSync: true,
@@ -63,12 +65,22 @@ export const dbStore = createStore<DbState>({
   recoverableSession: null,
 });
 
-const AUTO_SYNC_DEBOUNCE_MS = 500;
+const FAST_AUTO_SYNC_DEBOUNCE_MS = 500;
+const LARGE_FULL_SYNC_DEBOUNCE_MS = 3500;
+const LARGE_FILE_THRESHOLD_BYTES = 25 * 1024 * 1024; // 25 MB
 
 let activeLocalHandle: LocalFileHandleLike | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<boolean> | null = null;
 let syncPendingAgain = false;
+
+sqliteClient.onEvent((event) => {
+  if (event.type === 'syncProgress') {
+    dbStore.setState((prev) =>
+      prev.syncStatus === 'saving' ? { syncProgress: event.percent } : {}
+    );
+  }
+});
 
 function clearPendingSyncTimer(): void {
   if (syncTimer !== null) {
@@ -82,13 +94,16 @@ function resolveStorageMode(opfsSaved: boolean, hasHandle: boolean): StorageMode
   return opfsSaved ? 'opfs' : 'memory';
 }
 
-function scheduleAutoSync(): void {
+function scheduleAutoSync(deltaKind: DeltaKind | undefined, fileSize: number): void {
   if (!activeLocalHandle || !dbStore.getState().autoSync) return;
   clearPendingSyncTimer();
+  const isLargeFullRebuild = deltaKind === 'full' && fileSize >= LARGE_FILE_THRESHOLD_BYTES;
+  const delayMs = isLargeFullRebuild ? LARGE_FULL_SYNC_DEBOUNCE_MS : FAST_AUTO_SYNC_DEBOUNCE_MS;
+
   syncTimer = setTimeout(() => {
     syncTimer = null;
     void syncToLocalFileNow({ requestPermission: false, silent: true });
-  }, AUTO_SYNC_DEBOUNCE_MS);
+  }, delayMs);
 }
 
 export async function initRecoverableSession(): Promise<void> {
@@ -114,7 +129,6 @@ export async function resumeRecoverableSession(): Promise<boolean> {
   dbStore.setState({ loading: true });
   try {
     const meta = await loadPersistedSessionMeta();
-    const { schema, fileSize, opfsSaved } = await sqliteClient.request({ type: 'openFromOpfs' });
 
     let restoredHandle: LocalFileHandleLike | null = meta?.handle ?? null;
     if (restoredHandle) {
@@ -123,6 +137,11 @@ export async function resumeRecoverableSession(): Promise<boolean> {
         restoredHandle = null;
       }
     }
+
+    const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+      type: 'openFromOpfs',
+      localHandle: restoredHandle,
+    });
 
     activeLocalHandle = restoredHandle;
     const fileName = meta?.fileName ?? 'recovered.sqlite';
@@ -136,6 +155,7 @@ export async function resumeRecoverableSession(): Promise<boolean> {
       mutationVersion: prev.mutationVersion + 1,
       storageMode: resolveStorageMode(opfsSaved, Boolean(restoredHandle)),
       syncStatus: restoredHandle ? 'synced' : 'unsynced',
+      syncProgress: null,
       syncError: null,
       hasLocalFileHandle: Boolean(restoredHandle),
       lastSyncedAt: restoredHandle ? Date.now() : null,
@@ -160,7 +180,8 @@ export async function resumeRecoverableSession(): Promise<boolean> {
 export async function openDatabaseBytes(
   bytes: Uint8Array,
   name: string,
-  localHandle: LocalFileHandleLike | null = null
+  localHandle: LocalFileHandleLike | null = null,
+  takeOwnership = false
 ): Promise<boolean> {
   clearPendingSyncTimer();
   dbStore.setState({ loading: true });
@@ -174,11 +195,23 @@ export async function openDatabaseBytes(
       }
     }
 
-    const transferable = new Uint8Array(bytes.byteLength);
-    transferable.set(bytes);
+    // Zero-copy transfer when caller owns the fresh ArrayBuffer (avoids 2x peak RAM on 600+ MB files)
+    let payload: Uint8Array;
+    if (
+      takeOwnership &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength &&
+      bytes.buffer instanceof ArrayBuffer
+    ) {
+      payload = bytes;
+    } else {
+      payload = new Uint8Array(bytes.byteLength);
+      payload.set(bytes);
+    }
+
     const { schema, fileSize, opfsSaved } = await sqliteClient.request(
-      { type: 'openBytes', bytes: transferable },
-      [transferable.buffer]
+      { type: 'openBytes', bytes: payload, localHandle: verifiedHandle },
+      [payload.buffer]
     );
 
     activeLocalHandle = verifiedHandle;
@@ -201,6 +234,7 @@ export async function openDatabaseBytes(
       mutationVersion: prev.mutationVersion + 1,
       storageMode: resolveStorageMode(opfsSaved, Boolean(verifiedHandle)),
       syncStatus: verifiedHandle ? 'synced' : 'idle',
+      syncProgress: null,
       syncError: null,
       hasLocalFileHandle: Boolean(verifiedHandle),
       lastSyncedAt: verifiedHandle ? Date.now() : null,
@@ -219,7 +253,7 @@ export async function openDatabaseFile(
   handle: LocalFileHandleLike | null = null
 ): Promise<boolean> {
   const buffer = await file.arrayBuffer();
-  return openDatabaseBytes(new Uint8Array(buffer), file.name, handle);
+  return openDatabaseBytes(new Uint8Array(buffer), file.name, handle, true);
 }
 
 export async function pickAndOpenLocalDatabase(): Promise<'opened' | 'cancelled' | 'unsupported'> {
@@ -245,7 +279,7 @@ export async function openPublicDatabase(urlPath: string, name: string): Promise
       throw new Error(`Could not fetch ${resolvedUrl} (${res.status}).`);
     }
     const buffer = await res.arrayBuffer();
-    return await openDatabaseBytes(new Uint8Array(buffer), name, null);
+    return await openDatabaseBytes(new Uint8Array(buffer), name, null, true);
   } catch (err) {
     dbStore.setState({ loading: false });
     pushToast('error', err instanceof Error ? err.message : `Failed to load ${name}.`);
@@ -278,6 +312,7 @@ export async function createNewDatabase(): Promise<boolean> {
       mutationVersion: prev.mutationVersion + 1,
       storageMode: resolveStorageMode(opfsSaved, false),
       syncStatus: 'idle',
+      syncProgress: null,
       syncError: null,
       hasLocalFileHandle: false,
       lastSyncedAt: null,
@@ -305,6 +340,7 @@ export async function closeDatabase(): Promise<void> {
     mutationVersion: 0,
     storageMode: 'memory',
     syncStatus: 'idle',
+    syncProgress: null,
     syncError: null,
     hasLocalFileHandle: false,
     lastSyncedAt: null,
@@ -314,6 +350,7 @@ export async function closeDatabase(): Promise<void> {
 
 export async function syncToLocalFileNow(options?: {
   requestPermission?: boolean;
+  forceFull?: boolean;
   silent?: boolean;
 }): Promise<boolean> {
   clearPendingSyncTimer();
@@ -326,27 +363,42 @@ export async function syncToLocalFileNow(options?: {
   }
 
   const runSync = async (): Promise<boolean> => {
-    dbStore.setState({ syncStatus: 'saving', syncError: null });
+    dbStore.setState({ syncStatus: 'saving', syncProgress: 0, syncError: null });
     try {
-      const { bytes } = await sqliteClient.request({ type: 'serialize' });
-      await writeBytesToFileHandle(handle, bytes, options?.requestPermission ?? false);
+      const allowed = await ensureHandleWritePermission(
+        handle,
+        options?.requestPermission ?? false
+      );
+      if (!allowed) {
+        throw new Error('Write permission to the local file was not granted.');
+      }
+
+      const result = await sqliteClient.request({
+        type: 'syncToLocal',
+        forceFull: options?.forceFull ?? false,
+      });
+
       const now = Date.now();
       dbStore.setState({
-        fileSize: bytes.byteLength,
+        fileSize: result.fileSize,
         isDirty: false,
         syncStatus: 'synced',
+        syncProgress: null,
         syncError: null,
         lastSyncedAt: now,
       });
+
       const currentName = dbStore.getState().fileName ?? handle.name;
       void savePersistedSessionMeta({
         fileName: currentName,
-        fileSize: bytes.byteLength,
+        fileSize: result.fileSize,
         updatedAt: now,
         handle,
       });
+
       if (!options?.silent) {
-        pushToast('success', `Synced ${currentName} to disk`);
+        const suffix = result.mode === 'delta' ? ' (delta patch)' : '';
+        pushToast('success', `Synced ${currentName} to disk${suffix}`);
       }
       return true;
     } catch (err) {
@@ -354,6 +406,7 @@ export async function syncToLocalFileNow(options?: {
       dbStore.setState({
         isDirty: true,
         syncStatus: 'error',
+        syncProgress: null,
         syncError: message,
       });
       if (!options?.silent) {
@@ -385,13 +438,18 @@ export async function linkLocalFileAndSync(): Promise<boolean> {
     const handle = await pickSaveLocalSqliteFile(fileName);
     if (!handle) return false;
     activeLocalHandle = handle;
+    await sqliteClient.request({ type: 'setLocalHandle', handle });
     dbStore.setState({
       fileName: handle.name,
       hasLocalFileHandle: true,
       storageMode: 'hybrid',
       syncError: null,
     });
-    return await syncToLocalFileNow({ requestPermission: true, silent: false });
+    return await syncToLocalFileNow({
+      requestPermission: true,
+      forceFull: true,
+      silent: false,
+    });
   } catch (err) {
     if (isAbortError(err)) return false;
     pushToast('error', err instanceof Error ? err.message : 'Failed to link local file.');
@@ -438,7 +496,8 @@ export async function exportCurrentDatabase(): Promise<void> {
 export function notifyDatabaseMutated(
   schema: SchemaItem[],
   fileSize?: number,
-  opfsSaved?: boolean
+  opfsSaved?: boolean,
+  deltaKind?: DeltaKind
 ): void {
   const prev = dbStore.getState();
   const nextSize = fileSize ?? prev.fileSize;
@@ -466,7 +525,7 @@ export function notifyDatabaseMutated(
   }
 
   if (hasHandle && prev.autoSync) {
-    scheduleAutoSync();
+    scheduleAutoSync(deltaKind, nextSize);
   }
 }
 
@@ -474,12 +533,12 @@ export async function createTableInDb(
   tableName: string,
   columns: NewColumnDraft[]
 ): Promise<SchemaItem[]> {
-  const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+  const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
     type: 'createTable',
     tableName,
     columns,
   });
-  notifyDatabaseMutated(schema, fileSize, opfsSaved);
+  notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
   return schema;
 }
 
@@ -487,12 +546,12 @@ export async function addColumnToTable(
   tableName: string,
   column: NewColumnDraft
 ): Promise<SchemaItem[]> {
-  const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+  const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
     type: 'addColumn',
     tableName,
     column,
   });
-  notifyDatabaseMutated(schema, fileSize, opfsSaved);
+  notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
   return schema;
 }
 
@@ -501,12 +560,12 @@ export async function dropSchemaObject(
   name: string
 ): Promise<SchemaItem[] | null> {
   try {
-    const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+    const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
       type: 'dropObject',
       kind,
       name,
     });
-    notifyDatabaseMutated(schema, fileSize, opfsSaved);
+    notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
     return schema;
   } catch (err) {
     pushToast('error', err instanceof Error ? err.message : `Failed to drop ${kind}.`);
@@ -520,11 +579,11 @@ export async function saveViewInDb(params: {
   name: string;
   selectSql: string;
 }): Promise<SchemaItem[]> {
-  const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+  const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
     type: 'saveView',
     ...params,
   });
-  notifyDatabaseMutated(schema, fileSize, opfsSaved);
+  notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
   return schema;
 }
 
@@ -536,11 +595,11 @@ export async function editCellInDb(params: {
   newValue: CellValue;
 }): Promise<void> {
   try {
-    const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+    const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
       type: 'editCell',
       ...params,
     });
-    notifyDatabaseMutated(schema, fileSize, opfsSaved);
+    notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
   } catch (err) {
     pushToast('error', err instanceof Error ? err.message : 'Failed to update cell.');
   }
@@ -551,11 +610,11 @@ export async function insertRowInDb(params: {
   columns: ColumnInfo[];
   values: CellValue[];
 }): Promise<void> {
-  const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+  const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
     type: 'insertRow',
     ...params,
   });
-  notifyDatabaseMutated(schema, fileSize, opfsSaved);
+  notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
 }
 
 export async function deleteRowInDb(params: {
@@ -564,11 +623,11 @@ export async function deleteRowInDb(params: {
   row: CellValue[];
 }): Promise<void> {
   try {
-    const { schema, fileSize, opfsSaved } = await sqliteClient.request({
+    const { schema, fileSize, opfsSaved, deltaKind } = await sqliteClient.request({
       type: 'deleteRow',
       ...params,
     });
-    notifyDatabaseMutated(schema, fileSize, opfsSaved);
+    notifyDatabaseMutated(schema, fileSize, opfsSaved, deltaKind);
   } catch (err) {
     pushToast('error', err instanceof Error ? err.message : 'Failed to delete row.');
   }
