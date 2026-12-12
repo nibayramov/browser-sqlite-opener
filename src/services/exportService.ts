@@ -19,10 +19,15 @@ export function exportAsCsv(result: QueryResult, filename: string): void {
   const lines: string[] = [];
   lines.push(result.columns.map(escapeCsv).join(','));
   for (const row of result.values) {
-    lines.push(row.map((cell) => escapeCsv(formatCellForExport(cell))).join(','));
+    lines.push(
+      row.map((cell) => escapeCsv(formatCellForExport(cell))).join(','),
+    );
   }
 
-  downloadBlob(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' }), filename);
+  downloadBlob(
+    new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' }),
+    filename,
+  );
 }
 
 export function exportAsJson(result: QueryResult, filename: string): void {
@@ -41,8 +46,10 @@ export function exportAsJson(result: QueryResult, filename: string): void {
   });
 
   downloadBlob(
-    new Blob([JSON.stringify(objects, null, 2)], { type: 'application/json;charset=utf-8;' }),
-    filename
+    new Blob([JSON.stringify(objects, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    }),
+    filename,
   );
 }
 
@@ -55,7 +62,10 @@ export function exportDatabaseBytes(bytes: Uint8Array, filename: string): void {
 export function downloadBinaryBytes(bytes: Uint8Array, filename: string): void {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  downloadBlob(new Blob([copy.buffer], { type: 'application/octet-stream' }), filename);
+  downloadBlob(
+    new Blob([copy.buffer], { type: 'application/octet-stream' }),
+    filename,
+  );
 }
 
 function downloadBlob(blob: Blob, filename: string): void {

@@ -1,11 +1,19 @@
-import type { CellValue } from '../core/types';
-import { findRowidsByIndexKey, findRowidsByIndexRange } from '../binary/indexBTree';
+import {
+  findRowidsByIndexKey,
+  findRowidsByIndexRange,
+} from '../binary/indexBTree';
 import { findRowsByRowidRange, findRowsByRowids } from '../binary/tableBTree';
-import { readTableRowsFiltered, scanTableRowsDirect } from '../binary/tableScanner';
-import type { CompiledSource, RowScope, RowTuple } from '../core/types';
+import {
+  readTableRowsFiltered,
+  scanTableRowsDirect,
+} from '../binary/tableScanner';
+import type {
+  CellValue,
+  CompiledSource,
+  RowScope,
+  RowTuple,
+} from '../core/types';
 import { compareValues, isTruthy } from '../core/values';
-import { getRowidAliasIndex } from '../schema/constraints';
-import type { Expr, SelectStatement, TableRef } from '../sql/ast';
 import { compileTupleExpr } from '../eval/compiler';
 import {
   collectExprSources,
@@ -15,13 +23,19 @@ import {
   hasAggregate,
   isConstantExpr,
   resolveColumnRef,
-  splitAndConjuncts,
   type SubqueryExecutor,
+  splitAndConjuncts,
 } from '../eval/expressions';
+import { getRowidAliasIndex } from '../schema/constraints';
+import type { Expr, SelectStatement, TableRef } from '../sql/ast';
 import { getOrBuildPkIndex } from './constraintsEnforcer';
 import { executeJoins, type LoadedSourceRows } from './joinExecutor';
 import { tryMatchCachedTableIndex } from './secondaryIndex';
-import type { EngineContext, ExternalKeyFilter, PreparedSelectTuples } from './types';
+import type {
+  EngineContext,
+  ExternalKeyFilter,
+  PreparedSelectTuples,
+} from './types';
 import { readViewFiltered } from './viewPlanner';
 
 export function prepareSelectTuples(
@@ -30,21 +44,27 @@ export function prepareSelectTuples(
   execSubquery: SubqueryExecutor,
   externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
   projectedOutputIndices?: Set<number>,
-  outerScope?: RowScope
+  outerScope?: RowScope,
 ): PreparedSelectTuples {
   const sources: CompiledSource[] = [];
   const tableRefs: { name: string; alias: string; isInner: boolean }[] = [];
   const prefilteredRows = new Map<number, CellValue[][]>();
-  const hasOuterRightOrFull = stmt.joins.some((j) => j.type === 'RIGHT' || j.type === 'FULL');
+  const hasOuterRightOrFull = stmt.joins.some(
+    (j) => j.type === 'RIGHT' || j.type === 'FULL',
+  );
 
   const loadTableRefSource = (ref: TableRef, isInner: boolean): void => {
     const alias = (ref.alias ?? ref.name).toLowerCase();
     const srcIdx = sources.length;
     if (ref.subquery) {
       const subRes = execSubquery(ref.subquery, outerScope);
-      const cols = ref.columnAliases ? ref.columnAliases.slice() : subRes.columns.slice();
+      const cols = ref.columnAliases
+        ? ref.columnAliases.slice()
+        : subRes.columns.slice();
       const colMap = new Map<string, number>();
-      cols.forEach((c, i) => colMap.set(c.toLowerCase(), i));
+      cols.forEach((c, i) => {
+        colMap.set(c.toLowerCase(), i);
+      });
       tableRefs.push({ name: ref.name, alias, isInner });
       sources.push({ alias, tableName: ref.name, columns: cols, colMap });
       prefilteredRows.set(srcIdx, subRes.values);
@@ -52,9 +72,13 @@ export function prepareSelectTuples(
     }
     const cte = ctx.getActiveCte(ref.name);
     if (cte) {
-      const cols = ref.columnAliases ? ref.columnAliases.slice() : cte.columns.slice();
+      const cols = ref.columnAliases
+        ? ref.columnAliases.slice()
+        : cte.columns.slice();
       const colMap = new Map<string, number>();
-      cols.forEach((c, i) => colMap.set(c.toLowerCase(), i));
+      cols.forEach((c, i) => {
+        colMap.set(c.toLowerCase(), i);
+      });
       tableRefs.push({ name: ref.name, alias, isInner });
       sources.push({ alias, tableName: ref.name, columns: cols, colMap });
       prefilteredRows.set(srcIdx, cte.rows);
@@ -64,8 +88,16 @@ export function prepareSelectTuples(
     const cols = ctx.getSourceColumnNames(ref.name);
     const collations = ctx.getSourceColumnCollations(ref.name);
     const colMap = new Map<string, number>();
-    cols.forEach((c, i) => colMap.set(c.toLowerCase(), i));
-    sources.push({ alias, tableName: ref.name, columns: cols, colMap, collations });
+    cols.forEach((c, i) => {
+      colMap.set(c.toLowerCase(), i);
+    });
+    sources.push({
+      alias,
+      tableName: ref.name,
+      columns: cols,
+      colMap,
+      collations,
+    });
   };
 
   const joinOnExprs: (Expr | undefined)[] = stmt.joins.map((j) => j.on);
@@ -78,7 +110,9 @@ export function prepareSelectTuples(
     for (let jIdx = 0; jIdx < stmt.joins.length; jIdx++) {
       const join = stmt.joins[jIdx];
       const rightSrcIdx = jIdx + 1;
-      const isInner = !hasOuterRightOrFull && (join.type === 'INNER' || join.type === 'CROSS');
+      const isInner =
+        !hasOuterRightOrFull &&
+        (join.type === 'INNER' || join.type === 'CROSS');
       loadTableRefSource(join.table, isInner);
 
       let effectiveUsing = join.using;
@@ -87,7 +121,9 @@ export function prepareSelectTuples(
         for (let p = 0; p < rightSrcIdx; p++) {
           for (const c of sources[p].columns) priorCols.add(c.toLowerCase());
         }
-        effectiveUsing = sources[rightSrcIdx].columns.filter((c) => priorCols.has(c.toLowerCase()));
+        effectiveUsing = sources[rightSrcIdx].columns.filter((c) =>
+          priorCols.has(c.toLowerCase()),
+        );
       }
 
       if (effectiveUsing && effectiveUsing.length > 0) {
@@ -107,15 +143,32 @@ export function prepareSelectTuples(
             }
           }
           if (!leftSrc) {
-            throw new Error(`cannot join using column ${colName} - column not present in both tables`);
+            throw new Error(
+              `cannot join using column ${colName} - column not present in both tables`,
+            );
           }
           const rightSrc = sources[rightSrcIdx];
           if (!rightSrc.colMap.has(colLower)) {
-            throw new Error(`cannot join using column ${colName} - column not present in both tables`);
+            throw new Error(
+              `cannot join using column ${colName} - column not present in both tables`,
+            );
           }
-          const lExpr: Expr = { kind: 'column', table: leftSrc.alias, name: colName };
-          const rExpr: Expr = { kind: 'column', table: rightSrc.alias, name: colName };
-          onConjuncts.push({ kind: 'binary', op: '=', left: lExpr, right: rExpr });
+          const lExpr: Expr = {
+            kind: 'column',
+            table: leftSrc.alias,
+            name: colName,
+          };
+          const rExpr: Expr = {
+            kind: 'column',
+            table: rightSrc.alias,
+            name: colName,
+          };
+          onConjuncts.push({
+            kind: 'binary',
+            op: '=',
+            left: lExpr,
+            right: rExpr,
+          });
           hidden.add(colLower);
           if (join.type === 'RIGHT' || join.type === 'FULL') {
             coalescedLeftCols.set(`${leftSrc.alias}.${colLower}`, {
@@ -128,7 +181,12 @@ export function prepareSelectTuples(
         if (onConjuncts.length > 0) {
           let combined = onConjuncts[0];
           for (let k = 1; k < onConjuncts.length; k++) {
-            combined = { kind: 'binary', op: 'AND', left: combined, right: onConjuncts[k] };
+            combined = {
+              kind: 'binary',
+              op: 'AND',
+              left: combined,
+              right: onConjuncts[k],
+            };
           }
           joinOnExprs[jIdx] = combined;
         }
@@ -150,7 +208,7 @@ export function prepareSelectTuples(
         const hidden = targetAlias ? undefined : hiddenRightCols.get(sIdx);
         for (const col of src.columns) {
           const colLower = col.toLowerCase();
-          if (hidden && hidden.has(colLower)) continue;
+          if (hidden?.has(colLower)) continue;
           const coalesced = coalescedLeftCols.get(`${src.alias}.${colLower}`);
           expandedItems.push({
             expr: coalesced ?? { kind: 'column', table: src.alias, name: col },
@@ -167,13 +225,19 @@ export function prepareSelectTuples(
   }
 
   const needsAggregation =
-    stmt.groupBy.length > 0 || expandedItems.some((item) => hasAggregate(item.expr));
+    stmt.groupBy.length > 0 ||
+    expandedItems.some((item) => hasAggregate(item.expr));
 
   const pushedPredicates = new Map<number, Expr[]>();
   const residualWhere: Expr[] = [];
   if (stmt.where) {
     for (const conjunct of splitAndConjuncts(stmt.where)) {
-      const refs = collectExprSources(conjunct, sources, new Set<number>(), execSubquery.resolveSourceCols);
+      const refs = collectExprSources(
+        conjunct,
+        sources,
+        new Set<number>(),
+        execSubquery.resolveSourceCols,
+      );
       if (refs.size === 1) {
         const [srcIdx] = refs;
         if (srcIdx >= 0 && tableRefs[srcIdx]?.isInner) {
@@ -192,31 +256,59 @@ export function prepareSelectTuples(
   const isViewSource = (srcIdx: number): boolean => {
     if (prefilteredRows.has(srcIdx)) return false;
     const nameLower = tableRefs[srcIdx].name.toLowerCase();
-    return ctx.masterRows.some((r) => r.type === 'view' && r.name.toLowerCase() === nameLower);
+    return ctx.masterRows.some(
+      (r) => r.type === 'view' && r.name.toLowerCase() === nameLower,
+    );
   };
   const deferredViewPredicates: [number, Expr[]][] = [];
   const predicateCost = (e: Expr): number => {
     if (e.kind === 'isNull') return 0;
     if (e.kind === 'binary') {
       if (e.op === '=' || e.op === 'IS') return 0;
-      if (e.op === '!=' || e.op === '<>' || e.op === '<' || e.op === '<=' || e.op === '>' || e.op === '>=') return 1;
-      if (e.op === 'LIKE' || e.op === 'NOT LIKE' || e.op === 'GLOB' || e.op === 'NOT GLOB' || e.op === 'REGEXP' || e.op === 'NOT REGEXP') return 3;
+      if (
+        e.op === '!=' ||
+        e.op === '<>' ||
+        e.op === '<' ||
+        e.op === '<=' ||
+        e.op === '>' ||
+        e.op === '>='
+      )
+        return 1;
+      if (
+        e.op === 'LIKE' ||
+        e.op === 'NOT LIKE' ||
+        e.op === 'GLOB' ||
+        e.op === 'NOT GLOB' ||
+        e.op === 'REGEXP' ||
+        e.op === 'NOT REGEXP'
+      )
+        return 3;
       return 2;
     }
     if (e.kind === 'between' || e.kind === 'inList') return 1;
-    if (e.kind === 'inSubquery' || e.kind === 'exists' || e.kind === 'subquery') return 4;
+    if (e.kind === 'inSubquery' || e.kind === 'exists' || e.kind === 'subquery')
+      return 4;
     return 2;
   };
   const applySingleSourcePredicates = (
     srcIdx: number,
     rawRows: CellValue[][],
-    exprs: Expr[]
+    exprs: Expr[],
   ): CellValue[][] => {
     const singleSrc = [sources[srcIdx]];
     const orderedExprs =
-      exprs.length > 1 ? exprs.slice().sort((a, b) => predicateCost(a) - predicateCost(b)) : exprs;
+      exprs.length > 1
+        ? exprs.slice().sort((a, b) => predicateCost(a) - predicateCost(b))
+        : exprs;
     const predFns = orderedExprs.map((e) =>
-      compileTupleExpr(e, singleSrc, undefined, undefined, execSubquery, outerScope)
+      compileTupleExpr(
+        e,
+        singleSrc,
+        undefined,
+        undefined,
+        execSubquery,
+        outerScope,
+      ),
     );
     const filtered: CellValue[][] = [];
     const tmpTuple: RowTuple = [null];
@@ -354,8 +446,13 @@ export function prepareSelectTuples(
 
   const extractLiteralFilter = (
     srcIdx: number,
-    exprs: Expr[]
-  ): { colIdx: number; lookupSet: Set<CellValue>; allNonNegInts: boolean; intKeys: number[] } | null => {
+    exprs: Expr[],
+  ): {
+    colIdx: number;
+    lookupSet: Set<CellValue>;
+    allNonNegInts: boolean;
+    intKeys: number[];
+  } | null => {
     const singleSrc = [sources[srcIdx]];
     for (let i = 0; i < exprs.length; i++) {
       const e = exprs[i];
@@ -371,7 +468,12 @@ export function prepareSelectTuples(
           const v = evalExpr(e.left, {}, undefined, execSubquery);
           if (v !== null) literals = [v];
         }
-      } else if (e.kind === 'inList' && !e.negated && e.expr.kind === 'column' && e.list.length > 0) {
+      } else if (
+        e.kind === 'inList' &&
+        !e.negated &&
+        e.expr.kind === 'column' &&
+        e.list.length > 0
+      ) {
         if (e.list.every(isConstantExpr)) {
           colExpr = e.expr;
           literals = [];
@@ -383,7 +485,7 @@ export function prepareSelectTuples(
       }
       if (!colExpr || !literals || literals.length === 0) continue;
       const ref = resolveColumnRef(colExpr.table, colExpr.name, singleSrc);
-      if (!ref || ref.kind !== 'source') continue;
+      if (ref?.kind !== 'source') continue;
       const lookupSet = new Set<CellValue>();
       const intKeySet = new Set<number>();
       let allNonNegInts = true;
@@ -408,14 +510,21 @@ export function prepareSelectTuples(
           allNonNegInts = false;
         }
       }
-      const intKeys = allNonNegInts ? Array.from(intKeySet).sort((a, b) => a - b) : [];
+      const intKeys = allNonNegInts
+        ? Array.from(intKeySet).sort((a, b) => a - b)
+        : [];
       return { colIdx: ref.colIdx, lookupSet, allNonNegInts, intKeys };
     }
     return null;
   };
 
   // Fused B-Tree Scan or Cached Table Stream -> Single-Table GROUP BY / Aggregate / DISTINCT
-  if (stmt.from && stmt.joins.length === 0 && (needsAggregation || stmt.distinct) && !prefilteredRows.has(0)) {
+  if (
+    stmt.from &&
+    stmt.joins.length === 0 &&
+    (needsAggregation || stmt.distinct) &&
+    !prefilteredRows.has(0)
+  ) {
     const baseName = tableRefs[0].name;
     const baseKey = baseName.toLowerCase();
     const neededSet = neededColsBySource.get(0) ?? new Set<number>();
@@ -450,7 +559,7 @@ export function prepareSelectTuples(
           cols,
           splitAndConjuncts(stmt.where),
           sources,
-          execSubquery
+          execSubquery,
         );
         if (idxMatch) {
           const rowsRef = fullCached.rows;
@@ -461,9 +570,22 @@ export function prepareSelectTuples(
             const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
               for (let i = lo; i < hi; i++) onRow(rowsRef[rowIndices[i]]);
             };
-            return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+            return {
+              sources,
+              expandedItems,
+              needsAggregation,
+              tuples: [],
+              streamSingleTable,
+            };
           }
-          const whereFn = compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope);
+          const whereFn = compileTupleExpr(
+            stmt.where,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          );
           const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
             const tmpTuple: RowTuple = [null];
             for (let i = lo; i < hi; i++) {
@@ -472,11 +594,24 @@ export function prepareSelectTuples(
               if (isTruthy(whereFn(tmpTuple))) onRow(row);
             }
           };
-          return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+          return {
+            sources,
+            expandedItems,
+            needsAggregation,
+            tuples: [],
+            streamSingleTable,
+          };
         }
       }
       const whereFn = stmt.where
-        ? compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            stmt.where,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
       const rowsRef = cachedRows;
       const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
@@ -501,12 +636,18 @@ export function prepareSelectTuples(
           onRow(row);
         }
       };
-      return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+      return {
+        sources,
+        expandedItems,
+        needsAggregation,
+        tuples: [],
+        streamSingleTable,
+      };
     }
 
     if (!ctx.tableCache.has(baseKey) && !ctx.projectedTableCache.has(baseKey)) {
       const master = ctx.masterRows.find(
-        (r) => r.type === 'table' && r.name.toLowerCase() === baseKey
+        (r) => r.type === 'table' && r.name.toLowerCase() === baseKey,
       );
       if (master && master.rootpage > 0) {
         const colInfos = ctx.getTableColumns(master.name);
@@ -525,17 +666,30 @@ export function prepareSelectTuples(
           }
         }
         const extFilters = externalKeyFilters?.get(0);
-        let primaryFilter: { colIdx: number; allowedKeys: Set<CellValue> } | undefined =
+        let primaryFilter:
+          | { colIdx: number; allowedKeys: Set<CellValue> }
+          | undefined =
           extFilters && extFilters.length > 0 ? extFilters[0] : undefined;
-        const extraFilters = extFilters && extFilters.length > 1 ? extFilters.slice(1) : undefined;
+        const extraFilters =
+          extFilters && extFilters.length > 1 ? extFilters.slice(1) : undefined;
         if (!primaryFilter && stmt.where) {
           const litFlt = extractLiteralFilter(0, splitAndConjuncts(stmt.where));
           if (litFlt) {
-            primaryFilter = { colIdx: litFlt.colIdx, allowedKeys: litFlt.lookupSet };
+            primaryFilter = {
+              colIdx: litFlt.colIdx,
+              allowedKeys: litFlt.lookupSet,
+            };
           }
         }
         const whereFn = stmt.where
-          ? compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery, outerScope)
+          ? compileTupleExpr(
+              stmt.where,
+              sources,
+              undefined,
+              undefined,
+              execSubquery,
+              outerScope,
+            )
           : null;
 
         const streamSingleTable = (onRow: (row: CellValue[]) => void) => {
@@ -549,7 +703,12 @@ export function prepareSelectTuples(
             (row) => {
               if (extraFilters) {
                 for (let f = 0; f < extraFilters.length; f++) {
-                  if (!extraFilters[f].allowedKeys.has(row[extraFilters[f].colIdx])) return;
+                  if (
+                    !extraFilters[f].allowedKeys.has(
+                      row[extraFilters[f].colIdx],
+                    )
+                  )
+                    return;
                 }
               }
               if (whereFn) {
@@ -561,11 +720,17 @@ export function prepareSelectTuples(
             colMask,
             maxNeededCol,
             primaryFilter ? primaryFilter.colIdx : -1,
-            primaryFilter ? primaryFilter.allowedKeys : undefined
+            primaryFilter ? primaryFilter.allowedKeys : undefined,
           );
         };
 
-        return { sources, expandedItems, needsAggregation, tuples: [], streamSingleTable };
+        return {
+          sources,
+          expandedItems,
+          needsAggregation,
+          tuples: [],
+          streamSingleTable,
+        };
       }
     }
   }
@@ -596,7 +761,7 @@ export function prepareSelectTuples(
     let totalSourceRows = 0;
     if (!ctx.tableCache.has(srcKey) && !ctx.projectedTableCache.has(srcKey)) {
       const master = ctx.masterRows.find(
-        (r) => r.type === 'table' && r.name.toLowerCase() === srcKey
+        (r) => r.type === 'table' && r.name.toLowerCase() === srcKey,
       );
       if (master && master.rootpage > 0) {
         const litFlt = extractLiteralFilter(srcIdx, exprs);
@@ -630,14 +795,19 @@ export function prepareSelectTuples(
               colCount,
               rowidAliasIdx,
               colMask,
-              maxNeededCol
+              maxNeededCol,
             );
-            totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
+            totalSourceRows = ctx.getCachedRowCount(
+              master.name,
+              master.rootpage,
+            );
           } else {
             let indexedRows: CellValue[][] | null = null;
             if (litFlt.lookupSet.size > 0 && litFlt.lookupSet.size <= 64) {
               const colName = sources[srcIdx].columns[litFlt.colIdx];
-              const idxRoot = colName ? ctx.getIndexRootPage(master.name, colName) : null;
+              const idxRoot = colName
+                ? ctx.getIndexRootPage(master.name, colName)
+                : null;
               if (idxRoot !== null) {
                 const rowidSet = new Set<number>();
                 let overflowed = false;
@@ -647,7 +817,7 @@ export function prepareSelectTuples(
                     ctx.header,
                     idxRoot,
                     keyVal,
-                    5000
+                    5000,
                   );
                   if (ids === null) {
                     overflowed = true;
@@ -671,14 +841,17 @@ export function prepareSelectTuples(
                     colCount,
                     rowidAliasIdx,
                     colMask,
-                    maxNeededCol
+                    maxNeededCol,
                   );
                 }
               }
             }
             if (indexedRows !== null) {
               rawRows = indexedRows;
-              totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
+              totalSourceRows = ctx.getCachedRowCount(
+                master.name,
+                master.rootpage,
+              );
             } else {
               rawRows = readTableRowsFiltered(
                 ctx.rawBytes,
@@ -689,9 +862,12 @@ export function prepareSelectTuples(
                 litFlt.colIdx,
                 litFlt.lookupSet,
                 colMask,
-                maxNeededCol
+                maxNeededCol,
               );
-              totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
+              totalSourceRows = ctx.getCachedRowCount(
+                master.name,
+                master.rootpage,
+              );
             }
           }
         } else {
@@ -699,18 +875,28 @@ export function prepareSelectTuples(
           const singleSrc = [sources[srcIdx]];
           const rangeMap = new Map<
             number,
-            { minVal: CellValue | null; minInc: boolean; maxVal: CellValue | null; maxInc: boolean }
+            {
+              minVal: CellValue | null;
+              minInc: boolean;
+              maxVal: CellValue | null;
+              maxInc: boolean;
+            }
           >();
           const updateBound = (
             colIdx: number,
             isMin: boolean,
             val: CellValue,
-            inc: boolean
+            inc: boolean,
           ) => {
             if (val === null) return;
             let entry = rangeMap.get(colIdx);
             if (!entry) {
-              entry = { minVal: null, minInc: true, maxVal: null, maxInc: true };
+              entry = {
+                minVal: null,
+                minInc: true,
+                maxVal: null,
+                maxInc: true,
+              };
               rangeMap.set(colIdx, entry);
             }
             if (isMin) {
@@ -743,7 +929,11 @@ export function prepareSelectTuples(
               isConstantExpr(e.low) &&
               isConstantExpr(e.high)
             ) {
-              const ref = resolveColumnRef(e.expr.table, e.expr.name, singleSrc);
+              const ref = resolveColumnRef(
+                e.expr.table,
+                e.expr.name,
+                singleSrc,
+              );
               if (ref && ref.kind === 'source') {
                 const lo = evalExpr(e.low, {}, undefined, execSubquery);
                 const hi = evalExpr(e.high, {}, undefined, execSubquery);
@@ -755,7 +945,11 @@ export function prepareSelectTuples(
               (e.op === '>' || e.op === '>=' || e.op === '<' || e.op === '<=')
             ) {
               if (e.left.kind === 'column' && isConstantExpr(e.right)) {
-                const ref = resolveColumnRef(e.left.table, e.left.name, singleSrc);
+                const ref = resolveColumnRef(
+                  e.left.table,
+                  e.left.name,
+                  singleSrc,
+                );
                 if (ref && ref.kind === 'source') {
                   const v = evalExpr(e.right, {}, undefined, execSubquery);
                   if (v !== null) {
@@ -763,12 +957,16 @@ export function prepareSelectTuples(
                       ref.colIdx,
                       e.op === '>' || e.op === '>=',
                       v,
-                      e.op === '>=' || e.op === '<='
+                      e.op === '>=' || e.op === '<=',
                     );
                   }
                 }
               } else if (e.right.kind === 'column' && isConstantExpr(e.left)) {
-                const ref = resolveColumnRef(e.right.table, e.right.name, singleSrc);
+                const ref = resolveColumnRef(
+                  e.right.table,
+                  e.right.name,
+                  singleSrc,
+                );
                 if (ref && ref.kind === 'source') {
                   const v = evalExpr(e.left, {}, undefined, execSubquery);
                   if (v !== null) {
@@ -776,7 +974,7 @@ export function prepareSelectTuples(
                       ref.colIdx,
                       e.op === '<' || e.op === '<=',
                       v,
-                      e.op === '<=' || e.op === '>='
+                      e.op === '<=' || e.op === '>=',
                     );
                   }
                 }
@@ -801,7 +999,8 @@ export function prepareSelectTuples(
               }
             }
 
-            const pkRange = rowidAliasIdx >= 0 ? rangeMap.get(rowidAliasIdx) : undefined;
+            const pkRange =
+              rowidAliasIdx >= 0 ? rangeMap.get(rowidAliasIdx) : undefined;
             if (
               pkRange &&
               (pkRange.minVal === null || typeof pkRange.minVal === 'number') &&
@@ -830,18 +1029,23 @@ export function prepareSelectTuples(
                 rowidAliasIdx,
                 colMask,
                 maxNeededCol,
-                10000
+                10000,
               );
               if (rangeRows !== null) {
                 rawRows = rangeRows;
-                totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
+                totalSourceRows = ctx.getCachedRowCount(
+                  master.name,
+                  master.rootpage,
+                );
               }
             }
 
             if (rawRows === null) {
               for (const [rColIdx, rBounds] of rangeMap) {
                 const colName = sources[srcIdx].columns[rColIdx];
-                const idxRoot = colName ? ctx.getIndexRootPage(master.name, colName) : null;
+                const idxRoot = colName
+                  ? ctx.getIndexRootPage(master.name, colName)
+                  : null;
                 if (idxRoot === null) continue;
                 const ids = findRowidsByIndexRange(
                   ctx.rawBytes,
@@ -851,10 +1055,12 @@ export function prepareSelectTuples(
                   rBounds.minInc,
                   rBounds.maxVal,
                   rBounds.maxInc,
-                  5000
+                  5000,
                 );
                 if (ids !== null) {
-                  const uniqueIds = Array.from(new Set(ids)).sort((a, b) => a - b);
+                  const uniqueIds = Array.from(new Set(ids)).sort(
+                    (a, b) => a - b,
+                  );
                   rawRows = findRowsByRowids(
                     ctx.rawBytes,
                     ctx.header,
@@ -863,9 +1069,12 @@ export function prepareSelectTuples(
                     colCount,
                     rowidAliasIdx,
                     colMask,
-                    maxNeededCol
+                    maxNeededCol,
                   );
-                  totalSourceRows = ctx.getCachedRowCount(master.name, master.rootpage);
+                  totalSourceRows = ctx.getCachedRowCount(
+                    master.name,
+                    master.rootpage,
+                  );
                   break;
                 }
               }
@@ -911,7 +1120,7 @@ export function prepareSelectTuples(
           cols,
           exprs,
           [sources[srcIdx]],
-          execSubquery
+          execSubquery,
         );
         if (idxMatch) {
           const count = Math.max(0, idxMatch.hi - idxMatch.lo);
@@ -933,7 +1142,9 @@ export function prepareSelectTuples(
       rawRows = ctx.readTableRowsForQuery(srcName, neededSet);
       totalSourceRows = rawRows.length;
     }
-    const filtered = indexCoveredAll ? rawRows : applySingleSourcePredicates(srcIdx, rawRows, exprs);
+    const filtered = indexCoveredAll
+      ? rawRows
+      : applySingleSourcePredicates(srcIdx, rawRows, exprs);
     prefilteredRows.set(srcIdx, filtered);
     if (filtered.length < totalSourceRows * 0.5) {
       prefilteredSelective.add(srcIdx);
@@ -964,7 +1175,8 @@ export function prepareSelectTuples(
       const prefixSources = sources.slice(0, rightSrcIdx + 1);
       const leftRef = resolveColumnRef(left.table, left.name, prefixSources);
       const rightRef = resolveColumnRef(right.table, right.name, prefixSources);
-      if (!leftRef || leftRef.kind !== 'source' || !rightRef || rightRef.kind !== 'source') continue;
+      if (leftRef?.kind !== 'source' || !rightRef || rightRef.kind !== 'source')
+        continue;
 
       let filteredSide: { srcIdx: number; colIdx: number } | null = null;
       let targetSide: { srcIdx: number; colIdx: number } | null = null;
@@ -1025,7 +1237,12 @@ export function prepareSelectTuples(
       }
       let rawRows: CellValue[][] | null = null;
       if (combinedFilters.length > 0) {
-        rawRows = readViewFiltered(ctx, tableRefs[srcIdx].name, combinedFilters, execSubquery);
+        rawRows = readViewFiltered(
+          ctx,
+          tableRefs[srcIdx].name,
+          combinedFilters,
+          execSubquery,
+        );
       }
       if (rawRows === null) {
         rawRows = ctx.readTableData(tableRefs[srcIdx].name).rows;
@@ -1047,13 +1264,19 @@ export function prepareSelectTuples(
     if (filters && filters.length > 0) {
       const srcName = tableRefs[srcIdx].name;
       const srcKey = srcName.toLowerCase();
-      const viewFiltered = readViewFiltered(ctx, srcName, filters, execSubquery, neededSet);
+      const viewFiltered = readViewFiltered(
+        ctx,
+        srcName,
+        filters,
+        execSubquery,
+        neededSet,
+      );
       if (viewFiltered !== null) {
         return { rows: viewFiltered };
       }
       if (!ctx.tableCache.has(srcKey)) {
         const master = ctx.masterRows.find(
-          (r) => r.type === 'table' && r.name.toLowerCase() === srcKey
+          (r) => r.type === 'table' && r.name.toLowerCase() === srcKey,
         );
         if (master && master.rootpage > 0) {
           const colInfos = ctx.getTableColumns(master.name);
@@ -1078,11 +1301,16 @@ export function prepareSelectTuples(
               const intKeys = new Set<number>();
               let allInts = true;
               for (const v of f0.allowedKeys) {
-                if (typeof v === 'number' && v >= 0 && Number.isSafeInteger(v)) {
+                if (
+                  typeof v === 'number' &&
+                  v >= 0 &&
+                  Number.isSafeInteger(v)
+                ) {
                   intKeys.add(v);
                 } else if (typeof v === 'string') {
                   const n = Number(v);
-                  if (v.trim() !== '' && n >= 0 && Number.isSafeInteger(n)) intKeys.add(n);
+                  if (v.trim() !== '' && n >= 0 && Number.isSafeInteger(n))
+                    intKeys.add(n);
                   else {
                     allInts = false;
                     break;
@@ -1101,7 +1329,7 @@ export function prepareSelectTuples(
                   colCount,
                   rowidAliasIdx,
                   colMask,
-                  maxNeededCol
+                  maxNeededCol,
                 );
               }
             } else {
@@ -1110,7 +1338,13 @@ export function prepareSelectTuples(
                 const rowidSet = new Set<number>();
                 let overflowed = false;
                 for (const v of f0.allowedKeys) {
-                  const ids = findRowidsByIndexKey(ctx.rawBytes, ctx.header, idxRoot, v, 5000);
+                  const ids = findRowidsByIndexKey(
+                    ctx.rawBytes,
+                    ctx.header,
+                    idxRoot,
+                    v,
+                    5000,
+                  );
                   if (ids === null) {
                     overflowed = true;
                     break;
@@ -1130,7 +1364,7 @@ export function prepareSelectTuples(
                     colCount,
                     rowidAliasIdx,
                     colMask,
-                    maxNeededCol
+                    maxNeededCol,
                   );
                 }
               }
@@ -1146,7 +1380,7 @@ export function prepareSelectTuples(
               f0.colIdx,
               f0.allowedKeys,
               colMask,
-              maxNeededCol
+              maxNeededCol,
             );
           }
           return {
@@ -1170,7 +1404,14 @@ export function prepareSelectTuples(
       const emptyTuple: RowTuple = [];
       let pass = true;
       for (let p = 0; p < residualWhere.length; p++) {
-        const predFn = compileTupleExpr(residualWhere[p], sources, undefined, undefined, execSubquery, outerScope);
+        const predFn = compileTupleExpr(
+          residualWhere[p],
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        );
         if (!isTruthy(predFn(emptyTuple))) {
           pass = false;
           break;
@@ -1195,8 +1436,16 @@ export function prepareSelectTuples(
         jOn.left.kind === 'column' &&
         jOn.right.kind === 'column'
       ) {
-        const leftRef = resolveColumnRef(jOn.left.table, jOn.left.name, sources);
-        const rightRef = resolveColumnRef(jOn.right.table, jOn.right.name, sources);
+        const leftRef = resolveColumnRef(
+          jOn.left.table,
+          jOn.left.name,
+          sources,
+        );
+        const rightRef = resolveColumnRef(
+          jOn.right.table,
+          jOn.right.name,
+          sources,
+        );
         let col0 = -1;
         let col1 = -1;
         if (leftRef?.kind === 'source' && rightRef?.kind === 'source') {
@@ -1211,24 +1460,31 @@ export function prepareSelectTuples(
         if (col0 >= 0 && col1 >= 0) {
           const baseName = tableRefs[0].name;
           const baseKey = baseName.toLowerCase();
-          if (!ctx.tableCache.has(baseKey) && !ctx.projectedTableCache.has(baseKey)) {
+          if (
+            !ctx.tableCache.has(baseKey) &&
+            !ctx.projectedTableCache.has(baseKey)
+          ) {
             const master0 = ctx.masterRows.find(
-              (r) => r.type === 'table' && r.name.toLowerCase() === baseKey
+              (r) => r.type === 'table' && r.name.toLowerCase() === baseKey,
             );
             if (master0 && master0.rootpage > 0) {
-              const est0 = ctx.getCachedRowCount(master0.name, master0.rootpage);
+              const est0 = ctx.getCachedRowCount(
+                master0.name,
+                master0.rootpage,
+              );
               let est1 = Infinity;
               const pre1 = prefilteredRows.get(1);
               if (pre1) {
                 est1 = pre1.length;
               } else {
                 const key1 = tableRefs[1].name.toLowerCase();
-                const c1 = ctx.tableCache.get(key1) ?? ctx.projectedTableCache.get(key1);
+                const c1 =
+                  ctx.tableCache.get(key1) ?? ctx.projectedTableCache.get(key1);
                 if (c1) {
                   est1 = c1.rows.length;
                 } else {
                   const m1 = ctx.masterRows.find(
-                    (r) => r.type === 'table' && r.name.toLowerCase() === key1
+                    (r) => r.type === 'table' && r.name.toLowerCase() === key1,
                   );
                   if (m1 && m1.rootpage > 0) {
                     est1 = ctx.getCachedRowCount(m1.name, m1.rootpage);
@@ -1277,13 +1533,19 @@ export function prepareSelectTuples(
                 }
 
                 if (uniqueRight.size === 0) {
-                  return { sources, expandedItems, needsAggregation, tuples: [] };
+                  return {
+                    sources,
+                    expandedItems,
+                    needsAggregation,
+                    tuples: [],
+                  };
                 }
 
                 const colInfos0 = ctx.getTableColumns(master0.name);
                 const colCount0 = colInfos0.length;
                 const rowidAliasIdx0 = getRowidAliasIndex(colInfos0);
-                const neededSet0 = neededColsBySource.get(0) ?? new Set<number>();
+                const neededSet0 =
+                  neededColsBySource.get(0) ?? new Set<number>();
                 let colMask0: Uint8Array | undefined;
                 let maxNeededCol0: number | undefined;
                 if (colCount0 > 0 && neededSet0.size < colCount0) {
@@ -1298,14 +1560,25 @@ export function prepareSelectTuples(
                 }
 
                 const flts0 = sourceKeyFilters.get(0);
-                const primaryFCol0 = flts0 && flts0.length > 0 ? flts0[0].colIdx : col0;
+                const primaryFCol0 =
+                  flts0 && flts0.length > 0 ? flts0[0].colIdx : col0;
                 const primaryFSet0: { has(v: CellValue): boolean } =
-                  flts0 && flts0.length > 0 ? flts0[0].allowedKeys : uniqueRight;
-                const extraFlts0 = flts0 && flts0.length > 1 ? flts0.slice(1) : undefined;
+                  flts0 && flts0.length > 0
+                    ? flts0[0].allowedKeys
+                    : uniqueRight;
+                const extraFlts0 =
+                  flts0 && flts0.length > 1 ? flts0.slice(1) : undefined;
                 const resPredFns =
                   residualWhere.length > 0
                     ? residualWhere.map((e) =>
-                        compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+                        compileTupleExpr(
+                          e,
+                          sources,
+                          undefined,
+                          undefined,
+                          execSubquery,
+                          outerScope,
+                        ),
                       )
                     : null;
                 const mRight = multiRight;
@@ -1321,7 +1594,12 @@ export function prepareSelectTuples(
                     (rowBuf) => {
                       if (extraFlts0) {
                         for (let f = 0; f < extraFlts0.length; f++) {
-                          if (!extraFlts0[f].allowedKeys.has(rowBuf[extraFlts0[f].colIdx])) return;
+                          if (
+                            !extraFlts0[f].allowedKeys.has(
+                              rowBuf[extraFlts0[f].colIdx],
+                            )
+                          )
+                            return;
                         }
                       }
                       const k = rowBuf[col0];
@@ -1374,11 +1652,17 @@ export function prepareSelectTuples(
                     maxNeededCol0,
                     primaryFCol0,
                     primaryFSet0,
-                    false
+                    false,
                   );
                 };
 
-                return { sources, expandedItems, needsAggregation, tuples: [], streamTuples };
+                return {
+                  sources,
+                  expandedItems,
+                  needsAggregation,
+                  tuples: [],
+                  streamTuples,
+                };
               }
             }
           }
@@ -1418,7 +1702,14 @@ export function prepareSelectTuples(
       let rowsOut = baseRows;
       if (residualWhere.length > 0 && rowsOut.length > 0) {
         const predFns = residualWhere.map((e) =>
-          compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+          compileTupleExpr(
+            e,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          ),
         );
         const filtered: CellValue[][] = [];
         const tmpTuple: RowTuple = [null];
@@ -1435,7 +1726,13 @@ export function prepareSelectTuples(
         }
         rowsOut = filtered;
       }
-      return { sources, expandedItems, needsAggregation, tuples: [], singleTableRows: rowsOut };
+      return {
+        sources,
+        expandedItems,
+        needsAggregation,
+        tuples: [],
+        singleTableRows: rowsOut,
+      };
     }
 
     const totalSources = sources.length;
@@ -1466,7 +1763,14 @@ export function prepareSelectTuples(
         let streamTuples = joinRes.streamTuples;
         if (residualWhere.length > 0) {
           const predFns = residualWhere.map((e) =>
-            compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+            compileTupleExpr(
+              e,
+              sources,
+              undefined,
+              undefined,
+              execSubquery,
+              outerScope,
+            ),
           );
           const rawStream = streamTuples;
           streamTuples = (onTuple) => {
@@ -1478,7 +1782,13 @@ export function prepareSelectTuples(
             });
           };
         }
-        return { sources, expandedItems, needsAggregation, tuples: [], streamTuples };
+        return {
+          sources,
+          expandedItems,
+          needsAggregation,
+          tuples: [],
+          streamTuples,
+        };
       }
       tuples = joinRes.tuples;
     } else {
@@ -1487,7 +1797,14 @@ export function prepareSelectTuples(
 
     if (residualWhere.length > 0 && tuples.length > 0) {
       const predFns = residualWhere.map((e) =>
-        compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+        compileTupleExpr(
+          e,
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        ),
       );
       const filtered: RowTuple[] = [];
       for (let i = 0; i < tuples.length; i++) {

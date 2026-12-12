@@ -1,14 +1,16 @@
-import { describe, expect, test } from 'bun:test';
 import { Database as NativeSqlite } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import { Database } from '../src/lib/sqlite/engine/database';
 
 function verifyWithNative(
   bytes: Uint8Array,
-  check: (nativeDb: NativeSqlite) => void
+  check: (nativeDb: NativeSqlite) => void,
 ): void {
   const nativeDb = NativeSqlite.deserialize(bytes);
   try {
-    const ic = nativeDb.query('PRAGMA integrity_check').all() as { integrity_check: string }[];
+    const ic = nativeDb.query('PRAGMA integrity_check').all() as {
+      integrity_check: string;
+    }[];
     expect(ic).toEqual([{ integrity_check: 'ok' }]);
     check(nativeDb);
   } finally {
@@ -41,10 +43,15 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       END;
     `);
 
-    const insBig = src.prepare('INSERT INTO big_untouched (code, payload) VALUES (?, ?)');
+    const insBig = src.prepare(
+      'INSERT INTO big_untouched (code, payload) VALUES (?, ?)',
+    );
     src.transaction(() => {
       for (let i = 1; i <= 400; i++) {
-        insBig.run(`CODE-${String(i).padStart(4, '0')}`, `payload-row-${i}-${'x'.repeat(30)}`);
+        insBig.run(
+          `CODE-${String(i).padStart(4, '0')}`,
+          `payload-row-${i}-${'x'.repeat(30)}`,
+        );
       }
     })();
     // Delete top row so sqlite_sequence (400) > max existing rowid (399)
@@ -54,8 +61,16 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const longTextB = 'B'.repeat(9500);
     const longBlob = new Uint8Array(10000);
     for (let i = 0; i < longBlob.length; i++) longBlob[i] = i & 0xff;
-    src.prepare('INSERT INTO overflow_untouched (id, big_text, big_blob) VALUES (?, ?, ?)').run(1, longTextA, longBlob);
-    src.prepare('INSERT INTO overflow_untouched (id, big_text, big_blob) VALUES (?, ?, ?)').run(2, longTextB, new Uint8Array([1, 2, 3]));
+    src
+      .prepare(
+        'INSERT INTO overflow_untouched (id, big_text, big_blob) VALUES (?, ?, ?)',
+      )
+      .run(1, longTextA, longBlob);
+    src
+      .prepare(
+        'INSERT INTO overflow_untouched (id, big_text, big_blob) VALUES (?, ?, ?)',
+      )
+      .run(2, longTextB, new Uint8Array([1, 2, 3]));
 
     src.exec(`
       INSERT INTO small_editable (name, val) VALUES ('alpha', 10), ('beta', 20);
@@ -83,17 +98,29 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.tableCache.has('overflow_untouched')).toBe(false);
     expect(db.tablePageLayouts.has('big_untouched')).toBe(true);
     expect(db.tablePageLayouts.has('overflow_untouched')).toBe(true);
-    expect(db.tablePageLayouts.get('overflow_untouched')!.hasOverflow).toBe(true);
+    expect(db.tablePageLayouts.get('overflow_untouched')!.hasOverflow).toBe(
+      true,
+    );
 
     verifyWithNative(export1, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM big_untouched').get()).toEqual({ c: 399 });
-      expect(nativeDb.query("SELECT code FROM big_untouched WHERE code = 'CODE-0250'").get()).toEqual({
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM big_untouched').get(),
+      ).toEqual({ c: 399 });
+      expect(
+        nativeDb
+          .query("SELECT code FROM big_untouched WHERE code = 'CODE-0250'")
+          .get(),
+      ).toEqual({
         code: 'CODE-0250',
       });
-      const seq = nativeDb.query("SELECT seq FROM sqlite_sequence WHERE name = 'big_untouched'").get() as { seq: number };
+      const seq = nativeDb
+        .query("SELECT seq FROM sqlite_sequence WHERE name = 'big_untouched'")
+        .get() as { seq: number };
       expect(seq.seq).toBe(400);
 
-      const ov1 = nativeDb.query('SELECT big_text, big_blob FROM overflow_untouched WHERE id = 1').get() as {
+      const ov1 = nativeDb
+        .query('SELECT big_text, big_blob FROM overflow_untouched WHERE id = 1')
+        .get() as {
         big_text: string;
         big_blob: Uint8Array;
       };
@@ -101,15 +128,23 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       expect(ov1.big_blob.byteLength).toBe(10000);
       expect(ov1.big_blob[9999]).toBe(9999 & 0xff);
 
-      const ov2 = nativeDb.query('SELECT big_text FROM overflow_untouched WHERE id = 2').get() as { big_text: string };
+      const ov2 = nativeDb
+        .query('SELECT big_text FROM overflow_untouched WHERE id = 2')
+        .get() as { big_text: string };
       expect(ov2.big_text).toBe(longTextB);
 
-      expect(nativeDb.query('SELECT name, val FROM small_editable ORDER BY id').all()).toEqual([
+      expect(
+        nativeDb
+          .query('SELECT name, val FROM small_editable ORDER BY id')
+          .all(),
+      ).toEqual([
         { name: 'alpha', val: 10 },
         { name: 'beta', val: 20 },
         { name: 'gamma', val: 30 },
       ]);
-      expect(nativeDb.query('SELECT cnt FROM v_summary').get()).toEqual({ cnt: 399 });
+      expect(nativeDb.query('SELECT cnt FROM v_summary').get()).toEqual({
+        cnt: 399,
+      });
     });
 
     // 2nd edit + serialize: uses copyContiguousBTree fast path!
@@ -119,16 +154,30 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.tableCache.has('overflow_untouched')).toBe(false);
 
     verifyWithNative(export2, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM big_untouched').get()).toEqual({ c: 399 });
-      expect(nativeDb.query('SELECT val FROM small_editable WHERE name = \'beta\'').get()).toEqual({ val: 99 });
-      const ov1 = nativeDb.query('SELECT length(big_text) AS len FROM overflow_untouched WHERE id = 1').get();
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM big_untouched').get(),
+      ).toEqual({ c: 399 });
+      expect(
+        nativeDb
+          .query("SELECT val FROM small_editable WHERE name = 'beta'")
+          .get(),
+      ).toEqual({ val: 99 });
+      const ov1 = nativeDb
+        .query(
+          'SELECT length(big_text) AS len FROM overflow_untouched WHERE id = 1',
+        )
+        .get();
       expect(ov1).toEqual({ len: 12000 });
     });
 
     // Lazy read on untouched table AFTER rootpages shifted during serialize() must still work
-    const lazyRes = db.execRaw('SELECT COUNT(*), MIN(id), MAX(id) FROM big_untouched');
+    const lazyRes = db.execRaw(
+      'SELECT COUNT(*), MIN(id), MAX(id) FROM big_untouched',
+    );
     expect(lazyRes[0].values).toEqual([[399, 1, 399]]);
-    const lazyOv = db.execRaw('SELECT LENGTH(big_text) FROM overflow_untouched WHERE id = 1');
+    const lazyOv = db.execRaw(
+      'SELECT LENGTH(big_text) FROM overflow_untouched WHERE id = 1',
+    );
     expect(lazyOv[0].values).toEqual([[12000]]);
   });
 
@@ -143,10 +192,15 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
       CREATE TABLE other_tbl (id INTEGER PRIMARY KEY, v TEXT);
     `);
 
-    const ins = db.prepare('INSERT INTO indexed_items (id, uniq_key, note) VALUES (?, ?, ?)');
+    const ins = db.prepare(
+      'INSERT INTO indexed_items (id, uniq_key, note) VALUES (?, ?, ?)',
+    );
     for (let i = 1; i <= 350; i++) {
       // Include a few >1200-byte UNIQUE keys to trigger Index B-tree overflow pages
-      const key = i % 100 === 0 ? `LONGKEY-${i}-${'K'.repeat(1300)}` : `key-${String(i).padStart(4, '0')}`;
+      const key =
+        i % 100 === 0
+          ? `LONGKEY-${i}-${'K'.repeat(1300)}`
+          : `key-${String(i).padStart(4, '0')}`;
       ins.run(i, key, `note-${i}`);
     }
     db.exec(`INSERT INTO other_tbl VALUES (1, 'one')`);
@@ -154,8 +208,12 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     // 1st serialize builds multi-page Index B-Tree (0x02 + 0x0a + overflow)
     const b1 = db.serialize();
     verifyWithNative(b1, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM indexed_items').get()).toEqual({ c: 350 });
-      const hit = nativeDb.query("SELECT id FROM indexed_items WHERE uniq_key = 'key-0250'").get();
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM indexed_items').get(),
+      ).toEqual({ c: 350 });
+      const hit = nativeDb
+        .query("SELECT id FROM indexed_items WHERE uniq_key = 'key-0250'")
+        .get();
       expect(hit).toEqual({ id: 250 });
     });
 
@@ -163,10 +221,16 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec(`INSERT INTO other_tbl VALUES (2, 'two')`);
     const b2 = db.serialize();
     verifyWithNative(b2, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM indexed_items').get()).toEqual({ c: 350 });
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM other_tbl').get()).toEqual({ c: 2 });
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM indexed_items').get(),
+      ).toEqual({ c: 350 });
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM other_tbl').get(),
+      ).toEqual({ c: 2 });
       const longHit = nativeDb
-        .query(`SELECT id FROM indexed_items WHERE uniq_key = 'LONGKEY-200-${'K'.repeat(1300)}'`)
+        .query(
+          `SELECT id FROM indexed_items WHERE uniq_key = 'LONGKEY-200-${'K'.repeat(1300)}'`,
+        )
         .get();
       expect(longHit).toEqual({ id: 200 });
     });
@@ -197,13 +261,17 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec(`INSERT INTO a VALUES (2, 'midtx')`);
     const midBytes = db.serialize();
     verifyWithNative(midBytes, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM a').get()).toEqual({ c: 2 });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM a').get()).toEqual({
+        c: 2,
+      });
     });
     db.exec('ROLLBACK');
     expect(db.isDirty).toBe(false);
     const afterRollback = db.serialize();
     verifyWithNative(afterRollback, (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM a').get()).toEqual({ c: 1 });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM a').get()).toEqual({
+        c: 1,
+      });
     });
 
     // Nested SAVEPOINT: mutate a, savepoint sp1, mutate b, rollback to sp1, commit
@@ -225,7 +293,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
         { id: 1, v: 'a1' },
         { id: 2, v: 'kept' },
       ]);
-      expect(nativeDb.query('SELECT id, v FROM b ORDER BY id').all()).toEqual([{ id: 1, v: 'b1' }]);
+      expect(nativeDb.query('SELECT id, v FROM b ORDER BY id').all()).toEqual([
+        { id: 1, v: 'b1' },
+      ]);
     });
   });
 
@@ -244,8 +314,12 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.isDirty).toBe(true);
     const withPragmas = db.serialize();
     verifyWithNative(withPragmas, (nativeDb) => {
-      expect(nativeDb.query('PRAGMA user_version').get()).toEqual({ user_version: 42 });
-      expect(nativeDb.query('PRAGMA application_id').get()).toEqual({ application_id: 12345 });
+      expect(nativeDb.query('PRAGMA user_version').get()).toEqual({
+        user_version: 42,
+      });
+      expect(nativeDb.query('PRAGMA application_id').get()).toEqual({
+        application_id: 12345,
+      });
     });
 
     // ALTER TABLE operations + DROP TABLE
@@ -257,12 +331,18 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
 
     const afterDdl = db.serialize();
     verifyWithNative(afterDdl, (nativeDb) => {
-      expect(nativeDb.query('SELECT id, name, score FROM t1_renamed ORDER BY id').all()).toEqual([
+      expect(
+        nativeDb
+          .query('SELECT id, name, score FROM t1_renamed ORDER BY id')
+          .all(),
+      ).toEqual([
         { id: 1, name: 'one', score: 7 },
         { id: 2, name: 'two', score: 7 },
       ]);
       const tables = nativeDb
-        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
         .all();
       expect(tables).toEqual([{ name: 't1_renamed' }]);
     });
@@ -270,7 +350,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     // VACUUM forces full rebuild and passes integrity_check
     db.exec('VACUUM');
     verifyWithNative(db.serialize(), (nativeDb) => {
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM t1_renamed').get()).toEqual({ c: 2 });
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM t1_renamed').get(),
+      ).toEqual({ c: 2 });
     });
   });
 
@@ -293,7 +375,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.header.pageSize).toBe(4096);
 
     verifyWithNative(exported, (nativeDb) => {
-      expect(nativeDb.query('PRAGMA page_size').get()).toEqual({ page_size: 4096 });
+      expect(nativeDb.query('PRAGMA page_size').get()).toEqual({
+        page_size: 4096,
+      });
       expect(nativeDb.query('SELECT id, v FROM t1 ORDER BY id').all()).toEqual([
         { id: 1, v: 'hello' },
         { id: 2, v: 'world' },
@@ -340,24 +424,54 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
 
     const b1 = db.serialize();
     verifyWithNative(b1, (nativeDb) => {
-      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 1').get()).toEqual({ qty: 3 });
-      expect(nativeDb.query("SELECT tag FROM text_pk WHERE code = 'C2'").get()).toEqual({ tag: 't2' });
-      expect(nativeDb.query("SELECT id FROM multi_uniq WHERE a = 'k' AND b = 1").get()).toEqual({ id: 2 });
-      expect(nativeDb.query('SELECT val FROM desc_pk WHERE id = 2').get()).toEqual({ val: 'second' });
+      expect(
+        nativeDb
+          .query(
+            'SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 1',
+          )
+          .get(),
+      ).toEqual({ qty: 3 });
+      expect(
+        nativeDb.query("SELECT tag FROM text_pk WHERE code = 'C2'").get(),
+      ).toEqual({ tag: 't2' });
+      expect(
+        nativeDb
+          .query("SELECT id FROM multi_uniq WHERE a = 'k' AND b = 1")
+          .get(),
+      ).toEqual({ id: 2 });
+      expect(
+        nativeDb.query('SELECT val FROM desc_pk WHERE id = 2').get(),
+      ).toEqual({ val: 'second' });
     });
 
     // Mutate only comp_pk, then mutate only sibling to verify both rebuild and contiguous reuse
-    db.exec('UPDATE comp_pk SET qty = 99 WHERE order_id = 10 AND product_id = 2');
+    db.exec(
+      'UPDATE comp_pk SET qty = 99 WHERE order_id = 10 AND product_id = 2',
+    );
     const b2 = db.serialize();
     verifyWithNative(b2, (nativeDb) => {
-      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2').get()).toEqual({ qty: 99 });
+      expect(
+        nativeDb
+          .query(
+            'SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2',
+          )
+          .get(),
+      ).toEqual({ qty: 99 });
     });
 
     db.exec("UPDATE sibling SET v = 's2' WHERE id = 1");
     const b3 = db.serialize();
     verifyWithNative(b3, (nativeDb) => {
-      expect(nativeDb.query('SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2').get()).toEqual({ qty: 99 });
-      expect(nativeDb.query('SELECT v FROM sibling WHERE id = 1').get()).toEqual({ v: 's2' });
+      expect(
+        nativeDb
+          .query(
+            'SELECT qty FROM comp_pk WHERE order_id = 10 AND product_id = 2',
+          )
+          .get(),
+      ).toEqual({ qty: 99 });
+      expect(
+        nativeDb.query('SELECT v FROM sibling WHERE id = 1').get(),
+      ).toEqual({ v: 's2' });
     });
   });
 
@@ -384,9 +498,13 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const db = new Database(initialBytes);
 
     // 1. Update growing text, shrinking text, NULL, and composite-PK non-indexed column
-    db.exec(`UPDATE items SET label = 'much_longer_label_value_1234567890', score = NULL WHERE id = 50`);
+    db.exec(
+      `UPDATE items SET label = 'much_longer_label_value_1234567890', score = NULL WHERE id = 50`,
+    );
     db.exec(`UPDATE items SET label = 'x', score = 999.25 WHERE id = 250`);
-    db.exec(`UPDATE comp_items SET note = 'patched_non_contiguous_rowid' WHERE a = 20 AND b = 5`);
+    db.exec(
+      `UPDATE comp_items SET note = 'patched_non_contiguous_rowid' WHERE a = 20 AND b = 5`,
+    );
 
     expect(db.fullRebuildTables.size).toBe(0);
     expect(db.patchedTableRows.has('items')).toBe(true);
@@ -397,18 +515,28 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(patchedBytes.byteLength).toBe(initialBytes.byteLength);
 
     verifyWithNative(patchedBytes, (nativeDb) => {
-      expect(nativeDb.query('SELECT label, score FROM items WHERE id = 50').get()).toEqual({
+      expect(
+        nativeDb.query('SELECT label, score FROM items WHERE id = 50').get(),
+      ).toEqual({
         label: 'much_longer_label_value_1234567890',
         score: null,
       });
-      expect(nativeDb.query('SELECT label, score FROM items WHERE id = 250').get()).toEqual({
+      expect(
+        nativeDb.query('SELECT label, score FROM items WHERE id = 250').get(),
+      ).toEqual({
         label: 'x',
         score: 999.25,
       });
-      expect(nativeDb.query('SELECT note FROM comp_items WHERE a = 20 AND b = 5').get()).toEqual({
+      expect(
+        nativeDb
+          .query('SELECT note FROM comp_items WHERE a = 20 AND b = 5')
+          .get(),
+      ).toEqual({
         note: 'patched_non_contiguous_rowid',
       });
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM comp_items').get()).toEqual({ c: 270 });
+      expect(
+        nativeDb.query('SELECT COUNT(*) AS c FROM comp_items').get(),
+      ).toEqual({ c: 270 });
     });
 
     // 2. Updating an indexed / UNIQUE / PK column must trigger full rebuild and keep autoindex valid
@@ -416,7 +544,11 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(db.fullRebuildTables.has('comp_items')).toBe(true);
     const rebuiltBytes = db.serialize();
     verifyWithNative(rebuiltBytes, (nativeDb) => {
-      expect(nativeDb.query('SELECT note FROM comp_items WHERE a = 20 AND b = 99').get()).toEqual({
+      expect(
+        nativeDb
+          .query('SELECT note FROM comp_items WHERE a = 20 AND b = 99')
+          .get(),
+      ).toEqual({
         note: 'patched_non_contiguous_rowid',
       });
     });
@@ -441,22 +573,36 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec(`UPDATE docs SET body = '${huge}' WHERE id = 10`);
     const bOverflow = db.serialize();
     verifyWithNative(bOverflow, (nativeDb) => {
-      expect(nativeDb.query('SELECT length(body) AS len FROM docs WHERE id = 10').get()).toEqual({ len: 6000 });
+      expect(
+        nativeDb
+          .query('SELECT length(body) AS len FROM docs WHERE id = 10')
+          .get(),
+      ).toEqual({ len: 6000 });
     });
 
     // 2. Shrinking an already-overflowing cell back inline must fall back cleanly (zero orphaned overflow pages)
     db.exec(`UPDATE docs SET body = 'tiny' WHERE id = 10`);
     const bShrunk = db.serialize();
     verifyWithNative(bShrunk, (nativeDb) => {
-      expect(nativeDb.query('SELECT body FROM docs WHERE id = 10').get()).toEqual({ body: 'tiny' });
+      expect(
+        nativeDb.query('SELECT body FROM docs WHERE id = 10').get(),
+      ).toEqual({ body: 'tiny' });
     });
 
     // 3. Growing multiple rows on the same packed leaf page until > 4096 bytes triggers leaf-split fallback
-    db.exec(`UPDATE docs SET body = '${'M'.repeat(900)}' WHERE id BETWEEN 1 AND 5`);
+    db.exec(
+      `UPDATE docs SET body = '${'M'.repeat(900)}' WHERE id BETWEEN 1 AND 5`,
+    );
     const bSplit = db.serialize();
     verifyWithNative(bSplit, (nativeDb) => {
-      expect(nativeDb.query('SELECT length(body) AS len FROM docs WHERE id = 3').get()).toEqual({ len: 900 });
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM docs').get()).toEqual({ c: 60 });
+      expect(
+        nativeDb
+          .query('SELECT length(body) AS len FROM docs WHERE id = 3')
+          .get(),
+      ).toEqual({ len: 900 });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM docs').get()).toEqual({
+        c: 60,
+      });
     });
 
     // 4. Hybrid commit: 1-row patch on docs + INSERT on sibling in the same serialize()
@@ -464,8 +610,12 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec(`INSERT INTO sibling VALUES (2, 's2')`);
     const bHybrid = db.serialize();
     verifyWithNative(bHybrid, (nativeDb) => {
-      expect(nativeDb.query('SELECT body FROM docs WHERE id = 40').get()).toEqual({ body: 'hybrid_patched' });
-      expect(nativeDb.query('SELECT COUNT(*) AS c FROM sibling').get()).toEqual({ c: 2 });
+      expect(
+        nativeDb.query('SELECT body FROM docs WHERE id = 40').get(),
+      ).toEqual({ body: 'hybrid_patched' });
+      expect(nativeDb.query('SELECT COUNT(*) AS c FROM sibling').get()).toEqual(
+        { c: 2 },
+      );
     });
   });
 
@@ -487,7 +637,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
 
     const bytes = db.serialize();
     verifyWithNative(bytes, (nativeDb) => {
-      expect(nativeDb.query('SELECT id, val FROM kv ORDER BY id').all()).toEqual([
+      expect(
+        nativeDb.query('SELECT id, val FROM kv ORDER BY id').all(),
+      ).toEqual([
         { id: 1, val: 'tx1' },
         { id: 2, val: 'orig2' },
       ]);
@@ -496,11 +648,21 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
 
   test('in-place overflow cell patching reuses overflow page chain when page count is unchanged', () => {
     const db = Database.createEmpty();
-    db.exec(`CREATE TABLE media (id INTEGER PRIMARY KEY, caption TEXT, payload BLOB);`);
+    db.exec(
+      `CREATE TABLE media (id INTEGER PRIMARY KEY, caption TEXT, payload BLOB);`,
+    );
     const blob = new Uint8Array(10500);
     for (let i = 0; i < blob.length; i++) blob[i] = (i * 7) & 0xff;
-    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(1, 'initial caption', blob);
-    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(2, 'second', new Uint8Array([1, 2, 3]));
+    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(
+      1,
+      'initial caption',
+      blob,
+    );
+    db.prepare('INSERT INTO media VALUES (?, ?, ?)').run(
+      2,
+      'second',
+      new Uint8Array([1, 2, 3]),
+    );
     const baseline = db.serialize();
 
     // Update short text column on overflow row -> reuses exact same overflow pages in place
@@ -510,7 +672,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     expect(patched.byteLength).toBe(baseline.byteLength);
 
     verifyWithNative(patched, (nativeDb) => {
-      const row = nativeDb.query('SELECT caption, payload FROM media WHERE id = 1').get() as {
+      const row = nativeDb
+        .query('SELECT caption, payload FROM media WHERE id = 1')
+        .get() as {
         caption: string;
         payload: Uint8Array;
       };
@@ -527,7 +691,9 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     const grown = db.serialize();
     expect(grown.byteLength).toBeGreaterThan(baseline.byteLength);
     verifyWithNative(grown, (nativeDb) => {
-      const row = nativeDb.query('SELECT length(payload) AS len FROM media WHERE id = 1').get();
+      const row = nativeDb
+        .query('SELECT length(payload) AS len FROM media WHERE id = 1')
+        .get();
       expect(row).toEqual({ len: 20000 });
     });
   });
@@ -549,25 +715,46 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
 
     const b1 = db.serialize();
     verifyWithNative(b1, (nativeDb) => {
-      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string; unique: number }[];
-      expect(idxList.map((i) => ({ name: i.name, unique: i.unique })).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as {
+        name: string;
+        unique: number;
+      }[];
+      expect(
+        idxList
+          .map((i) => ({ name: i.name, unique: i.unique }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      ).toEqual([
         { name: 'idx_users_country_age', unique: 0 },
         { name: 'idx_users_email', unique: 1 },
       ]);
-      expect(nativeDb.query("SELECT id FROM users WHERE email = 'carol@example.com'").get()).toEqual({ id: 3 });
-      expect(nativeDb.query("SELECT id FROM users WHERE country = 'US' ORDER BY age DESC").all()).toEqual([
-        { id: 3 },
-        { id: 1 },
-      ]);
+      expect(
+        nativeDb
+          .query("SELECT id FROM users WHERE email = 'carol@example.com'")
+          .get(),
+      ).toEqual({ id: 3 });
+      expect(
+        nativeDb
+          .query("SELECT id FROM users WHERE country = 'US' ORDER BY age DESC")
+          .all(),
+      ).toEqual([{ id: 3 }, { id: 1 }]);
     });
 
     // Mutate only sibling -> users and its user indexes must be copied cleanly
     db.exec(`INSERT INTO sibling VALUES (2, 's2')`);
     const b2 = db.serialize();
     verifyWithNative(b2, (nativeDb) => {
-      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string }[];
-      expect(idxList.map((i) => i.name).sort()).toEqual(['idx_users_country_age', 'idx_users_email']);
-      expect(nativeDb.query("SELECT id FROM users WHERE email = 'dave@example.com'").get()).toEqual({ id: 4 });
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as {
+        name: string;
+      }[];
+      expect(idxList.map((i) => i.name).sort()).toEqual([
+        'idx_users_country_age',
+        'idx_users_email',
+      ]);
+      expect(
+        nativeDb
+          .query("SELECT id FROM users WHERE email = 'dave@example.com'")
+          .get(),
+      ).toEqual({ id: 4 });
     });
 
     // Add a new index on already-serialized clean table, then drop one index
@@ -575,15 +762,22 @@ describe('Phase 2: Per-table dirty tracking & binary B-tree page reuse', () => {
     db.exec(`DROP INDEX idx_users_country_age`);
     const b3 = db.serialize();
     verifyWithNative(b3, (nativeDb) => {
-      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as { name: string }[];
-      expect(idxList.map((i) => i.name).sort()).toEqual(['idx_users_age', 'idx_users_email']);
+      const idxList = nativeDb.query("PRAGMA index_list('users')").all() as {
+        name: string;
+      }[];
+      expect(idxList.map((i) => i.name).sort()).toEqual([
+        'idx_users_age',
+        'idx_users_email',
+      ]);
     });
 
     // DROP TABLE removes all its user indexes cleanly
     db.exec(`DROP TABLE users`);
     const b4 = db.serialize();
     verifyWithNative(b4, (nativeDb) => {
-      const remainingIndexes = nativeDb.query("SELECT name FROM sqlite_master WHERE type = 'index'").all();
+      const remainingIndexes = nativeDb
+        .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .all();
       expect(remainingIndexes).toEqual([]);
     });
   });

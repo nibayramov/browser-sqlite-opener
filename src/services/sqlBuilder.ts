@@ -1,4 +1,3 @@
-import { splitSqlStatements } from '../lib/sqlSplit';
 import type {
   CellValue,
   ColumnInfo,
@@ -7,6 +6,7 @@ import type {
   QueryResult,
   SQLQueryBindings,
 } from '../lib/sqlite';
+import { splitSqlStatements } from '../lib/sqlSplit';
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -30,7 +30,7 @@ export function formatColumnDef(col: NewColumnDraft): string {
 
 export function buildRowWhereClause(
   columns: ColumnInfo[],
-  row: CellValue[]
+  row: CellValue[],
 ): { whereSql: string; params: SQLQueryBindings[]; needsLimit: boolean } {
   const pkCols = columns
     .map((col, idx) => ({ col, idx }))
@@ -63,7 +63,7 @@ export function extractSelectFromViewSql(fullSql?: string | null): string {
 
 export function executeSqlStatements(
   db: Database,
-  sql: string
+  sql: string,
 ): { results: QueryResult[]; mutated: boolean } {
   const statements = splitSqlStatements(sql);
   const results: QueryResult[] = [];

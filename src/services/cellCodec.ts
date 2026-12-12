@@ -6,8 +6,12 @@ export const INLINE_HEX_EDIT_LIMIT = 16_384;
 export const HEX_PREVIEW_BYTES = 512;
 const CELL_PREVIEW_MAX_CHARS = 200;
 
-export function bytesToSpacedHex(bytes: Uint8Array, maxBytes = INLINE_HEX_EDIT_LIMIT): string {
-  const slice = bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
+export function bytesToSpacedHex(
+  bytes: Uint8Array,
+  maxBytes = INLINE_HEX_EDIT_LIMIT,
+): string {
+  const slice =
+    bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
   const parts = new Array<string>(slice.length);
   for (let i = 0; i < slice.length; i++) {
     parts[i] = slice[i].toString(16).padStart(2, '0').toUpperCase();
@@ -17,7 +21,10 @@ export function bytesToSpacedHex(bytes: Uint8Array, maxBytes = INLINE_HEX_EDIT_L
 
 export function parseHexInput(raw: string): Uint8Array {
   let trimmed = raw.trim();
-  if ((trimmed.startsWith("X'") || trimmed.startsWith("x'")) && trimmed.endsWith("'")) {
+  if (
+    (trimmed.startsWith("X'") || trimmed.startsWith("x'")) &&
+    trimmed.endsWith("'")
+  ) {
     trimmed = trimmed.slice(2, -1);
   } else {
     trimmed = trimmed.replace(/^0x/i, '');
@@ -33,16 +40,28 @@ export function parseHexInput(raw: string): Uint8Array {
   return out;
 }
 
-function detectBlobImageInfo(bytes: Uint8Array): { mime: string; slice: Uint8Array } | null {
+function detectBlobImageInfo(
+  bytes: Uint8Array,
+): { mime: string; slice: Uint8Array } | null {
   if (bytes.byteLength < 8) return null;
 
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
     return { mime: 'image/png', slice: bytes };
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { mime: 'image/jpeg', slice: bytes };
   }
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
     return { mime: 'image/gif', slice: bytes };
   }
   if (
@@ -71,7 +90,11 @@ function detectBlobImageInfo(bytes: Uint8Array): { mime: string; slice: Uint8Arr
 /** Fast zero-base64 object URL for BLOB image previews. Caller must revoke with URL.revokeObjectURL. */
 export function createBlobImageObjectUrl(bytes: Uint8Array): string | null {
   const info = detectBlobImageInfo(bytes);
-  if (!info || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+  if (
+    !info ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
     return null;
   }
   const copy = new Uint8Array(info.slice.byteLength);
@@ -91,19 +114,30 @@ export function detectBlobImageDataUrl(bytes: Uint8Array): string | null {
   return `data:${info.mime};base64,${btoa(bin)}`;
 }
 
-export function detectColumnEditType(colMeta?: ColumnInfo): Exclude<ValueEditType, 'NULL'> {
+export function detectColumnEditType(
+  colMeta?: ColumnInfo,
+): Exclude<ValueEditType, 'NULL'> {
   const upper = colMeta?.type.toUpperCase() ?? '';
   if (upper.includes('BLOB')) return 'BLOB';
   if (upper.includes('INT')) return 'INTEGER';
-  if (upper.includes('REAL') || upper.includes('FLOAT') || upper.includes('DOUBLE')) return 'REAL';
+  if (
+    upper.includes('REAL') ||
+    upper.includes('FLOAT') ||
+    upper.includes('DOUBLE')
+  )
+    return 'REAL';
   return 'TEXT';
 }
 
-export function detectValueType(val: CellValue, colMeta?: ColumnInfo): ValueEditType {
+export function detectValueType(
+  val: CellValue,
+  colMeta?: ColumnInfo,
+): ValueEditType {
   if (val === null) return 'NULL';
   if (val instanceof Uint8Array) return 'BLOB';
   if (typeof val === 'bigint') return 'INTEGER';
-  if (typeof val === 'number') return Number.isInteger(val) ? 'INTEGER' : 'REAL';
+  if (typeof val === 'number')
+    return Number.isInteger(val) ? 'INTEGER' : 'REAL';
   return detectColumnEditType(colMeta);
 }
 
@@ -114,7 +148,8 @@ export function formatCellPreview(val: CellValue): {
   kind: 'null' | 'blob' | 'number' | 'text';
 } {
   if (val === null) return NULL_PREVIEW;
-  if (val instanceof Uint8Array) return { text: `BLOB (${val.byteLength} B)`, kind: 'blob' };
+  if (val instanceof Uint8Array)
+    return { text: `BLOB (${val.byteLength} B)`, kind: 'blob' };
   if (typeof val === 'number' || typeof val === 'bigint') {
     return { text: String(val), kind: 'number' };
   }
@@ -143,7 +178,7 @@ export function coerceEditedCellValue(
   type: ValueEditType,
   draft: string,
   existingBlob?: Uint8Array | null,
-  options?: { preserveBlobIfBlank?: boolean }
+  options?: { preserveBlobIfBlank?: boolean },
 ): CellValue {
   if (type === 'NULL') return null;
 
@@ -170,7 +205,9 @@ export function coerceEditedCellValue(
     const trimmed = draft.trim();
     const n = Number(trimmed);
     if (trimmed === '' || Number.isNaN(n) || !Number.isFinite(n)) {
-      throw new Error('Enter a valid decimal number or switch type to NULL / TEXT.');
+      throw new Error(
+        'Enter a valid decimal number or switch type to NULL / TEXT.',
+      );
     }
     return n;
   }
@@ -178,12 +215,19 @@ export function coerceEditedCellValue(
   return draft;
 }
 
-export function coerceInlineCellValue(raw: string, colMeta?: ColumnInfo): CellValue {
+export function coerceInlineCellValue(
+  raw: string,
+  colMeta?: ColumnInfo,
+): CellValue {
   const upperType = colMeta?.type.toUpperCase() ?? '';
   if (raw.toUpperCase() === 'NULL' && colMeta && !colMeta.notnull) {
     return null;
   }
-  if (upperType.includes('INT') && raw.trim() !== '' && !Number.isNaN(Number(raw))) {
+  if (
+    upperType.includes('INT') &&
+    raw.trim() !== '' &&
+    !Number.isNaN(Number(raw))
+  ) {
     return Math.trunc(Number(raw));
   }
   if (
@@ -199,7 +243,7 @@ export function coerceInlineCellValue(raw: string, colMeta?: ColumnInfo): CellVa
 export function coerceInsertFieldValue(
   raw: string,
   isNull: boolean,
-  col: ColumnInfo
+  col: ColumnInfo,
 ): CellValue {
   if (isNull) return null;
   const upperType = col.type.toUpperCase();
@@ -215,7 +259,11 @@ export function coerceInsertFieldValue(
     }
     return Math.trunc(n);
   }
-  if (upperType.includes('REAL') || upperType.includes('FLOAT') || upperType.includes('DOUBLE')) {
+  if (
+    upperType.includes('REAL') ||
+    upperType.includes('FLOAT') ||
+    upperType.includes('DOUBLE')
+  ) {
     if (raw.trim() === '') return null;
     const n = Number(raw);
     if (Number.isNaN(n) || !Number.isFinite(n)) {
@@ -228,7 +276,9 @@ export function coerceInsertFieldValue(
     try {
       return parseHexInput(raw);
     } catch {
-      throw new Error(`"${col.name}" expects valid even-length hex bytes (e.g. 48 65 6C 6C 6F).`);
+      throw new Error(
+        `"${col.name}" expects valid even-length hex bytes (e.g. 48 65 6C 6C 6F).`,
+      );
     }
   }
   return raw;

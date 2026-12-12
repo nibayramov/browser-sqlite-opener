@@ -1,11 +1,12 @@
-import type { CellValue, ColumnInfo } from '../core/types';
 import type { MasterRow } from '../binary/types';
-import type { CompiledExprFn, CompiledSource, RowTuple } from '../core/types';
+import type {
+  CellValue,
+  ColumnInfo,
+  CompiledExprFn,
+  CompiledSource,
+  RowTuple,
+} from '../core/types';
 import { isTruthy } from '../core/values';
-import { getRowidAliasIndex } from '../schema/constraints';
-import type { Expr } from '../sql/ast';
-import { SqlParser } from '../sql/parser';
-import { tokenize } from '../sql/tokenizer';
 import { compileTupleExpr } from '../eval/compiler';
 import {
   collectExprSources,
@@ -14,6 +15,10 @@ import {
   resolveColumnRef,
   type SubqueryExecutor,
 } from '../eval/expressions';
+import { getRowidAliasIndex } from '../schema/constraints';
+import type { Expr } from '../sql/ast';
+import { SqlParser } from '../sql/parser';
+import { tokenize } from '../sql/tokenizer';
 import type {
   EngineContext,
   ExternalKeyFilter,
@@ -27,7 +32,7 @@ import type {
 export function getViewColumnNames(
   ctx: EngineContext,
   viewName: string,
-  sql: string | null
+  sql: string | null,
 ): string[] {
   const key = viewName.toLowerCase();
   const cachedView = ctx.viewCache.get(key);
@@ -42,7 +47,7 @@ export function getViewColumnNames(
   try {
     const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
     const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
-    if (!stmt || stmt.kind !== 'select') return [];
+    if (stmt?.kind !== 'select') return [];
     const sources: { alias: string; columns: string[] }[] = [];
     if (stmt.from) {
       sources.push({
@@ -61,7 +66,9 @@ export function getViewColumnNames(
       const item = stmt.items[i];
       if (item.expr.kind === 'star') {
         const targetAlias = item.expr.table?.toLowerCase();
-        const matching = targetAlias ? sources.filter((s) => s.alias === targetAlias) : sources;
+        const matching = targetAlias
+          ? sources.filter((s) => s.alias === targetAlias)
+          : sources;
         for (const src of matching) {
           for (const col of src.columns) labels.push(col);
         }
@@ -83,7 +90,7 @@ export function getViewColumnInfos(
   ctx: EngineContext,
   viewName: string,
   sql: string | null,
-  visited: Set<string> = new Set()
+  visited: Set<string> = new Set(),
 ): ColumnInfo[] {
   const key = viewName.toLowerCase();
   if (visited.has(key)) return [];
@@ -99,13 +106,22 @@ export function getViewColumnInfos(
     if (asMatch) {
       try {
         const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
-        const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
+        const stmt = new SqlParser(
+          tokenize(selectSql),
+          selectSql,
+        ).parseSingle();
         if (stmt && stmt.kind === 'select') {
-          const sources: { alias: string; tableName: string; cols: ColumnInfo[] }[] = [];
+          const sources: {
+            alias: string;
+            tableName: string;
+            cols: ColumnInfo[];
+          }[] = [];
           const addSrc = (ref: NonNullable<typeof stmt.from>) => {
             const alias = (ref.alias ?? ref.name).toLowerCase();
             const tblLower = ref.name.toLowerCase();
-            const cols = visited.has(tblLower) ? [] : ctx.getTableColumns(ref.name);
+            const cols = visited.has(tblLower)
+              ? []
+              : ctx.getTableColumns(ref.name);
             sources.push({ alias, tableName: tblLower, cols });
           };
           if (stmt.from) {
@@ -119,7 +135,10 @@ export function getViewColumnInfos(
             if (item.expr.kind === 'star') {
               const targetAlias = item.expr.table?.toLowerCase();
               const matching = targetAlias
-                ? sources.filter((s) => s.alias === targetAlias || s.tableName === targetAlias)
+                ? sources.filter(
+                    (s) =>
+                      s.alias === targetAlias || s.tableName === targetAlias,
+                  )
                 : sources;
               for (const src of matching) {
                 for (const col of src.cols) {
@@ -140,8 +159,15 @@ export function getViewColumnInfos(
                 const colLower = item.expr.name.toLowerCase();
                 const tblFilter = item.expr.table?.toLowerCase();
                 for (const src of sources) {
-                  if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
-                  const hit = src.cols.find((c) => c.name.toLowerCase() === colLower);
+                  if (
+                    tblFilter &&
+                    src.alias !== tblFilter &&
+                    src.tableName !== tblFilter
+                  )
+                    continue;
+                  const hit = src.cols.find(
+                    (c) => c.name.toLowerCase() === colLower,
+                  );
                   if (hit) {
                     resolvedType = normalizeType(hit.type);
                     break;
@@ -187,7 +213,7 @@ export function getViewColumnInfos(
 export function getOrBuildStreamingJoinViewPlan(
   ctx: EngineContext,
   viewName: string,
-  sql: string
+  sql: string,
 ): StreamingJoinViewPlan | null {
   const key = viewName.toLowerCase();
   if (ctx.streamingJoinViewCache.has(key)) {
@@ -204,8 +230,7 @@ export function getOrBuildStreamingJoinViewPlan(
   const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
   const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
   if (
-    !stmt ||
-    stmt.kind !== 'select' ||
+    stmt?.kind !== 'select' ||
     !stmt.from ||
     stmt.joins.length === 0 ||
     (stmt.unions && stmt.unions.length > 0) ||
@@ -219,8 +244,15 @@ export function getOrBuildStreamingJoinViewPlan(
   }
 
   for (const jn of stmt.joins) {
-    if (jn.type !== 'INNER' || !jn.on || jn.on.kind !== 'binary' || jn.on.op !== '=') return fail();
-    if (jn.on.left.kind !== 'column' || jn.on.right.kind !== 'column') return fail();
+    if (
+      jn.type !== 'INNER' ||
+      !jn.on ||
+      jn.on.kind !== 'binary' ||
+      jn.on.op !== '='
+    )
+      return fail();
+    if (jn.on.left.kind !== 'column' || jn.on.right.kind !== 'column')
+      return fail();
   }
 
   const sources: CompiledSource[] = [];
@@ -229,12 +261,21 @@ export function getOrBuildStreamingJoinViewPlan(
 
   const addSrc = (name: string, alias?: string): boolean => {
     const k = name.toLowerCase();
-    const m = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === k);
+    const m = ctx.masterRows.find(
+      (r) => r.type === 'table' && r.name.toLowerCase() === k,
+    );
     if (!m || m.rootpage <= 0) return false;
     const cols = ctx.getSourceColumnNames(m.name);
     const colMap = new Map<string, number>();
-    cols.forEach((c, i) => colMap.set(c.toLowerCase(), i));
-    sources.push({ alias: (alias ?? name).toLowerCase(), tableName: m.name, columns: cols, colMap });
+    cols.forEach((c, i) => {
+      colMap.set(c.toLowerCase(), i);
+    });
+    sources.push({
+      alias: (alias ?? name).toLowerCase(),
+      tableName: m.name,
+      columns: cols,
+      colMap,
+    });
     masters.push(m);
     rowCounts.push(ctx.getCachedRowCount(m.name, m.rootpage));
     return true;
@@ -264,15 +305,23 @@ export function getOrBuildStreamingJoinViewPlan(
     const item = stmt.items[i];
     if (item.expr.kind === 'star') {
       const targetAlias = item.expr.table?.toLowerCase();
-      const matching = targetAlias ? sources.filter((s) => s.alias === targetAlias) : sources;
+      const matching = targetAlias
+        ? sources.filter((s) => s.alias === targetAlias)
+        : sources;
       for (const src of matching) {
         for (const col of src.columns) {
-          expandedItems.push({ expr: { kind: 'column', table: src.alias, name: col }, label: col });
+          expandedItems.push({
+            expr: { kind: 'column', table: src.alias, name: col },
+            label: col,
+          });
         }
       }
     } else {
       if (hasAggregate(item.expr)) return fail();
-      expandedItems.push({ expr: item.expr, label: item.alias ?? defaultColumnLabel(item.expr, i) });
+      expandedItems.push({
+        expr: item.expr,
+        label: item.alias ?? defaultColumnLabel(item.expr, i),
+      });
     }
   }
 
@@ -368,7 +417,10 @@ export function getOrBuildStreamingJoinViewPlan(
   if (stmt.where) collectCols(stmt.where);
 
   const totalSources = sources.length;
-  const baseRows = ctx.readTableRowsForQuery(masters[0].name, neededColsBySource.get(0) ?? new Set<number>());
+  const baseRows = ctx.readTableRowsForQuery(
+    masters[0].name,
+    neededColsBySource.get(0) ?? new Set<number>(),
+  );
   let tuples: RowTuple[] = new Array<RowTuple>(baseRows.length);
   for (let i = 0; i < baseRows.length; i++) {
     const t = new Array<CellValue[] | null>(totalSources);
@@ -385,7 +437,8 @@ export function getOrBuildStreamingJoinViewPlan(
     const rCol = onBin.right as Extract<Expr, { kind: 'column' }>;
     const lRef = resolveColumnRef(lCol.table, lCol.name, sources);
     const rRef = resolveColumnRef(rCol.table, rCol.name, sources);
-    if (!lRef || lRef.kind !== 'source' || !rRef || rRef.kind !== 'source') return fail();
+    if (lRef?.kind !== 'source' || !rRef || rRef.kind !== 'source')
+      return fail();
 
     let hLeftSrc = -1,
       hLeftCol = -1,
@@ -405,7 +458,7 @@ export function getOrBuildStreamingJoinViewPlan(
 
     const rightRows = ctx.readTableRowsForQuery(
       masters[rightSrcIdx].name,
-      neededColsBySource.get(rightSrcIdx) ?? new Set<number>()
+      neededColsBySource.get(rightSrcIdx) ?? new Set<number>(),
     );
 
     if (tuples.length <= rightRows.length) {
@@ -462,7 +515,13 @@ export function getOrBuildStreamingJoinViewPlan(
   const start = performance.now();
   const execSubquery: SubqueryExecutor = (q) => ctx.executeSelect(q, start);
   if (stmt.where) {
-    const whereFn = compileTupleExpr(stmt.where, sources, undefined, undefined, execSubquery);
+    const whereFn = compileTupleExpr(
+      stmt.where,
+      sources,
+      undefined,
+      undefined,
+      execSubquery,
+    );
     tuples = tuples.filter((t) => isTruthy(whereFn(t)));
   }
 
@@ -472,7 +531,8 @@ export function getOrBuildStreamingJoinViewPlan(
   const fRCol = fOn.right as Extract<Expr, { kind: 'column' }>;
   const fLRef = resolveColumnRef(fLCol.table, fLCol.name, sources);
   const fRRef = resolveColumnRef(fRCol.table, fRCol.name, sources);
-  if (!fLRef || fLRef.kind !== 'source' || !fRRef || fRRef.kind !== 'source') return fail();
+  if (fLRef?.kind !== 'source' || !fRRef || fRRef.kind !== 'source')
+    return fail();
 
   let preKeySrc = -1,
     preKeyCol = -1,
@@ -507,7 +567,8 @@ export function getOrBuildStreamingJoinViewPlan(
     const pRCol = pOn.right as Extract<Expr, { kind: 'column' }>;
     const pLRef = resolveColumnRef(pLCol.table, pLCol.name, sources);
     const pRRef = resolveColumnRef(pRCol.table, pRCol.name, sources);
-    if (!pLRef || pLRef.kind !== 'source' || !pRRef || pRRef.kind !== 'source') return fail();
+    if (pLRef?.kind !== 'source' || !pRRef || pRRef.kind !== 'source')
+      return fail();
 
     let postKeyCol = -1,
       factKeyCol1 = -1;
@@ -523,7 +584,7 @@ export function getOrBuildStreamingJoinViewPlan(
 
     const postRows = ctx.readTableRowsForQuery(
       masters[postSrcIdx].name,
-      neededColsBySource.get(postSrcIdx) ?? new Set<number>()
+      neededColsBySource.get(postSrcIdx) ?? new Set<number>(),
     );
     const uniqueRight = new Map<CellValue, CellValue[]>();
     for (let i = 0; i < postRows.length; i++) {
@@ -555,7 +616,7 @@ export function getOrBuildStreamingJoinViewPlan(
   }
 
   const itemFns = expandedItems.map((item) =>
-    compileTupleExpr(item.expr, sources, undefined, undefined, execSubquery)
+    compileTupleExpr(item.expr, sources, undefined, undefined, execSubquery),
   );
 
   const leftOnlyItemFns: CompiledExprFn[] = [];
@@ -570,7 +631,7 @@ export function getOrBuildStreamingJoinViewPlan(
         return true;
       case 'column': {
         const ref = resolveColumnRef(e.table, e.name, sources);
-        if (!ref || ref.kind !== 'source') return false;
+        if (ref?.kind !== 'source') return false;
         out.add(ref.srcIdx);
         return true;
       }
@@ -587,7 +648,10 @@ export function getOrBuildStreamingJoinViewPlan(
       case 'isNull':
         return collectSources(e.expr, out);
       case 'inList':
-        return collectSources(e.expr, out) && e.list.every((x) => collectSources(x, out));
+        return (
+          collectSources(e.expr, out) &&
+          e.list.every((x) => collectSources(x, out))
+        );
       case 'func':
         return e.args.every((a) => collectSources(a, out));
       case 'cast':
@@ -595,7 +659,9 @@ export function getOrBuildStreamingJoinViewPlan(
       case 'case':
         return (
           (!e.baseExpr || collectSources(e.baseExpr, out)) &&
-          e.whens.every((w) => collectSources(w.cond, out) && collectSources(w.then, out)) &&
+          e.whens.every(
+            (w) => collectSources(w.cond, out) && collectSources(w.then, out),
+          ) &&
           (e.elseExpr ? collectSources(e.elseExpr, out) : true)
         );
       default:
@@ -605,19 +671,33 @@ export function getOrBuildStreamingJoinViewPlan(
 
   const isPureNumericExpr = (e: Expr): boolean => {
     if (e.kind === 'binary') {
-      return e.op === '+' || e.op === '-' || e.op === '*' || e.op === '/' || e.op === '%';
+      return (
+        e.op === '+' ||
+        e.op === '-' ||
+        e.op === '*' ||
+        e.op === '/' ||
+        e.op === '%'
+      );
     }
     if (e.kind === 'unary') {
       return e.op === '-' || e.op === '+';
     }
     if (e.kind === 'func') {
       const fn = e.name.toUpperCase();
-      return fn === 'ROUND' || fn === 'ABS' || fn === 'FLOOR' || fn === 'CEIL' || fn === 'CEILING';
+      return (
+        fn === 'ROUND' ||
+        fn === 'ABS' ||
+        fn === 'FLOOR' ||
+        fn === 'CEIL' ||
+        fn === 'CEILING'
+      );
     }
     return false;
   };
 
-  const itemKinds = new Array<'left' | 'post' | 'factCol' | 'other'>(expandedItems.length).fill('other');
+  const itemKinds = new Array<'left' | 'post' | 'factCol' | 'other'>(
+    expandedItems.length,
+  ).fill('other');
   const itemFactCols = new Array<number>(expandedItems.length).fill(-1);
 
   for (let i = 0; i < expandedItems.length; i++) {
@@ -687,7 +767,7 @@ export function getOrBuildStreamingJoinViewPlan(
 export function getOrBuildLazyViewPlan(
   ctx: EngineContext,
   viewName: string,
-  sql: string
+  sql: string,
 ): LazyViewPlan | null {
   const key = viewName.toLowerCase();
   const existing = ctx.lazyViewCache.get(key);
@@ -697,7 +777,7 @@ export function getOrBuildLazyViewPlan(
   if (!asMatch) return null;
   const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
   const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
-  if (!stmt || stmt.kind !== 'select') return null;
+  if (stmt?.kind !== 'select') return null;
   if (
     (stmt.unions && stmt.unions.length > 0) ||
     stmt.distinct ||
@@ -718,7 +798,13 @@ export function getOrBuildLazyViewPlan(
     ? prepared.singleTableRows.map((r) => [r])
     : prepared.tuples;
   const itemFns = prepared.expandedItems.map((item) =>
-    compileTupleExpr(item.expr, prepared.sources, undefined, undefined, execSubquery)
+    compileTupleExpr(
+      item.expr,
+      prepared.sources,
+      undefined,
+      undefined,
+      execSubquery,
+    ),
   );
   const plan: LazyViewPlan = {
     columns: prepared.expandedItems.map((i) => i.label),
@@ -739,21 +825,21 @@ export function readViewFiltered(
   viewName: string,
   keyFilters: ExternalKeyFilter[],
   execSubquery: SubqueryExecutor,
-  neededColIndices?: Set<number>
+  neededColIndices?: Set<number>,
 ): CellValue[][] | null {
   const key = viewName.toLowerCase();
   if (ctx.viewCache.has(key)) return null;
 
   const master = ctx.masterRows.find(
-    (r) => r.type === 'view' && r.name.toLowerCase() === key
+    (r) => r.type === 'view' && r.name.toLowerCase() === key,
   );
-  if (!master || !master.sql) return null;
+  if (!master?.sql) return null;
 
   const asMatch = master.sql.match(/\bAS\s+([\s\S]+)$/i);
   if (!asMatch) return null;
   const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
   const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
-  if (!stmt || stmt.kind !== 'select' || !stmt.from) return null;
+  if (stmt?.kind !== 'select' || !stmt.from) return null;
   if (
     (stmt.unions && stmt.unions.length > 0) ||
     stmt.distinct ||
@@ -769,16 +855,34 @@ export function readViewFiltered(
   viewTableRefs.push({ name: stmt.from.name, alias: baseAlias, isInner: true });
   const baseCols = ctx.getSourceColumnNames(stmt.from.name);
   const baseColMap = new Map<string, number>();
-  baseCols.forEach((c, i) => baseColMap.set(c.toLowerCase(), i));
-  viewSources.push({ alias: baseAlias, tableName: stmt.from.name, columns: baseCols, colMap: baseColMap });
+  baseCols.forEach((c, i) => {
+    baseColMap.set(c.toLowerCase(), i);
+  });
+  viewSources.push({
+    alias: baseAlias,
+    tableName: stmt.from.name,
+    columns: baseCols,
+    colMap: baseColMap,
+  });
 
   for (const join of stmt.joins) {
     const rightAlias = (join.table.alias ?? join.table.name).toLowerCase();
-    viewTableRefs.push({ name: join.table.name, alias: rightAlias, isInner: join.type === 'INNER' });
+    viewTableRefs.push({
+      name: join.table.name,
+      alias: rightAlias,
+      isInner: join.type === 'INNER',
+    });
     const rightCols = ctx.getSourceColumnNames(join.table.name);
     const rColMap = new Map<string, number>();
-    rightCols.forEach((c, i) => rColMap.set(c.toLowerCase(), i));
-    viewSources.push({ alias: rightAlias, tableName: join.table.name, columns: rightCols, colMap: rColMap });
+    rightCols.forEach((c, i) => {
+      rColMap.set(c.toLowerCase(), i);
+    });
+    viewSources.push({
+      alias: rightAlias,
+      tableName: join.table.name,
+      columns: rightCols,
+      colMap: rColMap,
+    });
   }
 
   let viewHasAgg = stmt.groupBy.length > 0;
@@ -825,12 +929,19 @@ export function readViewFiltered(
   for (let f = 0; f < keyFilters.length; f++) {
     const kf = keyFilters[f];
     const targetColLower = kf.colName.toLowerCase();
-    const matchedItem = viewExpandedItems.find((it) => it.label.toLowerCase() === targetColLower);
-    if (!matchedItem || matchedItem.expr.kind !== 'column') continue;
-    const ref = resolveColumnRef(matchedItem.expr.table, matchedItem.expr.name, viewSources);
-    if (!ref || ref.kind !== 'source') continue;
+    const matchedItem = viewExpandedItems.find(
+      (it) => it.label.toLowerCase() === targetColLower,
+    );
+    if (matchedItem?.expr.kind !== 'column') continue;
+    const ref = resolveColumnRef(
+      matchedItem.expr.table,
+      matchedItem.expr.name,
+      viewSources,
+    );
+    if (ref?.kind !== 'source') continue;
     if (!viewTableRefs[ref.srcIdx]?.isInner) continue;
-    if (viewHasAgg && !groupByColKeys.has(`${ref.srcIdx}:${ref.colIdx}`)) continue;
+    if (viewHasAgg && !groupByColKeys.has(`${ref.srcIdx}:${ref.colIdx}`))
+      continue;
     const list = innerExternalFilters.get(ref.srcIdx);
     const entry: ExternalKeyFilter = {
       colIdx: ref.colIdx,
@@ -844,10 +955,20 @@ export function readViewFiltered(
   if (innerExternalFilters.size === 0) return null;
 
   if (viewHasAgg) {
-    return ctx.executeSelectCore(stmt, performance.now(), true, innerExternalFilters).values;
+    return ctx.executeSelectCore(
+      stmt,
+      performance.now(),
+      true,
+      innerExternalFilters,
+    ).values;
   }
 
-  const prepared = ctx.prepareSelectTuples(stmt, execSubquery, innerExternalFilters, neededColIndices);
+  const prepared = ctx.prepareSelectTuples(
+    stmt,
+    execSubquery,
+    innerExternalFilters,
+    neededColIndices,
+  );
   if (prepared.needsAggregation) return null;
 
   const numItems = prepared.expandedItems.length;
@@ -857,7 +978,13 @@ export function readViewFiltered(
     if (!neededColIndices || neededColIndices.has(c)) {
       activeCols.push(c);
       activeFns.push(
-        compileTupleExpr(prepared.expandedItems[c].expr, prepared.sources, undefined, undefined, execSubquery)
+        compileTupleExpr(
+          prepared.expandedItems[c].expr,
+          prepared.sources,
+          undefined,
+          undefined,
+          execSubquery,
+        ),
       );
     }
   }

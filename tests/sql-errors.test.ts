@@ -54,8 +54,12 @@ describe('SQL error handling and edge cases', () => {
          insert */
       INSERT INTO t1 (name, val) VALUES ('d', 40);
     `);
-    expect(db.query('-- count rows\nSELECT COUNT(*) AS c FROM t1;').values()).toEqual([[4]]);
-    expect(db.query('/* first row */\nSELECT name FROM t1 WHERE id = 1;').values()).toEqual([['a']]);
+    expect(
+      db.query('-- count rows\nSELECT COUNT(*) AS c FROM t1;').values(),
+    ).toEqual([[4]]);
+    expect(
+      db.query('/* first row */\nSELECT name FROM t1 WHERE id = 1;').values(),
+    ).toEqual([['a']]);
     db.close();
   });
 

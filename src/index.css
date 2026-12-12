@@ -1,148 +1,148 @@
 @import "tailwindcss";
 
 @theme {
-    --color-bg: var(--bg);
-    --color-bg-elevated: var(--bg-elevated);
-    --color-bg-inset: var(--bg-inset);
-    --color-bg-hover: var(--bg-hover);
-    --color-bg-subtle: var(--bg-subtle);
-    --color-surface-overlay: var(--surface-overlay);
+  --color-bg: var(--bg);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-bg-inset: var(--bg-inset);
+  --color-bg-hover: var(--bg-hover);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-surface-overlay: var(--surface-overlay);
 
-    --color-border: var(--border);
-    --color-border-subtle: var(--border-subtle);
-    --color-border-strong: var(--border-strong);
+  --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
 
-    --color-text: var(--text);
-    --color-text-muted: var(--text-muted);
-    --color-text-subtle: var(--text-subtle);
-    --color-text-on-accent: var(--text-on-accent);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+  --color-text-on-accent: var(--text-on-accent);
 
-    --color-accent: var(--accent);
-    --color-accent-hover: var(--accent-hover);
-    --color-accent-soft: var(--accent-soft);
-    --color-accent-border: var(--accent-border);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
 
-    --color-danger: var(--danger);
-    --color-danger-bg: var(--danger-bg);
-    --color-danger-border: var(--danger-border);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
 
-    --color-warning: var(--warning);
-    --color-warning-bg: var(--warning-bg);
-    --color-warning-border: var(--warning-border);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-warning-border: var(--warning-border);
 
-    --color-success: var(--success);
-    --color-success-bg: var(--success-bg);
-    --color-success-border: var(--success-border);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-success-border: var(--success-border);
 
-    --color-cell-number: var(--cell-number);
-    --color-cell-null-bg: var(--cell-null-bg);
-    --color-cell-blob-bg: var(--cell-blob-bg);
-    --color-cell-blob-text: var(--cell-blob-text);
+  --color-cell-number: var(--cell-number);
+  --color-cell-null-bg: var(--cell-null-bg);
+  --color-cell-blob-bg: var(--cell-blob-bg);
+  --color-cell-blob-text: var(--cell-blob-text);
 
-    --font-mono: var(--mono);
-    --font-sans: var(--sans);
+  --font-mono: var(--mono);
+  --font-sans: var(--sans);
 }
 
 @layer components {
-    .btn-primary {
-        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-[13px] font-medium text-text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45;
-    }
+  .btn-primary {
+    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-[13px] font-medium text-text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45;
+  }
 
-    .btn-secondary {
-        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border bg-bg px-3.5 py-2 text-[13px] font-medium text-text transition-colors hover:border-border-strong hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45;
-    }
+  .btn-secondary {
+    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border bg-bg px-3.5 py-2 text-[13px] font-medium text-text transition-colors hover:border-border-strong hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45;
+  }
 
-    .btn-sm {
-        @apply px-2.5 py-1 text-xs;
-    }
+  .btn-sm {
+    @apply px-2.5 py-1 text-xs;
+  }
 
-    .btn-xs {
-        @apply px-1.5 py-0.5 text-[11px];
-    }
+  .btn-xs {
+    @apply px-1.5 py-0.5 text-[11px];
+  }
 
-    .icon-btn-tiny {
-        @apply inline-flex cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent;
-    }
+  .icon-btn-tiny {
+    @apply inline-flex cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent;
+  }
 
-    .chip-btn {
-        @apply cursor-pointer rounded-full border border-border bg-bg px-2.5 py-0.5 text-[11px] font-medium text-text-muted transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent;
-    }
+  .chip-btn {
+    @apply cursor-pointer rounded-full border border-border bg-bg px-2.5 py-0.5 text-[11px] font-medium text-text-muted transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent;
+  }
 
-    .chip-active {
-        @apply border-accent-border bg-accent-soft text-accent;
-    }
+  .chip-active {
+    @apply border-accent-border bg-accent-soft text-accent;
+  }
 
-    .meta-pill {
-        @apply rounded border border-border bg-bg px-2 py-0.5 font-mono text-[11px] tabular-nums text-text-muted;
-    }
+  .meta-pill {
+    @apply rounded border border-border bg-bg px-2 py-0.5 font-mono text-[11px] tabular-nums text-text-muted;
+  }
 
-    .status-pill {
-        @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none tabular-nums;
-    }
+  .status-pill {
+    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none tabular-nums;
+  }
 
-    .form-input,
-    .form-select,
-    .form-textarea {
-        @apply rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs text-text outline-none transition-colors focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/25;
-    }
+  .form-input,
+  .form-select,
+  .form-textarea {
+    @apply rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs text-text outline-none transition-colors focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/25;
+  }
 
-    .form-textarea {
-        @apply min-h-8.5 resize-y;
-    }
+  .form-textarea {
+    @apply min-h-8.5 resize-y;
+  }
 
-    /* Dense virtualized SQLite grid */
-    .data-grid-scroller {
-        contain: strict;
-    }
+  /* Dense virtualized SQLite grid */
+  .data-grid-scroller {
+    contain: strict;
+  }
 
-    .data-table {
-        @apply w-full border-collapse font-mono text-xs tabular-nums;
-    }
+  .data-table {
+    @apply w-full border-collapse font-mono text-xs tabular-nums;
+  }
 
-    .data-table th,
-    .data-table td {
-        @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border-subtle px-2.5 text-left align-middle;
-    }
+  .data-table th,
+  .data-table td {
+    @apply max-w-[320px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-border-subtle px-2.5 text-left align-middle;
+  }
 
-    .data-table thead th {
-        @apply sticky top-0 z-2 h-8 border-b border-border bg-bg-elevated py-0 font-sans text-[11px] font-semibold tracking-wide text-text-muted;
-    }
+  .data-table thead th {
+    @apply sticky top-0 z-2 h-8 border-b border-border bg-bg-elevated py-0 font-sans text-[11px] font-semibold tracking-wide text-text-muted;
+  }
 
-    .data-table tbody tr:not(.virtual-spacer-row) td {
-        @apply h-8 py-0 leading-none cursor-pointer;
-    }
+  .data-table tbody tr:not(.virtual-spacer-row) td {
+    @apply h-8 py-0 leading-none cursor-pointer;
+  }
 
-    .data-table tbody tr:not(.virtual-spacer-row):nth-child(even) td {
-        @apply bg-bg-subtle;
-    }
+  .data-table tbody tr:not(.virtual-spacer-row):nth-child(even) td {
+    @apply bg-bg-subtle;
+  }
 
-    .data-table tbody tr:not(.virtual-spacer-row):hover td {
-        @apply bg-bg-hover;
-    }
+  .data-table tbody tr:not(.virtual-spacer-row):hover td {
+    @apply bg-bg-hover;
+  }
 
-    .data-table tbody tr.virtual-spacer-row td {
-        @apply pointer-events-none cursor-default bg-transparent;
-    }
+  .data-table tbody tr.virtual-spacer-row td {
+    @apply pointer-events-none cursor-default bg-transparent;
+  }
 
-    .data-table td.cell-numeric {
-        @apply text-right text-cell-number;
-    }
+  .data-table td.cell-numeric {
+    @apply text-right text-cell-number;
+  }
 
-    .data-table td.row-num-col,
-    .data-table th.row-num-col {
-        @apply w-12 select-none border-r border-border bg-bg-elevated text-right font-mono text-[11px] text-text-subtle;
-    }
+  .data-table td.row-num-col,
+  .data-table th.row-num-col {
+    @apply w-12 select-none border-r border-border bg-bg-elevated text-right font-mono text-[11px] text-text-subtle;
+  }
 
-    .data-table td.actions-col,
-    .data-table th.actions-col {
-        @apply w-9 px-1 py-0 text-center;
-    }
+  .data-table td.actions-col,
+  .data-table th.actions-col {
+    @apply w-9 px-1 py-0 text-center;
+  }
 
-    .data-table td.inline-edit-cell {
-        @apply p-0;
-    }
+  .data-table td.inline-edit-cell {
+    @apply p-0;
+  }
 
-    .data-table td.no-rows-cell {
-        @apply h-auto p-6 text-center font-sans leading-normal text-text-muted;
-    }
+  .data-table td.no-rows-cell {
+    @apply h-auto p-6 text-center font-sans leading-normal text-text-muted;
+  }
 }

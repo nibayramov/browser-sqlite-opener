@@ -1,7 +1,7 @@
-import { memo } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { memo } from 'react';
 import { useStore } from '../stores/createStore';
-import { dismissToast, toastStore, type ToastKind } from '../stores/toastStore';
+import { dismissToast, type ToastKind, toastStore } from '../stores/toastStore';
 
 const KIND_CLASSES: Record<ToastKind, string> = {
   error: 'border-danger-border text-danger',
@@ -14,9 +14,8 @@ export const ToastContainer = memo(function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
-    <div
+    <section
       className="pointer-events-none fixed bottom-4 right-4 z-80 flex max-w-100 flex-col gap-2"
-      role="region"
       aria-label="Notifications"
     >
       {toasts.map((toast) => (
@@ -44,6 +43,6 @@ export const ToastContainer = memo(function ToastContainer() {
           </button>
         </div>
       ))}
-    </div>
+    </section>
   );
 });

@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { registerSyncFileHooks } from './engine/database';
 
@@ -28,12 +35,12 @@ registerSyncFileHooks({
   },
 });
 
-export * from './index';
-export { default } from './index';
 export {
   NodeFileStorageAdapter,
+  type NodeFileStorageOptions,
   openFileDatabase,
   openFileDatabaseSync,
   saveFileDatabaseSync,
-  type NodeFileStorageOptions,
 } from './adapters/nodeFile';
+export * from './index';
+export { default } from './index';

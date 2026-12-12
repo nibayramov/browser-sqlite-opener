@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { type RefObject, useEffect, useState } from 'react';
 
 const VIRTUALIZE_THRESHOLD = 60;
 
@@ -21,15 +21,18 @@ function computeRange(
   viewportHeight: number,
   totalCount: number,
   rowHeight: number,
-  overscan: number
+  overscan: number,
 ): { startIndex: number; endIndex: number } {
   const visibleCount = Math.ceil(viewportHeight / rowHeight);
   const maxStartIndex = Math.max(0, totalCount - visibleCount);
   const startIndex = Math.min(
     maxStartIndex,
-    Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
+    Math.max(0, Math.floor(scrollTop / rowHeight) - overscan),
   );
-  const endIndex = Math.min(totalCount, startIndex + visibleCount + overscan * 2);
+  const endIndex = Math.min(
+    totalCount,
+    startIndex + visibleCount + overscan * 2,
+  );
   return { startIndex, endIndex };
 }
 
@@ -40,10 +43,11 @@ export function useVirtualRows({
   overscan = 10,
 }: VirtualRowsOptions): VirtualRowsResult {
   const shouldVirtualize = totalCount > VIRTUALIZE_THRESHOLD;
-  const [range, setRange] = useState<{ startIndex: number; endIndex: number }>(() =>
-    shouldVirtualize
-      ? computeRange(0, 800, totalCount, rowHeight, overscan)
-      : { startIndex: 0, endIndex: totalCount }
+  const [range, setRange] = useState<{ startIndex: number; endIndex: number }>(
+    () =>
+      shouldVirtualize
+        ? computeRange(0, 800, totalCount, rowHeight, overscan)
+        : { startIndex: 0, endIndex: totalCount },
   );
 
   useEffect(() => {
@@ -57,10 +61,21 @@ export function useVirtualRows({
       rafId = null;
       const viewportHeight = el.clientHeight || 800;
       const maxScrollTop = Math.max(0, el.scrollHeight - viewportHeight);
-      const clampedScrollTop = Math.max(0, Math.min(el.scrollTop, maxScrollTop));
-      const next = computeRange(clampedScrollTop, viewportHeight, totalCount, rowHeight, overscan);
+      const clampedScrollTop = Math.max(
+        0,
+        Math.min(el.scrollTop, maxScrollTop),
+      );
+      const next = computeRange(
+        clampedScrollTop,
+        viewportHeight,
+        totalCount,
+        rowHeight,
+        overscan,
+      );
       setRange((prev) =>
-        prev.startIndex === next.startIndex && prev.endIndex === next.endIndex ? prev : next
+        prev.startIndex === next.startIndex && prev.endIndex === next.endIndex
+          ? prev
+          : next,
       );
     };
 
@@ -73,7 +88,9 @@ export function useVirtualRows({
     el.addEventListener('scroll', scheduleUpdate, { passive: true });
 
     const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleUpdate) : null;
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(scheduleUpdate)
+        : null;
     observer?.observe(el);
 
     return () => {

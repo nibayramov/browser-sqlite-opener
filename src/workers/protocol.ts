@@ -20,7 +20,11 @@ export interface TablePageQuery {
 export type DeltaKind = 'clean' | 'pages' | 'full';
 
 export type WorkerAction =
-  | { type: 'openBytes'; bytes: Uint8Array; localHandle?: LocalFileHandleLike | null }
+  | {
+      type: 'openBytes';
+      bytes: Uint8Array;
+      localHandle?: LocalFileHandleLike | null;
+    }
   | { type: 'openFromOpfs'; localHandle?: LocalFileHandleLike | null }
   | { type: 'clearOpfs' }
   | { type: 'createEmpty' }
@@ -86,10 +90,10 @@ export type WorkerResultMap = {
     opfsSaved: boolean;
     pendingEditCount: number;
   };
-  clearOpfs: void;
+  clearOpfs: undefined;
   createEmpty: { schema: SchemaItem[]; fileSize: number; opfsSaved: boolean };
-  close: void;
-  setLocalHandle: void;
+  close: undefined;
+  setLocalHandle: undefined;
   syncToLocal: SyncToLocalResult;
   queryPage: { result: QueryResult; totalRows: number };
   executeSql: {
@@ -112,7 +116,12 @@ export type WorkerResultMap = {
 };
 
 export type WorkerEvent =
-  | { kind: 'event'; type: 'syncProgress'; percent: number; phase: 'delta' | 'full' }
+  | {
+      kind: 'event';
+      type: 'syncProgress';
+      percent: number;
+      phase: 'delta' | 'full';
+    }
   | { kind: 'event'; type: 'opfsSeeded'; ok: boolean };
 
 export type WorkerResponse =

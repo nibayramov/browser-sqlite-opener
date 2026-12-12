@@ -1,7 +1,16 @@
 import type { ColumnInfo } from '../core/types';
-import { findMatchingParen, splitTopLevelCommas, unquoteIdent } from './sqlFormat';
+import {
+  findMatchingParen,
+  splitTopLevelCommas,
+  unquoteIdent,
+} from './sqlFormat';
 
-export type ForeignKeyAction = 'NO ACTION' | 'RESTRICT' | 'SET NULL' | 'SET DEFAULT' | 'CASCADE';
+export type ForeignKeyAction =
+  | 'NO ACTION'
+  | 'RESTRICT'
+  | 'SET NULL'
+  | 'SET DEFAULT'
+  | 'CASCADE';
 
 export interface ForeignKeyConstraint {
   columns: string[];
@@ -18,24 +27,39 @@ export interface TableConstraints {
   foreignKeys: ForeignKeyConstraint[];
 }
 
-function parseFkActions(clause: string): { onDelete: ForeignKeyAction; onUpdate: ForeignKeyAction } {
+function parseFkActions(clause: string): {
+  onDelete: ForeignKeyAction;
+  onUpdate: ForeignKeyAction;
+} {
   const parseAct = (raw: string | undefined): ForeignKeyAction => {
     if (!raw) return 'NO ACTION';
     const u = raw.replace(/\s+/g, ' ').trim().toUpperCase();
-    if (u === 'CASCADE' || u === 'RESTRICT' || u === 'SET NULL' || u === 'SET DEFAULT' || u === 'NO ACTION') {
+    if (
+      u === 'CASCADE' ||
+      u === 'RESTRICT' ||
+      u === 'SET NULL' ||
+      u === 'SET DEFAULT' ||
+      u === 'NO ACTION'
+    ) {
       return u;
     }
     return 'NO ACTION';
   };
-  const delMatch = clause.match(/\bON\s+DELETE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|RESTRICT|CASCADE)\b/i);
-  const updMatch = clause.match(/\bON\s+UPDATE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|RESTRICT|CASCADE)\b/i);
+  const delMatch = clause.match(
+    /\bON\s+DELETE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|RESTRICT|CASCADE)\b/i,
+  );
+  const updMatch = clause.match(
+    /\bON\s+UPDATE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|RESTRICT|CASCADE)\b/i,
+  );
   return {
     onDelete: parseAct(delMatch?.[1]),
     onUpdate: parseAct(updMatch?.[1]),
   };
 }
 
-export function parseTableConstraints(createSql: string | null): TableConstraints {
+export function parseTableConstraints(
+  createSql: string | null,
+): TableConstraints {
   const result: TableConstraints = {
     primaryKey: [],
     uniqueGroups: [],
@@ -55,7 +79,10 @@ export function parseTableConstraints(createSql: string | null): TableConstraint
   const parts = splitTopLevelCommas(body);
 
   const parseColList = (raw: string): string[] =>
-    raw.split(',').map((t) => unquoteIdent(t.trim().split(/\s+/)[0])).filter(Boolean);
+    raw
+      .split(',')
+      .map((t) => unquoteIdent(t.trim().split(/\s+/)[0]))
+      .filter(Boolean);
 
   for (const rawPart of parts) {
     let part = rawPart.trim();
@@ -68,7 +95,12 @@ export function parseTableConstraints(createSql: string | null): TableConstraint
       upper.startsWith('CHECK');
 
     if (isTableConstraint) {
-      part = part.replace(/^CONSTRAINT\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+/i, '').trim();
+      part = part
+        .replace(
+          /^CONSTRAINT\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+/i,
+          '',
+        )
+        .trim();
       const u = part.toUpperCase();
       if (u.startsWith('PRIMARY KEY')) {
         const m = part.match(/PRIMARY\s+KEY\s*\(([^)]+)\)/i);
@@ -80,11 +112,12 @@ export function parseTableConstraints(createSql: string | null): TableConstraint
         const pStart = part.indexOf('(');
         if (pStart !== -1) {
           const pEnd = findMatchingParen(part, pStart);
-          if (pEnd !== -1) result.checks.push(part.slice(pStart + 1, pEnd).trim());
+          if (pEnd !== -1)
+            result.checks.push(part.slice(pStart + 1, pEnd).trim());
         }
       } else if (u.startsWith('FOREIGN KEY')) {
         const m = part.match(
-          /FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s*\(([^)]+)\))?([\s\S]*)/i
+          /FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s*\(([^)]+)\))?([\s\S]*)/i,
         );
         if (m) {
           const { onDelete, onUpdate } = parseFkActions(m[4] ?? '');
@@ -101,7 +134,9 @@ export function parseTableConstraints(createSql: string | null): TableConstraint
     }
 
     // Column-level constraints
-    const nameMatch = part.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*([\s\S]*)$/);
+    const nameMatch = part.match(
+      /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*([\s\S]*)$/,
+    );
     if (!nameMatch) continue;
     const colName = unquoteIdent(nameMatch[1]);
     const rest = (nameMatch[2] ?? '').trim();
@@ -113,16 +148,17 @@ export function parseTableConstraints(createSql: string | null): TableConstraint
       result.uniqueGroups.push([colName]);
     }
     const checkRegex = /\bCHECK\s*\(/gi;
-    let cm: RegExpExecArray | null;
-    while ((cm = checkRegex.exec(rest)) !== null) {
+    let cm = checkRegex.exec(rest);
+    while (cm !== null) {
       const pStart = cm.index + cm[0].length - 1;
       const pEnd = findMatchingParen(rest, pStart);
       if (pEnd !== -1) {
         result.checks.push(rest.slice(pStart + 1, pEnd).trim());
       }
+      cm = checkRegex.exec(rest);
     }
     const refMatch = rest.match(
-      /\bREFERENCES\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s*\(([^)]+)\))?([\s\S]*)/i
+      /\bREFERENCES\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s*\(([^)]+)\))?([\s\S]*)/i,
     );
     if (refMatch) {
       const { onDelete, onUpdate } = parseFkActions(refMatch[3] ?? '');

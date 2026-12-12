@@ -1,9 +1,16 @@
-import type { CellValue, ColumnInfo, QueryResult, SchemaItem } from './core/types';
 import { selectTopKRowIndices } from './core/topKHeap';
+import type {
+  CellValue,
+  ColumnInfo,
+  QueryResult,
+  SchemaItem,
+} from './core/types';
 import { compareCellForSort } from './core/values';
 import { Database } from './engine/database';
 
-export async function openDatabaseFromBytes(bytes: Uint8Array): Promise<Database> {
+export async function openDatabaseFromBytes(
+  bytes: Uint8Array,
+): Promise<Database> {
   return Database.deserialize(bytes);
 }
 
@@ -41,7 +48,7 @@ export function queryTablePage(
     sortDirection?: 'ASC' | 'DESC';
     searchTerm?: string;
     columns?: ColumnInfo[];
-  }
+  },
 ): { result: QueryResult; totalRows: number } {
   db.assertOpen();
   const start = performance.now();
@@ -67,7 +74,12 @@ export function queryTablePage(
 
   // Fast path: when searching an uncached table/view with no sort, stream B-Tree leaf pages directly!
   if (hasSearch && !sortColumn) {
-    const fastSearch = db.searchTablePageFast(tableName, trimmedSearch, offset, limit);
+    const fastSearch = db.searchTablePageFast(
+      tableName,
+      trimmedSearch,
+      offset,
+      limit,
+    );
     if (fastSearch) {
       return {
         result: {
@@ -90,7 +102,7 @@ export function queryTablePage(
       sortDirection,
       offset,
       limit,
-      hasSearch ? trimmedSearch : undefined
+      hasSearch ? trimmedSearch : undefined,
     );
     if (fastSort) {
       return {
@@ -128,7 +140,8 @@ export function queryTablePage(
   }
 
   const normSortCol = sortColumn ?? '';
-  const normSortDir: 'ASC' | 'DESC' | '' = sortColumn && sortDirection ? sortDirection : '';
+  const normSortDir: 'ASC' | 'DESC' | '' =
+    sortColumn && sortDirection ? sortDirection : '';
 
   // Check cached full index array (valid while DB is not mutated and rowCount matches)
   const cached = !db.isDirty ? pageIndexCache.get(db) : undefined;
@@ -199,7 +212,14 @@ export function queryTablePage(
 
       // Bounded Top-K heap when requesting an early page of a large dataset (O(N log K))
       if (k > 0 && k <= 2000 && k * 10 < totalRows) {
-        const pageIndices = selectTopKRowIndices(rows, matchedIndices, colIdx, desc, offset, limit);
+        const pageIndices = selectTopKRowIndices(
+          rows,
+          matchedIndices,
+          colIdx,
+          desc,
+          offset,
+          limit,
+        );
         const pageRows = new Array<CellValue[]>(pageIndices.length);
         for (let i = 0; i < pageIndices.length; i++) {
           pageRows[i] = rows[pageIndices[i]];

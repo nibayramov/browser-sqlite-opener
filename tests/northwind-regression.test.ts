@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from '../src/lib/sqlite/node';
 import { loadPublicDbBytes, normalizeRows } from './helpers';
 

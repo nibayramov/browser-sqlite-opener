@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import {
   createEmptyDatabase,
   executeSql,
@@ -22,7 +22,9 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
         ('echo', NULL),
         ('alpha_2', 10);
     `);
-    const custom = await openDatabaseFromBytes(new Uint8Array(native.serialize()));
+    const custom = await openDatabaseFromBytes(
+      new Uint8Array(native.serialize()),
+    );
     native.close();
 
     // Unsorted page
@@ -41,7 +43,10 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
       searchTerm: 'ALPHA',
     });
     expect(searched.totalRows).toBe(2);
-    expect(searched.result.values.map((r) => r[1])).toEqual(['alpha', 'alpha_2']);
+    expect(searched.result.values.map((r) => r[1])).toEqual([
+      'alpha',
+      'alpha_2',
+    ]);
 
     // Sort ASC (NULLs first in SQLite)
     const sortedAsc = queryTablePage(custom, 'items', {
@@ -50,7 +55,14 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
       sortColumn: 'score',
       sortDirection: 'ASC',
     });
-    expect(sortedAsc.result.values.map((r) => r[2])).toEqual([null, 10, 10, 20, 30, 40]);
+    expect(sortedAsc.result.values.map((r) => r[2])).toEqual([
+      null,
+      10,
+      10,
+      20,
+      30,
+      40,
+    ]);
 
     // Sort DESC with search
     const sortedSearch = queryTablePage(custom, 'items', {
@@ -60,14 +72,19 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
       sortDirection: 'DESC',
       searchTerm: 'alpha',
     });
-    expect(sortedSearch.result.values.map((r) => r[1])).toEqual(['alpha_2', 'alpha']);
+    expect(sortedSearch.result.values.map((r) => r[1])).toEqual([
+      'alpha_2',
+      'alpha',
+    ]);
 
     custom.close();
   });
 
   test('queryTablePage handles large dataset Top-K heap sort and deep page fallback', () => {
     const db = createEmptyDatabase();
-    db.exec('CREATE TABLE big (id INTEGER PRIMARY KEY, val INTEGER, label TEXT);');
+    db.exec(
+      'CREATE TABLE big (id INTEGER PRIMARY KEY, val INTEGER, label TEXT);',
+    );
     const values: string[] = [];
     for (let i = 1; i <= 600; i++) {
       values.push(`(${(i * 37) % 100}, 'row_${i}')`);
@@ -85,7 +102,7 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
     expect(early.result.values.length).toBe(5);
     for (let i = 1; i < early.result.values.length; i++) {
       expect(Number(early.result.values[i - 1][1])).toBeGreaterThanOrEqual(
-        Number(early.result.values[i][1])
+        Number(early.result.values[i][1]),
       );
     }
 
@@ -117,7 +134,10 @@ describe('Engine pagination, Top-K sorting, search, and cache invalidation', () 
     expect(viewPage1.result.values.length).toBe(2);
 
     // Mutate underlying table and verify view page reflects updated data
-    executeSql(db, `UPDATE users SET username = 'leyla_page_mut' WHERE id = 1;`);
+    executeSql(
+      db,
+      `UPDATE users SET username = 'leyla_page_mut' WHERE id = 1;`,
+    );
     const viewPage2 = queryTablePage(db, 'v_project_summary', {
       limit: 4,
       offset: 0,

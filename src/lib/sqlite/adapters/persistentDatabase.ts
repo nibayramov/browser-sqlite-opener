@@ -1,4 +1,9 @@
-import type { Changes, QueryResult, SchemaItem, SQLQueryBindings } from '../core/types';
+import type {
+  Changes,
+  QueryResult,
+  SchemaItem,
+  SQLQueryBindings,
+} from '../core/types';
 import { Database } from '../engine/database';
 import type { Statement } from '../engine/statement';
 import type { OpenPersistentOptions, SqliteStorageAdapter } from './types';
@@ -19,7 +24,7 @@ export class PersistentSqliteDatabase {
     db: Database,
     adapter: SqliteStorageAdapter,
     options: OpenPersistentOptions,
-    persistedByteLength: number | null
+    persistedByteLength: number | null,
   ) {
     this._db = db;
     this.adapter = adapter;
@@ -31,7 +36,7 @@ export class PersistentSqliteDatabase {
 
   static async open(
     adapter: SqliteStorageAdapter,
-    options: OpenPersistentOptions = {}
+    options: OpenPersistentOptions = {},
   ): Promise<PersistentSqliteDatabase> {
     const create = options.create ?? true;
     const existing = await adapter.load();
@@ -47,7 +52,12 @@ export class PersistentSqliteDatabase {
       throw new Error('SQLite database does not exist and create is false.');
     }
 
-    return new PersistentSqliteDatabase(db, adapter, options, persistedByteLength);
+    return new PersistentSqliteDatabase(
+      db,
+      adapter,
+      options,
+      persistedByteLength,
+    );
   }
 
   get db(): Database {
@@ -67,32 +77,57 @@ export class PersistentSqliteDatabase {
   exec(sql: string): QueryResult[] {
     this.assertOpen();
     const res = this._db.execRaw(sql);
-    if (this.autoSave && !this.readonly && this._db.isDirty && this._db.txBaseSnapshot === null) {
+    if (
+      this.autoSave &&
+      !this.readonly &&
+      this._db.isDirty &&
+      this._db.txBaseSnapshot === null
+    ) {
       this.scheduleSave();
     }
     return res;
   }
 
-  run<ParamsType extends SQLQueryBindings[]>(sql: string, ...params: ParamsType): Changes {
+  run<ParamsType extends SQLQueryBindings[]>(
+    sql: string,
+    ...params: ParamsType
+  ): Changes {
     this.assertOpen();
     const res = this._db.run(sql, ...params);
-    if (this.autoSave && !this.readonly && this._db.isDirty && this._db.txBaseSnapshot === null) {
+    if (
+      this.autoSave &&
+      !this.readonly &&
+      this._db.isDirty &&
+      this._db.txBaseSnapshot === null
+    ) {
       this.scheduleSave();
     }
     return res;
   }
 
-  prepare<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+  prepare<
+    ReturnType = unknown,
+    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+  >(
     sql: string,
-    params?: ParamsType
-  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+    params?: ParamsType,
+  ): Statement<
+    ReturnType,
+    ParamsType extends any[] ? ParamsType : [ParamsType]
+  > {
     this.assertOpen();
     return this._db.prepare(sql, params);
   }
 
-  query<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
-    sql: string
-  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+  query<
+    ReturnType = unknown,
+    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+  >(
+    sql: string,
+  ): Statement<
+    ReturnType,
+    ParamsType extends any[] ? ParamsType : [ParamsType]
+  > {
     this.assertOpen();
     return this._db.query(sql);
   }
@@ -103,7 +138,12 @@ export class PersistentSqliteDatabase {
     const self = this;
     return function (this: unknown, ...args: Parameters<T>): ReturnType<T> {
       const result = wrapped.apply(this, args);
-      if (self.autoSave && !self.readonly && self._db.isDirty && self._db.txBaseSnapshot === null) {
+      if (
+        self.autoSave &&
+        !self.readonly &&
+        self._db.isDirty &&
+        self._db.txBaseSnapshot === null
+      ) {
         self.scheduleSave();
       }
       return result;

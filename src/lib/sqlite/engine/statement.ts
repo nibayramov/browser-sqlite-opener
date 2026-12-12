@@ -8,11 +8,24 @@ import type {
   SQLQueryBindings,
   TableData,
 } from '../core/types';
-import { coerceByAffinity, getColumnAffinity, UTF8_ENCODER, type SqliteAffinity } from '../core/values';
+import {
+  coerceByAffinity,
+  getColumnAffinity,
+  type SqliteAffinity,
+  UTF8_ENCODER,
+} from '../core/values';
 import { defaultColumnLabel, parseDefaultLiteral } from '../eval/expressions';
 import { getRowidAliasIndex } from '../schema/constraints';
-import type { InsertStatement, SelectStatement, Statement as AstStatement } from '../sql/ast';
-import { bindSqlParams, scanSqlParams, type ParsedSqlParams } from '../sql/params';
+import type {
+  Statement as AstStatement,
+  InsertStatement,
+  SelectStatement,
+} from '../sql/ast';
+import {
+  bindSqlParams,
+  type ParsedSqlParams,
+  scanSqlParams,
+} from '../sql/params';
 import { SqlParser } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
 import { getOrBuildPkIndex, getTableConstraints } from './constraintsEnforcer';
@@ -49,7 +62,12 @@ interface FastInsertPlan {
   pkIdx: PkIndexEntry | null;
   rowidIdx: number;
   defaultTemplate: CellValue[];
-  bindings: { colIdx: number; affinity: SqliteAffinity; paramSlotIdx: number; staticVal: CellValue }[];
+  bindings: {
+    colIdx: number;
+    affinity: SqliteAffinity;
+    paramSlotIdx: number;
+    staticVal: CellValue;
+  }[];
   notNullIndices: number[];
   pkColName: string;
   paramSlots: ParamSlot[];
@@ -95,7 +113,10 @@ type PreparedFastPlan = FastInsertPlan | FastPkSelectPlan | FastRangeSelectPlan;
 const PARAM_SENTINEL_PREFIX = '__SQLITE_P_';
 const PARAM_SENTINEL_SUFFIX = '__';
 
-function extractParamTemplate(sql: string): { templateSql: string; slots: ParamSlot[] } {
+function extractParamTemplate(sql: string): {
+  templateSql: string;
+  slots: ParamSlot[];
+} {
   const slots: ParamSlot[] = [];
   let posIdx = 0;
   let out = '';
@@ -167,7 +188,11 @@ function extractParamTemplate(sql: string): { templateSql: string; slots: ParamS
         out += `'${PARAM_SENTINEL_PREFIX}${slotIdx}${PARAM_SENTINEL_SUFFIX}'`;
         continue;
       }
-      if ((ch === '$' || ch === ':' || ch === '@') && i + 1 < len && /[A-Za-z_]/.test(sql[i + 1])) {
+      if (
+        (ch === '$' || ch === ':' || ch === '@') &&
+        i + 1 < len &&
+        /[A-Za-z_]/.test(sql[i + 1])
+      ) {
         let j = i + 1;
         while (j < len && /[A-Za-z0-9_$]/.test(sql[j])) j++;
         const fullKey = sql.slice(i, j);
@@ -193,16 +218,22 @@ function getSentinelSlotIndex(val: CellValue): number {
     val.startsWith(PARAM_SENTINEL_PREFIX) &&
     val.endsWith(PARAM_SENTINEL_SUFFIX)
   ) {
-    const num = Number(val.slice(PARAM_SENTINEL_PREFIX.length, -PARAM_SENTINEL_SUFFIX.length));
+    const num = Number(
+      val.slice(PARAM_SENTINEL_PREFIX.length, -PARAM_SENTINEL_SUFFIX.length),
+    );
     if (Number.isInteger(num) && num >= 0) return num;
   }
   return -1;
 }
 
-function normalizeFastParamCell(val: unknown): { ok: boolean; value: CellValue } {
+function normalizeFastParamCell(val: unknown): {
+  ok: boolean;
+  value: CellValue;
+} {
   if (val === null || val === undefined) return { ok: true, value: null };
   if (typeof val === 'boolean') return { ok: true, value: val ? 1 : 0 };
-  if (typeof val === 'number') return { ok: true, value: Number.isFinite(val) ? val : null };
+  if (typeof val === 'number')
+    return { ok: true, value: Number.isFinite(val) ? val : null };
   if (typeof val === 'string') return { ok: true, value: val };
   if (val instanceof Uint8Array) return { ok: true, value: val };
   return { ok: false, value: null };
@@ -211,12 +242,13 @@ function normalizeFastParamCell(val: unknown): { ok: boolean; value: CellValue }
 function resolveFastParamValue(
   slots: ParamSlot[],
   slotIdx: number,
-  params: unknown[]
+  params: unknown[],
 ): { ok: boolean; value: CellValue } {
   const slot = slots[slotIdx];
   if (!slot) return { ok: true, value: null };
   if (slot.kind === 'pos') {
-    const positional = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+    const positional =
+      params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
     return normalizeFastParamCell(positional[slot.idx]);
   }
   const namedObj =
@@ -230,10 +262,10 @@ function resolveFastParamValue(
       ? (params[0] as Record<string, unknown>)
       : null;
   if (!namedObj) return { ok: false, value: null };
-  if (Object.prototype.hasOwnProperty.call(namedObj, slot.fullKey)) {
+  if (Object.hasOwn(namedObj, slot.fullKey)) {
     return normalizeFastParamCell(namedObj[slot.fullKey]);
   }
-  if (Object.prototype.hasOwnProperty.call(namedObj, slot.bareKey)) {
+  if (Object.hasOwn(namedObj, slot.bareKey)) {
     return normalizeFastParamCell(namedObj[slot.bareKey]);
   }
   return { ok: true, value: null };
@@ -274,7 +306,7 @@ function isReaderAst(ast: AstStatement | null): boolean {
 
 function convertCellValue(
   val: CellValue,
-  safeIntegers: boolean
+  safeIntegers: boolean,
 ): string | bigint | number | Uint8Array | null {
   if (val === null || val === undefined) return null;
   if (val instanceof Uint8Array) return val;
@@ -331,7 +363,8 @@ function inferRuntimeColumnType(val: CellValue): ColumnTypeName {
 export class Statement<
   ReturnType = unknown,
   ParamsType extends SQLQueryBindings[] = any[],
-> implements Disposable {
+> implements Disposable
+{
   private readonly host: StatementHost;
   private readonly sql: string;
   private readonly parsedParams: ParsedSqlParams;
@@ -352,10 +385,17 @@ export class Statement<
 
   readonly native: any;
 
-  constructor(hostOrNative: StatementHost | any, sql?: string, initialParams?: unknown[]) {
-    if (!hostOrNative || typeof hostOrNative.execSingleInternal !== 'function') {
+  constructor(
+    hostOrNative: StatementHost | any,
+    sql?: string,
+    initialParams?: unknown[],
+  ) {
+    if (
+      !hostOrNative ||
+      typeof hostOrNative.execSingleInternal !== 'function'
+    ) {
       throw new TypeError(
-        'Statement constructor is internal; use Database.prepare() or Database.query()'
+        'Statement constructor is internal; use Database.prepare() or Database.query()',
       );
     }
     this.host = hostOrNative as StatementHost;
@@ -422,7 +462,10 @@ export class Statement<
       const { templateSql, slots } = extractParamTemplate(this.sql);
       this.paramSlots = slots;
       const tokens = tokenize(templateSql);
-      this.parsedTemplateStmt = new SqlParser(tokens, templateSql).parseSingle();
+      this.parsedTemplateStmt = new SqlParser(
+        tokens,
+        templateSql,
+      ).parseSingle();
     } catch {
       this.parsedTemplateStmt = null;
     }
@@ -434,13 +477,16 @@ export class Statement<
     if (this.fastPlanCheckedVersion === ctx.schemaVersion) {
       if (this.fastPlan && ctx.tableCache.has(this.fastPlan.tblKey)) {
         if (this.fastPlan.kind === 'pkSelect') {
-          if (ctx.pkIndexCache.get(this.fastPlan.tblKey) === this.fastPlan.pkIdx) {
+          if (
+            ctx.pkIndexCache.get(this.fastPlan.tblKey) === this.fastPlan.pkIdx
+          ) {
             return this.fastPlan;
           }
         } else if (this.fastPlan.kind === 'rangeSelect') {
           if (
-            ctx.secondaryIndexCache.get(this.fastPlan.tblKey)?.get(this.fastPlan.secIdx.name) ===
-              this.fastPlan.secIdx &&
+            ctx.secondaryIndexCache
+              .get(this.fastPlan.tblKey)
+              ?.get(this.fastPlan.secIdx.name) === this.fastPlan.secIdx &&
             this.fastPlan.secIdx.rowCount === this.fastPlan.data.rows.length
           ) {
             return this.fastPlan;
@@ -470,14 +516,19 @@ export class Statement<
     }
     if (stmt.kind === 'select') {
       this.fastPlan =
-        this.tryBuildFastPkSelectPlan(ctx, stmt) ?? this.tryBuildFastRangeSelectPlan(ctx, stmt);
+        this.tryBuildFastPkSelectPlan(ctx, stmt) ??
+        this.tryBuildFastRangeSelectPlan(ctx, stmt);
       return this.fastPlan;
     }
     return null;
   }
 
-  private tryBuildFastInsertPlan(ctx: EngineContext, stmt: InsertStatement): FastInsertPlan | null {
-    const hasOneLiteralRow = stmt.literalRows !== undefined && stmt.literalRows.length === 1;
+  private tryBuildFastInsertPlan(
+    ctx: EngineContext,
+    stmt: InsertStatement,
+  ): FastInsertPlan | null {
+    const hasOneLiteralRow =
+      stmt.literalRows !== undefined && stmt.literalRows.length === 1;
     const hasOneExprRow = stmt.rows.length === 1;
     if (
       stmt.select ||
@@ -492,7 +543,8 @@ export class Statement<
     const tblKey = stmt.table.toLowerCase();
     for (let i = 0; i < ctx.masterRows.length; i++) {
       const m = ctx.masterRows[i];
-      if (m.type === 'trigger' && m.tbl_name.toLowerCase() === tblKey && m.sql) return null;
+      if (m.type === 'trigger' && m.tbl_name.toLowerCase() === tblKey && m.sql)
+        return null;
       if (
         m.type === 'index' &&
         m.tbl_name.toLowerCase() === tblKey &&
@@ -503,8 +555,10 @@ export class Statement<
       }
     }
     const constraints = getTableConstraints(ctx, stmt.table);
-    if (constraints.uniqueGroups.length > 0 || constraints.checks.length > 0) return null;
-    if (ctx.foreignKeysEnabled && constraints.foreignKeys.length > 0) return null;
+    if (constraints.uniqueGroups.length > 0 || constraints.checks.length > 0)
+      return null;
+    if (ctx.foreignKeysEnabled && constraints.foreignKeys.length > 0)
+      return null;
     if (constraints.primaryKey.length > 1) return null;
 
     let data: TableData;
@@ -522,7 +576,7 @@ export class Statement<
       cols.some(
         (c) =>
           c.dflt_value !== null &&
-          /CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|\(/i.test(c.dflt_value)
+          /CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|\(/i.test(c.dflt_value),
       )
     ) {
       return null;
@@ -548,7 +602,7 @@ export class Statement<
       if (stmt.columns.length !== valRow.length) return null;
       for (let i = 0; i < stmt.columns.length; i++) {
         const colIdx = cols.findIndex(
-          (c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase()
+          (c) => c.name.toLowerCase() === stmt.columns![i].toLowerCase(),
         );
         if (colIdx === -1) return null;
         const val = valRow[i];
@@ -600,7 +654,7 @@ export class Statement<
 
   private tryBuildFastPkSelectPlan(
     ctx: EngineContext,
-    stmt: SelectStatement
+    stmt: SelectStatement,
   ): FastPkSelectPlan | null {
     if (
       !stmt.from ||
@@ -633,12 +687,20 @@ export class Statement<
     if (!pkIdx) return null;
 
     const alias = (stmt.from.alias ?? tblName).toLowerCase();
-    let colExpr: Extract<typeof stmt.where.left, { kind: 'column' }> | null = null;
-    let litExpr: Extract<typeof stmt.where.left, { kind: 'literal' }> | null = null;
-    if (stmt.where.left.kind === 'column' && stmt.where.right.kind === 'literal') {
+    let colExpr: Extract<typeof stmt.where.left, { kind: 'column' }> | null =
+      null;
+    let litExpr: Extract<typeof stmt.where.left, { kind: 'literal' }> | null =
+      null;
+    if (
+      stmt.where.left.kind === 'column' &&
+      stmt.where.right.kind === 'literal'
+    ) {
       colExpr = stmt.where.left;
       litExpr = stmt.where.right;
-    } else if (stmt.where.right.kind === 'column' && stmt.where.left.kind === 'literal') {
+    } else if (
+      stmt.where.right.kind === 'column' &&
+      stmt.where.left.kind === 'literal'
+    ) {
       colExpr = stmt.where.right;
       litExpr = stmt.where.left;
     }
@@ -651,7 +713,7 @@ export class Statement<
       return null;
     }
     const whereColIdx = cols.findIndex(
-      (c) => c.name.toLowerCase() === colExpr!.name.toLowerCase()
+      (c) => c.name.toLowerCase() === colExpr!.name.toLowerCase(),
     );
     if (whereColIdx !== pkIdx.colIdx) return null;
 
@@ -673,7 +735,9 @@ export class Statement<
           return null;
         }
         const ci = cols.findIndex(
-          (c) => c.name.toLowerCase() === (it.expr as { name: string }).name.toLowerCase()
+          (c) =>
+            c.name.toLowerCase() ===
+            (it.expr as { name: string }).name.toLowerCase(),
         );
         if (ci === -1) return null;
         projColIndices.push(ci);
@@ -700,11 +764,15 @@ export class Statement<
 
   private lookupFastPkRow(
     plan: FastPkSelectPlan,
-    params: unknown[]
+    params: unknown[],
   ): { ok: boolean; row: CellValue[] | null } {
     let keyVal: CellValue;
     if (plan.paramSlotIdx >= 0) {
-      const resolved = resolveFastParamValue(plan.paramSlots, plan.paramSlotIdx, params);
+      const resolved = resolveFastParamValue(
+        plan.paramSlots,
+        plan.paramSlotIdx,
+        params,
+      );
       if (!resolved.ok) return { ok: false, row: null };
       keyVal = resolved.value;
     } else {
@@ -725,7 +793,7 @@ export class Statement<
 
   private tryBuildFastRangeSelectPlan(
     ctx: EngineContext,
-    stmt: SelectStatement
+    stmt: SelectStatement,
   ): FastRangeSelectPlan | null {
     if (
       !stmt.from ||
@@ -752,7 +820,11 @@ export class Statement<
     const cols = ctx.getTableColumns(tblName);
     const alias = (stmt.from.alias ?? tblName).toLowerCase();
 
-    const resolveSimpleCol = (expr: { kind: string; table?: string; name?: string }): number => {
+    const resolveSimpleCol = (expr: {
+      kind: string;
+      table?: string;
+      name?: string;
+    }): number => {
       if (expr.kind !== 'column' || !expr.name) return -1;
       if (
         expr.table &&
@@ -761,7 +833,9 @@ export class Statement<
       ) {
         return -1;
       }
-      return cols.findIndex((c) => c.name.toLowerCase() === expr.name!.toLowerCase());
+      return cols.findIndex(
+        (c) => c.name.toLowerCase() === expr.name!.toLowerCase(),
+      );
     };
 
     let targetColIdx = -1;
@@ -775,7 +849,12 @@ export class Statement<
     let maxInc = true;
 
     const w = stmt.where;
-    if (w.kind === 'between' && !w.negated && w.low.kind === 'literal' && w.high.kind === 'literal') {
+    if (
+      w.kind === 'between' &&
+      !w.negated &&
+      w.low.kind === 'literal' &&
+      w.high.kind === 'literal'
+    ) {
       targetColIdx = resolveSimpleCol(w.expr);
       if (targetColIdx < 0) return null;
       hasMin = true;
@@ -817,14 +896,21 @@ export class Statement<
     let orderDesc = false;
     if (stmt.orderBy.length === 1) {
       const ord = stmt.orderBy[0];
-      if (ord.nocase || ord.collation || ord.expr.kind !== 'column') return null;
+      if (ord.nocase || ord.collation || ord.expr.kind !== 'column')
+        return null;
       const ordColIdx = resolveSimpleCol(ord.expr);
       if (ordColIdx !== targetColIdx) return null;
       orderDesc = ord.direction === 'DESC';
     }
 
-    const secIdx = getOrBuildSingleColIndex(ctx, tblName, targetColIdx, cachedData, cols);
-    if (!secIdx || !secIdx.col0Slice) return null;
+    const secIdx = getOrBuildSingleColIndex(
+      ctx,
+      tblName,
+      targetColIdx,
+      cachedData,
+      cols,
+    );
+    if (!secIdx?.col0Slice) return null;
 
     const projColIndices: number[] = [];
     const projColNames: string[] = [];
@@ -870,38 +956,80 @@ export class Statement<
 
   private lookupFastRangeSlice(
     plan: FastRangeSelectPlan,
-    params: unknown[]
+    params: unknown[],
   ): { ok: boolean; lo: number; hi: number; rowIndices: Int32Array } {
     let minVal: CellValue | null = null;
     let maxVal: CellValue | null = null;
     if (plan.hasMin) {
       if (plan.minSlotIdx >= 0) {
-        const resolved = resolveFastParamValue(plan.paramSlots, plan.minSlotIdx, params);
-        if (!resolved.ok) return { ok: false, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        const resolved = resolveFastParamValue(
+          plan.paramSlots,
+          plan.minSlotIdx,
+          params,
+        );
+        if (!resolved.ok)
+          return {
+            ok: false,
+            lo: 0,
+            hi: 0,
+            rowIndices: plan.secIdx.col0Slice!.rowIndices,
+          };
         minVal = resolved.value;
       } else {
         minVal = plan.minStatic;
       }
       if (minVal === null || minVal === undefined) {
-        return { ok: true, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        return {
+          ok: true,
+          lo: 0,
+          hi: 0,
+          rowIndices: plan.secIdx.col0Slice!.rowIndices,
+        };
       }
     }
     if (plan.hasMax) {
       if (plan.maxSlotIdx >= 0) {
-        const resolved = resolveFastParamValue(plan.paramSlots, plan.maxSlotIdx, params);
-        if (!resolved.ok) return { ok: false, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        const resolved = resolveFastParamValue(
+          plan.paramSlots,
+          plan.maxSlotIdx,
+          params,
+        );
+        if (!resolved.ok)
+          return {
+            ok: false,
+            lo: 0,
+            hi: 0,
+            rowIndices: plan.secIdx.col0Slice!.rowIndices,
+          };
         maxVal = resolved.value;
       } else {
         maxVal = plan.maxStatic;
       }
       if (maxVal === null || maxVal === undefined) {
-        return { ok: true, lo: 0, hi: 0, rowIndices: plan.secIdx.col0Slice!.rowIndices };
+        return {
+          ok: true,
+          lo: 0,
+          hi: 0,
+          rowIndices: plan.secIdx.col0Slice!.rowIndices,
+        };
       }
     }
     const slice = plan.secIdx.col0Slice!;
-    const bounds = lookupSliceRange(slice, minVal, plan.minInc, maxVal, plan.maxInc);
-    if (!bounds) return { ok: false, lo: 0, hi: 0, rowIndices: slice.rowIndices };
-    return { ok: true, lo: bounds[0], hi: bounds[1], rowIndices: slice.rowIndices };
+    const bounds = lookupSliceRange(
+      slice,
+      minVal,
+      plan.minInc,
+      maxVal,
+      plan.maxInc,
+    );
+    if (!bounds)
+      return { ok: false, lo: 0, hi: 0, rowIndices: slice.rowIndices };
+    return {
+      ok: true,
+      lo: bounds[0],
+      hi: bounds[1],
+      rowIndices: slice.rowIndices,
+    };
   }
 
   private executeInternal(params: unknown[]): QueryResult {
@@ -909,7 +1037,11 @@ export class Statement<
     this._cursorGeneration++;
     const effectiveParams = this.resolveParams(params);
     if (!this._readonly && this.host.isReadonly) {
-      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+      throw new SQLiteError(
+        'attempt to write a readonly database',
+        8,
+        'SQLITE_READONLY',
+      );
     }
     if (
       this.parsedParams.tokens.length === 0 &&
@@ -918,10 +1050,15 @@ export class Statement<
     ) {
       return this.host.execAstInternal(this.parsedAst, !this._readonly);
     }
-    const boundSql = bindSqlParams(this.sql, this.parsedParams, effectiveParams, {
-      strict: this.host.isStrict,
-      safeIntegers: this._safeIntegers,
-    });
+    const boundSql = bindSqlParams(
+      this.sql,
+      this.parsedParams,
+      effectiveParams,
+      {
+        strict: this.host.isStrict,
+        safeIntegers: this._safeIntegers,
+      },
+    );
     return this.host.execSingleInternal(boundSql, !this._readonly);
   }
 
@@ -966,7 +1103,9 @@ export class Statement<
           const pNames = plan.projColNames;
           const pLen = pCols.length;
           for (let i = 0; i < count; i++) {
-            const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+            const pos = plan.orderDesc
+              ? lookup.hi - 1 - plan.offset - i
+              : lookup.lo + plan.offset + i;
             const row = srcRows[rIdx[pos]];
             const projRow = new Array<CellValue>(pLen);
             for (let c = 0; c < pLen; c++) projRow[c] = row[pCols[c]];
@@ -1009,10 +1148,13 @@ export class Statement<
           this._cursorGeneration++;
           const total = Math.max(0, lookup.hi - lookup.lo);
           if (total <= plan.offset || plan.limit === 0) return null;
-          const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset : lookup.lo + plan.offset;
+          const pos = plan.orderDesc
+            ? lookup.hi - 1 - plan.offset
+            : lookup.lo + plan.offset;
           const row = plan.data.rows[lookup.rowIndices[pos]];
           const projRow = new Array<CellValue>(plan.projColIndices.length);
-          for (let c = 0; c < plan.projColIndices.length; c++) projRow[c] = row[plan.projColIndices[c]];
+          for (let c = 0; c < plan.projColIndices.length; c++)
+            projRow[c] = row[plan.projColIndices[c]];
           return this.buildRowObject(plan.projColNames, projRow);
         }
       }
@@ -1022,7 +1164,9 @@ export class Statement<
     return this.buildRowObject(res.columns, res.values[0]);
   }
 
-  values(...params: ParamsType): Array<Array<string | bigint | number | Uint8Array | null>> {
+  values(
+    ...params: ParamsType
+  ): Array<Array<string | bigint | number | Uint8Array | null>> {
     this.assertActive();
     if (!this.host.isStrict) {
       const plan = this.tryBuildFastPlan();
@@ -1033,10 +1177,13 @@ export class Statement<
           this._cursorGeneration++;
           if (!lookup.row) return [];
           const proj = new Array<string | bigint | number | Uint8Array | null>(
-            plan.projColIndices.length
+            plan.projColIndices.length,
           );
           for (let c = 0; c < plan.projColIndices.length; c++) {
-            proj[c] = convertCellValue(lookup.row[plan.projColIndices[c]], this._safeIntegers);
+            proj[c] = convertCellValue(
+              lookup.row[plan.projColIndices[c]],
+              this._safeIntegers,
+            );
           }
           return [proj];
         }
@@ -1048,7 +1195,9 @@ export class Statement<
           const total = Math.max(0, lookup.hi - lookup.lo);
           const avail = Math.max(0, total - plan.offset);
           const count = plan.limit >= 0 ? Math.min(plan.limit, avail) : avail;
-          const out = new Array<Array<string | bigint | number | Uint8Array | null>>(count);
+          const out = new Array<
+            Array<string | bigint | number | Uint8Array | null>
+          >(count);
           const srcRows = plan.data.rows;
           const rIdx = lookup.rowIndices;
           const pCols = plan.projColIndices;
@@ -1058,15 +1207,21 @@ export class Statement<
             const c0 = pCols[0];
             const c1 = pCols[1];
             for (let i = 0; i < count; i++) {
-              const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+              const pos = plan.orderDesc
+                ? lookup.hi - 1 - plan.offset - i
+                : lookup.lo + plan.offset + i;
               const row = srcRows[rIdx[pos]];
               out[i] = [row[c0] as any, row[c1] as any];
             }
           } else {
             for (let i = 0; i < count; i++) {
-              const pos = plan.orderDesc ? lookup.hi - 1 - plan.offset - i : lookup.lo + plan.offset + i;
+              const pos = plan.orderDesc
+                ? lookup.hi - 1 - plan.offset - i
+                : lookup.lo + plan.offset + i;
               const row = srcRows[rIdx[pos]];
-              const proj = new Array<string | bigint | number | Uint8Array | null>(pLen);
+              const proj = new Array<
+                string | bigint | number | Uint8Array | null
+              >(pLen);
               for (let c = 0; c < pLen; c++) {
                 proj[c] = convertCellValue(row[pCols[c]], safeInt);
               }
@@ -1090,10 +1245,14 @@ export class Statement<
       }
       return rows as Array<Array<string | bigint | number | Uint8Array | null>>;
     }
-    const out = new Array<Array<string | bigint | number | Uint8Array | null>>(rows.length);
+    const out = new Array<Array<string | bigint | number | Uint8Array | null>>(
+      rows.length,
+    );
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r];
-      const converted = new Array<string | bigint | number | Uint8Array | null>(row.length);
+      const converted = new Array<string | bigint | number | Uint8Array | null>(
+        row.length,
+      );
       for (let c = 0; c < row.length; c++) {
         converted[c] = convertCellValue(row[c], this._safeIntegers);
       }
@@ -1137,7 +1296,7 @@ export class Statement<
             const resolved = resolveFastParamValue(
               plan.paramSlots,
               b.paramSlotIdx,
-              effectiveParams
+              effectiveParams,
             );
             if (!resolved.ok) {
               allResolved = false;
@@ -1178,7 +1337,7 @@ export class Statement<
               throw new SQLiteError(
                 `NOT NULL constraint failed: ${plan.tableName}.${plan.cols[ci].name}`,
                 1299,
-                'SQLITE_CONSTRAINT_NOTNULL'
+                'SQLITE_CONSTRAINT_NOTNULL',
               );
             }
           }
@@ -1191,7 +1350,7 @@ export class Statement<
                 throw new SQLiteError(
                   `PRIMARY KEY constraint failed: ${plan.tableName}.${plan.pkColName}`,
                   1555,
-                  'SQLITE_CONSTRAINT_PRIMARYKEY'
+                  'SQLITE_CONSTRAINT_PRIMARYKEY',
                 );
               }
               plan.pkIdx.map.set(normPk, plan.data.rows.length);
@@ -1240,16 +1399,18 @@ export class Statement<
       next(): IteratorResult<ReturnType> {
         if (self._finalized) {
           throw new SQLiteError(
-            self._closedByDb ? 'Database has closed' : 'Statement has finalized',
+            self._closedByDb
+              ? 'Database has closed'
+              : 'Statement has finalized',
             21,
-            'SQLITE_MISUSE'
+            'SQLITE_MISUSE',
           );
         }
         if (self._cursorGeneration !== myGen) {
           throw new SQLiteError(
             'Statement iterator was invalidated by another query on the same Statement',
             21,
-            'SQLITE_MISUSE'
+            'SQLITE_MISUSE',
           );
         }
         if (idx >= rows.length) {
@@ -1269,7 +1430,10 @@ export class Statement<
     return this.iterate(...([] as unknown as ParamsType));
   }
 
-  private resolveSelectMetadata(): { names: string[]; declared: Array<string | null> } | null {
+  private resolveSelectMetadata(): {
+    names: string[];
+    declared: Array<string | null>;
+  } | null {
     const ast = this.parsedAst;
     if (!ast) return { names: [], declared: [] };
 
@@ -1278,13 +1442,16 @@ export class Statement<
     }
 
     if (
-      (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete') &&
+      (ast.kind === 'insert' ||
+        ast.kind === 'update' ||
+        ast.kind === 'delete') &&
       ast.returning &&
       ast.returning.length > 0
     ) {
       const tableCols = this.host.getTableColumns(ast.table);
       const colTypeMap = new Map<string, string>();
-      for (const c of tableCols) colTypeMap.set(c.name.toLowerCase(), c.type || '');
+      for (const c of tableCols)
+        colTypeMap.set(c.name.toLowerCase(), c.type || '');
       const names: string[] = [];
       const declared: Array<string | null> = [];
       for (let i = 0; i < ast.returning.length; i++) {
@@ -1310,9 +1477,10 @@ export class Statement<
     return null;
   }
 
-  private resolveSelectAstMetadata(
-    ast: SelectStatement
-  ): { names: string[]; declared: Array<string | null> } {
+  private resolveSelectAstMetadata(ast: SelectStatement): {
+    names: string[];
+    declared: Array<string | null>;
+  } {
     const sourceTables: {
       alias: string;
       tableName: string;
@@ -1326,12 +1494,19 @@ export class Statement<
         sourceTables.push({
           alias,
           tableName: ref.name.toLowerCase(),
-          cols: sub.names.map((n, i) => ({ name: n, type: sub.declared[i] ?? '' })),
+          cols: sub.names.map((n, i) => ({
+            name: n,
+            type: sub.declared[i] ?? '',
+          })),
         });
       } else {
         const tableCols = this.host.getTableColumns(ref.name);
         if (tableCols.length > 0) {
-          sourceTables.push({ alias, tableName: ref.name.toLowerCase(), cols: tableCols });
+          sourceTables.push({
+            alias,
+            tableName: ref.name.toLowerCase(),
+            cols: tableCols,
+          });
         } else {
           try {
             const colNames = this.host.getSourceColumnNames(ref.name);
@@ -1360,7 +1535,12 @@ export class Statement<
         const seenNaturalCols = new Set<string>();
         for (let sIdx = 0; sIdx < sourceTables.length; sIdx++) {
           const src = sourceTables[sIdx];
-          if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+          if (
+            tblFilter &&
+            src.alias !== tblFilter &&
+            src.tableName !== tblFilter
+          )
+            continue;
           const joinClause = sIdx > 0 ? ast.joins[sIdx - 1] : undefined;
           const skipCols = new Set<string>();
           if (!tblFilter && joinClause) {
@@ -1385,7 +1565,12 @@ export class Statement<
           const tblFilter = it.expr.table?.toLowerCase();
           let foundType: string | null = null;
           for (const src of sourceTables) {
-            if (tblFilter && src.alias !== tblFilter && src.tableName !== tblFilter) continue;
+            if (
+              tblFilter &&
+              src.alias !== tblFilter &&
+              src.tableName !== tblFilter
+            )
+              continue;
             const hit = src.cols.find((c) => c.name.toLowerCase() === colLower);
             if (hit) {
               foundType = hit.type && hit.type.length > 0 ? hit.type : null;
@@ -1407,10 +1592,15 @@ export class Statement<
     if (!this._reader) return [];
     const meta = this.resolveSelectMetadata();
     if (meta && meta.names.length > 0) return meta.names;
-    const boundSql = bindSqlParams(this.sql, this.parsedParams, this._lastParams, {
-      strict: false,
-      safeIntegers: this._safeIntegers,
-    });
+    const boundSql = bindSqlParams(
+      this.sql,
+      this.parsedParams,
+      this._lastParams,
+      {
+        strict: false,
+        safeIntegers: this._safeIntegers,
+      },
+    );
     const res = this.host.execSingleInternal(boundSql, false);
     return res.columns.slice();
   }
@@ -1440,14 +1630,19 @@ export class Statement<
       throw new SQLiteError(
         'columnTypes is only available for read-only statements',
         21,
-        'SQLITE_MISUSE'
+        'SQLITE_MISUSE',
       );
     }
     if (!this._reader) return [];
-    const boundSql = bindSqlParams(this.sql, this.parsedParams, this._lastParams, {
-      strict: false,
-      safeIntegers: this._safeIntegers,
-    });
+    const boundSql = bindSqlParams(
+      this.sql,
+      this.parsedParams,
+      this._lastParams,
+      {
+        strict: false,
+        safeIntegers: this._safeIntegers,
+      },
+    );
     const res = this.host.execSingleInternal(boundSql, false);
     if (res.values.length === 0) {
       return res.columns.map(() => 'NULL');
@@ -1506,7 +1701,12 @@ export class Statement<
     }
   }
 
-  toJSON(): { sql: string; isFinalized: boolean; paramsCount: number; columnNames: string[] } {
+  toJSON(): {
+    sql: string;
+    isFinalized: boolean;
+    paramsCount: number;
+    columnNames: string[];
+  } {
     if (this._finalized) {
       return {
         sql: '',

@@ -12,9 +12,21 @@ export type Expr =
   | { kind: 'inSubquery'; expr: Expr; query: SelectStatement; negated: boolean }
   | { kind: 'subquery'; query: SelectStatement }
   | { kind: 'exists'; query: SelectStatement }
-  | { kind: 'func'; name: string; args: Expr[]; distinct?: boolean; filter?: Expr; over?: WindowSpec }
+  | {
+      kind: 'func';
+      name: string;
+      args: Expr[];
+      distinct?: boolean;
+      filter?: Expr;
+      over?: WindowSpec;
+    }
   | { kind: 'cast'; expr: Expr; targetType: string }
-  | { kind: 'case'; baseExpr?: Expr; whens: { cond: Expr; then: Expr }[]; elseExpr?: Expr }
+  | {
+      kind: 'case';
+      baseExpr?: Expr;
+      whens: { cond: Expr; then: Expr }[];
+      elseExpr?: Expr;
+    }
   | { kind: 'rowValue'; items: Expr[] }
   | { kind: 'collate'; expr: Expr; collation: CollationName };
 
@@ -90,7 +102,12 @@ export interface SelectStatement {
   offset?: number;
 }
 
-export type ConflictAction = 'ABORT' | 'IGNORE' | 'REPLACE' | 'FAIL' | 'ROLLBACK';
+export type ConflictAction =
+  | 'ABORT'
+  | 'IGNORE'
+  | 'REPLACE'
+  | 'FAIL'
+  | 'ROLLBACK';
 
 export interface PragmaStatement {
   kind: 'pragma';

@@ -1,5 +1,5 @@
-import type { CellValue } from '../core/types';
 import { TopKRowidHeap } from '../core/topKHeap';
+import type { CellValue } from '../core/types';
 import { UTF8_DECODER } from '../core/values';
 import { readOverflowPayload } from './overflow';
 import {
@@ -33,7 +33,7 @@ export function readTableRowsDirect(
   rowidAliasIdx: number,
   colMask?: Uint8Array,
   maxNeededCol?: number,
-  rowidTracker?: RowidTracker
+  rowidTracker?: RowidTracker,
 ): CellValue[][] {
   const hasMask = colMask !== undefined && maxNeededCol !== undefined;
   if (hasMask && maxNeededCol < 0) {
@@ -51,7 +51,11 @@ export function readTableRowsDirect(
   const byteLen = bytes.byteLength;
   let stBuf = serialTypesScratch;
   const maskedOutLen = hasMask ? maxNeededCol + 1 : 0;
-  const maskRowidNeeded = hasMask && rowidAliasIdx >= 0 && rowidAliasIdx < maskedOutLen && colMask[rowidAliasIdx] === 1;
+  const maskRowidNeeded =
+    hasMask &&
+    rowidAliasIdx >= 0 &&
+    rowidAliasIdx < maskedOutLen &&
+    colMask[rowidAliasIdx] === 1;
 
   function visitPage(pageNum: number) {
     if (pageNum < 1) return;
@@ -60,7 +64,8 @@ export function readTableRowsDirect(
 
     const pageHeaderStart = pageStart + (pageNum === 1 ? 100 : 0);
     const pageType = bytes[pageHeaderStart];
-    const cellCount = (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
+    const cellCount =
+      (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
 
     if (pageType === 0x0d) {
       const cellPointerArrayStart = pageHeaderStart + 8;
@@ -121,7 +126,7 @@ export function readTableRowsDirect(
 
             const values = new Array<CellValue>(maskedOutLen);
             let bodyPos = headerEnd;
-            const decodeCount = stCount < maskedOutLen ? stCount : maskedOutLen;
+            const decodeCount = Math.min(stCount, maskedOutLen);
 
             for (let c = 0; c < decodeCount; c++) {
               const st = stBuf[c];
@@ -139,7 +144,8 @@ export function readTableRowsDirect(
                 values[c] = (bytes[bodyPos] << 24) >> 24;
                 bodyPos += 1;
               } else if (st === 2) {
-                values[c] = (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
+                values[c] =
+                  (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
                 bodyPos += 2;
               } else if (st === 7) {
                 values[c] = view.getFloat64(bodyPos, false);
@@ -156,14 +162,20 @@ export function readTableRowsDirect(
                   values[c] =
                     len === 1 && bytes[bodyPos] < 0x80
                       ? String.fromCharCode(bytes[bodyPos])
-                      : UTF8_DECODER.decode(bytes.subarray(bodyPos, bodyPos + len));
+                      : UTF8_DECODER.decode(
+                          bytes.subarray(bodyPos, bodyPos + len),
+                        );
                 } else {
                   values[c] = decodeTextSlice(bytes, bodyPos, len, encoding);
                 }
                 bodyPos += len;
               } else if (st === 3) {
                 values[c] =
-                  (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+                  (((bytes[bodyPos] << 16) |
+                    (bytes[bodyPos + 1] << 8) |
+                    bytes[bodyPos + 2]) <<
+                    8) >>
+                  8;
                 bodyPos += 3;
               } else if (st === 4) {
                 values[c] =
@@ -195,10 +207,30 @@ export function readTableRowsDirect(
             }
             rows.push(values);
           } else {
-            const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
-            const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
+            const full = readOverflowPayload(
+              bytes,
+              view,
+              header,
+              pos,
+              payloadSize,
+            );
+            const fullView = new DataView(
+              full.buffer,
+              full.byteOffset,
+              full.byteLength,
+            );
             rows.push(
-              decodeRecordAt(full, fullView, 0, encoding, targetColCount, rowidAliasIdx, rowid, mask, stopCol)
+              decodeRecordAt(
+                full,
+                fullView,
+                0,
+                encoding,
+                targetColCount,
+                rowidAliasIdx,
+                rowid,
+                mask,
+                stopCol,
+              ),
             );
           }
         }
@@ -275,7 +307,7 @@ export function readTableRowsDirect(
             const outLen = targetColCount > 0 ? targetColCount : stCount;
             const values = new Array<CellValue>(outLen);
             let bodyPos = headerEnd;
-            const decodeCount = stCount < outLen ? stCount : outLen;
+            const decodeCount = Math.min(stCount, outLen);
 
             for (let c = 0; c < decodeCount; c++) {
               const st = stBuf[c];
@@ -285,7 +317,8 @@ export function readTableRowsDirect(
                 values[c] = (bytes[bodyPos] << 24) >> 24;
                 bodyPos += 1;
               } else if (st === 2) {
-                values[c] = (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
+                values[c] =
+                  (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
                 bodyPos += 2;
               } else if (st === 7) {
                 values[c] = view.getFloat64(bodyPos, false);
@@ -302,14 +335,20 @@ export function readTableRowsDirect(
                   values[c] =
                     len === 1 && bytes[bodyPos] < 0x80
                       ? String.fromCharCode(bytes[bodyPos])
-                      : UTF8_DECODER.decode(bytes.subarray(bodyPos, bodyPos + len));
+                      : UTF8_DECODER.decode(
+                          bytes.subarray(bodyPos, bodyPos + len),
+                        );
                 } else {
                   values[c] = decodeTextSlice(bytes, bodyPos, len, encoding);
                 }
                 bodyPos += len;
               } else if (st === 3) {
                 values[c] =
-                  (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+                  (((bytes[bodyPos] << 16) |
+                    (bytes[bodyPos + 1] << 8) |
+                    bytes[bodyPos + 2]) <<
+                    8) >>
+                  8;
                 bodyPos += 3;
               } else if (st === 4) {
                 values[c] =
@@ -336,14 +375,38 @@ export function readTableRowsDirect(
             for (let c = decodeCount; c < outLen; c++) {
               values[c] = null;
             }
-            if (rowidAliasIdx >= 0 && rowidAliasIdx < outLen && values[rowidAliasIdx] === null) {
+            if (
+              rowidAliasIdx >= 0 &&
+              rowidAliasIdx < outLen &&
+              values[rowidAliasIdx] === null
+            ) {
               values[rowidAliasIdx] = rowid;
             }
             rows.push(values);
           } else {
-            const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
-            const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
-            rows.push(decodeRecordAt(full, fullView, 0, encoding, targetColCount, rowidAliasIdx, rowid));
+            const full = readOverflowPayload(
+              bytes,
+              view,
+              header,
+              pos,
+              payloadSize,
+            );
+            const fullView = new DataView(
+              full.buffer,
+              full.byteOffset,
+              full.byteLength,
+            );
+            rows.push(
+              decodeRecordAt(
+                full,
+                fullView,
+                0,
+                encoding,
+                targetColCount,
+                rowidAliasIdx,
+                rowid,
+              ),
+            );
           }
         }
       }
@@ -353,14 +416,22 @@ export function readTableRowsDirect(
 
       const rmOff = pageHeaderStart + 8;
       const rightMostChild =
-        ((bytes[rmOff] << 24) | (bytes[rmOff + 1] << 16) | (bytes[rmOff + 2] << 8) | bytes[rmOff + 3]) >>> 0;
+        ((bytes[rmOff] << 24) |
+          (bytes[rmOff + 1] << 16) |
+          (bytes[rmOff + 2] << 8) |
+          bytes[rmOff + 3]) >>>
+        0;
       const cellPointerArrayStart = pageHeaderStart + 12;
 
       for (let i = 0; i < cellCount; i++) {
         const ptrOff = cellPointerArrayStart + (i << 1);
         const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
         const leftChildPage =
-          ((bytes[cellPos] << 24) | (bytes[cellPos + 1] << 16) | (bytes[cellPos + 2] << 8) | bytes[cellPos + 3]) >>> 0;
+          ((bytes[cellPos] << 24) |
+            (bytes[cellPos + 1] << 16) |
+            (bytes[cellPos + 2] << 8) |
+            bytes[cellPos + 3]) >>>
+          0;
         visitPage(leftChildPage);
       }
 
@@ -385,7 +456,7 @@ export function readTableRowsFiltered(
   filterColIdx: number,
   allowedKeys: Set<CellValue>,
   colMask?: Uint8Array,
-  maxNeededCol?: number
+  maxNeededCol?: number,
 ): CellValue[][] {
   const rows: CellValue[][] = [];
   scanTableRowsDirect(
@@ -400,7 +471,7 @@ export function readTableRowsFiltered(
     colMask,
     maxNeededCol,
     filterColIdx,
-    allowedKeys
+    allowedKeys,
   );
   return rows;
 }
@@ -423,7 +494,7 @@ export function scanTableRowsDirect(
   maxNeededCol?: number,
   filterColIdx = -1,
   allowedKeys?: { has(v: CellValue): boolean },
-  allocateFreshRow = false
+  allocateFreshRow = false,
 ): void {
   const hasMask = colMask !== undefined && maxNeededCol !== undefined;
   const hasFilter = filterColIdx >= 0 && allowedKeys !== undefined;
@@ -444,8 +515,12 @@ export function scanTableRowsDirect(
   const byteLen = bytes.byteLength;
   let stBuf = serialTypesScratch;
 
-  const fixedOutLen = hasMask ? (maxNeededCol < 0 ? 0 : maxNeededCol + 1) : targetColCount;
-  const sharedRowBuf = new Array<CellValue>(fixedOutLen > 0 ? fixedOutLen : 0);
+  const fixedOutLen = hasMask
+    ? maxNeededCol < 0
+      ? 0
+      : maxNeededCol + 1
+    : targetColCount;
+  const sharedRowBuf = new Array<CellValue>(Math.max(fixedOutLen, 0));
   const filterOnRowid = hasFilter && filterColIdx === rowidAliasIdx;
   const stopCol = hasMask
     ? hasFilter && !filterOnRowid && filterColIdx > maxNeededCol
@@ -455,7 +530,8 @@ export function scanTableRowsDirect(
   const rowidNeeded =
     rowidAliasIdx >= 0 &&
     (fixedOutLen === 0 || rowidAliasIdx < fixedOutLen) &&
-    (!hasMask || (rowidAliasIdx <= maxNeededCol && colMask[rowidAliasIdx] === 1));
+    (!hasMask ||
+      (rowidAliasIdx <= maxNeededCol && colMask[rowidAliasIdx] === 1));
 
   function visitPage(pageNum: number) {
     if (pageNum < 1) return;
@@ -464,7 +540,8 @@ export function scanTableRowsDirect(
 
     const pageHeaderStart = pageStart + (pageNum === 1 ? 100 : 0);
     const pageType = bytes[pageHeaderStart];
-    const cellCount = (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
+    const cellCount =
+      (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
 
     if (pageType === 0x0d) {
       const cellPointerArrayStart = pageHeaderStart + 8;
@@ -523,10 +600,13 @@ export function scanTableRowsDirect(
             }
 
             const outLen = fixedOutLen > 0 ? fixedOutLen : stCount;
-            const rowBuf = allocateFreshRow ? new Array<CellValue>(outLen) : sharedRowBuf;
-            if (!allocateFreshRow && rowBuf.length !== outLen) rowBuf.length = outLen;
+            const rowBuf = allocateFreshRow
+              ? new Array<CellValue>(outLen)
+              : sharedRowBuf;
+            if (!allocateFreshRow && rowBuf.length !== outLen)
+              rowBuf.length = outLen;
             let bodyPos = headerEnd;
-            const decodeCount = stCount < outLen ? stCount : outLen;
+            const decodeCount = Math.min(stCount, outLen);
 
             for (let c = 0; c < decodeCount; c++) {
               const st = stBuf[c];
@@ -536,7 +616,8 @@ export function scanTableRowsDirect(
                 rowBuf[c] = (bytes[bodyPos] << 24) >> 24;
                 bodyPos += 1;
               } else if (st === 2) {
-                rowBuf[c] = (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
+                rowBuf[c] =
+                  (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
                 bodyPos += 2;
               } else if (st === 7) {
                 rowBuf[c] = view.getFloat64(bodyPos, false);
@@ -553,14 +634,20 @@ export function scanTableRowsDirect(
                   rowBuf[c] =
                     len === 1 && bytes[bodyPos] < 0x80
                       ? String.fromCharCode(bytes[bodyPos])
-                      : UTF8_DECODER.decode(bytes.subarray(bodyPos, bodyPos + len));
+                      : UTF8_DECODER.decode(
+                          bytes.subarray(bodyPos, bodyPos + len),
+                        );
                 } else {
                   rowBuf[c] = decodeTextSlice(bytes, bodyPos, len, encoding);
                 }
                 bodyPos += len;
               } else if (st === 3) {
                 rowBuf[c] =
-                  (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+                  (((bytes[bodyPos] << 16) |
+                    (bytes[bodyPos + 1] << 8) |
+                    bytes[bodyPos + 2]) <<
+                    8) >>
+                  8;
                 bodyPos += 3;
               } else if (st === 4) {
                 rowBuf[c] =
@@ -587,14 +674,39 @@ export function scanTableRowsDirect(
             for (let c = decodeCount; c < outLen; c++) {
               rowBuf[c] = null;
             }
-            if (rowidNeeded && rowidAliasIdx < outLen && rowBuf[rowidAliasIdx] === null) {
+            if (
+              rowidNeeded &&
+              rowidAliasIdx < outLen &&
+              rowBuf[rowidAliasIdx] === null
+            ) {
               rowBuf[rowidAliasIdx] = rowid;
             }
             onRow(rowBuf, rowid);
           } else {
-            const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
-            const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
-            onRow(decodeRecordAt(full, fullView, 0, encoding, targetColCount, rowidAliasIdx, rowid), rowid);
+            const full = readOverflowPayload(
+              bytes,
+              view,
+              header,
+              pos,
+              payloadSize,
+            );
+            const fullView = new DataView(
+              full.buffer,
+              full.byteOffset,
+              full.byteLength,
+            );
+            onRow(
+              decodeRecordAt(
+                full,
+                fullView,
+                0,
+                encoding,
+                targetColCount,
+                rowidAliasIdx,
+                rowid,
+              ),
+              rowid,
+            );
           }
         }
       } else {
@@ -685,10 +797,15 @@ export function scanTableRowsDirect(
               } else if (fSt === 1) {
                 preDecodedFilterVal = (bytes[fPos] << 24) >> 24;
               } else if (fSt === 2) {
-                preDecodedFilterVal = (((bytes[fPos] << 8) | bytes[fPos + 1]) << 16) >> 16;
+                preDecodedFilterVal =
+                  (((bytes[fPos] << 8) | bytes[fPos + 1]) << 16) >> 16;
               } else if (fSt === 3) {
                 preDecodedFilterVal =
-                  (((bytes[fPos] << 16) | (bytes[fPos + 1] << 8) | bytes[fPos + 2]) << 8) >> 8;
+                  (((bytes[fPos] << 16) |
+                    (bytes[fPos + 1] << 8) |
+                    bytes[fPos + 2]) <<
+                    8) >>
+                  8;
               } else if (fSt === 4) {
                 preDecodedFilterVal =
                   (bytes[fPos] << 24) |
@@ -700,16 +817,30 @@ export function scanTableRowsDirect(
               } else if (fSt === 9) {
                 preDecodedFilterVal = 1;
               } else {
-                preDecodedFilterVal = decodeSingleField(bytes, view, fSt, fPos, encoding);
+                preDecodedFilterVal = decodeSingleField(
+                  bytes,
+                  view,
+                  fSt,
+                  fPos,
+                  encoding,
+                );
               }
-              if (preDecodedFilterVal === null || !allowedKeys!.has(preDecodedFilterVal)) continue;
+              if (
+                preDecodedFilterVal === null ||
+                !allowedKeys!.has(preDecodedFilterVal)
+              )
+                continue;
             }
 
-            const outLen = fixedOutLen > 0 ? fixedOutLen : hasMask ? 0 : stCount;
-            const rowBuf = allocateFreshRow ? new Array<CellValue>(outLen) : sharedRowBuf;
-            if (!allocateFreshRow && rowBuf.length !== outLen) rowBuf.length = outLen;
+            const outLen =
+              fixedOutLen > 0 ? fixedOutLen : hasMask ? 0 : stCount;
+            const rowBuf = allocateFreshRow
+              ? new Array<CellValue>(outLen)
+              : sharedRowBuf;
+            if (!allocateFreshRow && rowBuf.length !== outLen)
+              rowBuf.length = outLen;
             let bodyPos = headerEnd;
-            const decodeCount = stCount < outLen ? stCount : outLen;
+            const decodeCount = Math.min(stCount, outLen);
 
             for (let c = 0; c < decodeCount; c++) {
               const st = stBuf[c];
@@ -735,7 +866,8 @@ export function scanTableRowsDirect(
                 rowBuf[c] = (bytes[bodyPos] << 24) >> 24;
                 bodyPos += 1;
               } else if (st === 2) {
-                rowBuf[c] = (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
+                rowBuf[c] =
+                  (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
                 bodyPos += 2;
               } else if (st === 7) {
                 rowBuf[c] = view.getFloat64(bodyPos, false);
@@ -752,14 +884,20 @@ export function scanTableRowsDirect(
                   rowBuf[c] =
                     len === 1 && bytes[bodyPos] < 0x80
                       ? String.fromCharCode(bytes[bodyPos])
-                      : UTF8_DECODER.decode(bytes.subarray(bodyPos, bodyPos + len));
+                      : UTF8_DECODER.decode(
+                          bytes.subarray(bodyPos, bodyPos + len),
+                        );
                 } else {
                   rowBuf[c] = decodeTextSlice(bytes, bodyPos, len, encoding);
                 }
                 bodyPos += len;
               } else if (st === 3) {
                 rowBuf[c] =
-                  (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+                  (((bytes[bodyPos] << 16) |
+                    (bytes[bodyPos + 1] << 8) |
+                    bytes[bodyPos + 2]) <<
+                    8) >>
+                  8;
                 bodyPos += 3;
               } else if (st === 4) {
                 rowBuf[c] =
@@ -786,13 +924,27 @@ export function scanTableRowsDirect(
             for (let c = decodeCount; c < outLen; c++) {
               rowBuf[c] = null;
             }
-            if (rowidNeeded && rowidAliasIdx < outLen && rowBuf[rowidAliasIdx] === null) {
+            if (
+              rowidNeeded &&
+              rowidAliasIdx < outLen &&
+              rowBuf[rowidAliasIdx] === null
+            ) {
               rowBuf[rowidAliasIdx] = rowid;
             }
             onRow(rowBuf, rowid);
           } else {
-            const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
-            const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
+            const full = readOverflowPayload(
+              bytes,
+              view,
+              header,
+              pos,
+              payloadSize,
+            );
+            const fullView = new DataView(
+              full.buffer,
+              full.byteOffset,
+              full.byteLength,
+            );
             if (hasFilter) {
               const row = decodeRecordAtFiltered(
                 full,
@@ -805,7 +957,7 @@ export function scanTableRowsDirect(
                 filterColIdx,
                 allowedKeys as Set<CellValue>,
                 colMask,
-                maxNeededCol
+                maxNeededCol,
               );
               if (row !== null) onRow(row, rowid);
             } else {
@@ -819,9 +971,9 @@ export function scanTableRowsDirect(
                   rowidAliasIdx,
                   rowid,
                   colMask,
-                  maxNeededCol
+                  maxNeededCol,
                 ),
-                rowid
+                rowid,
               );
             }
           }
@@ -833,14 +985,22 @@ export function scanTableRowsDirect(
 
       const rmOff = pageHeaderStart + 8;
       const rightMostChild =
-        ((bytes[rmOff] << 24) | (bytes[rmOff + 1] << 16) | (bytes[rmOff + 2] << 8) | bytes[rmOff + 3]) >>> 0;
+        ((bytes[rmOff] << 24) |
+          (bytes[rmOff + 1] << 16) |
+          (bytes[rmOff + 2] << 8) |
+          bytes[rmOff + 3]) >>>
+        0;
       const cellPointerArrayStart = pageHeaderStart + 12;
 
       for (let i = 0; i < cellCount; i++) {
         const ptrOff = cellPointerArrayStart + (i << 1);
         const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
         const leftChildPage =
-          ((bytes[cellPos] << 24) | (bytes[cellPos + 1] << 16) | (bytes[cellPos + 2] << 8) | bytes[cellPos + 3]) >>> 0;
+          ((bytes[cellPos] << 24) |
+            (bytes[cellPos + 1] << 16) |
+            (bytes[cellPos + 2] << 8) |
+            bytes[cellPos + 3]) >>>
+          0;
         visitPage(leftChildPage);
       }
 
@@ -873,7 +1033,7 @@ export function scanTableRowsPaginatedJoin(
   limit: number,
   countTotal: boolean,
   colMask?: Uint8Array,
-  maxNeededCol?: number
+  maxNeededCol?: number,
 ): { rows: CellValue[][]; totalMatched: number } {
   const rows: CellValue[][] = [];
   const endOffset = offset + limit;
@@ -904,9 +1064,18 @@ export function scanTableRowsPaginatedJoin(
     if (st === 0) return null;
     if (st === 1) return (bytes[pos] << 24) >> 24;
     if (st === 2) return (((bytes[pos] << 8) | bytes[pos + 1]) << 16) >> 16;
-    if (st === 3) return (((bytes[pos] << 16) | (bytes[pos + 1] << 8) | bytes[pos + 2]) << 8) >> 8;
+    if (st === 3)
+      return (
+        (((bytes[pos] << 16) | (bytes[pos + 1] << 8) | bytes[pos + 2]) << 8) >>
+        8
+      );
     if (st === 4) {
-      return (bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3];
+      return (
+        (bytes[pos] << 24) |
+        (bytes[pos + 1] << 16) |
+        (bytes[pos + 2] << 8) |
+        bytes[pos + 3]
+      );
     }
     if (st === 8) return 0;
     if (st === 9) return 1;
@@ -920,7 +1089,8 @@ export function scanTableRowsPaginatedJoin(
 
     const pageHeaderStart = pageStart + (pageNum === 1 ? 100 : 0);
     const pageType = bytes[pageHeaderStart];
-    const cellCount = (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
+    const cellCount =
+      (bytes[pageHeaderStart + 3] << 8) | bytes[pageHeaderStart + 4];
 
     if (pageType === 0x0d) {
       const cellPointerArrayStart = pageHeaderStart + 8;
@@ -1021,8 +1191,8 @@ export function scanTableRowsPaginatedJoin(
                 rowidAliasIdx,
                 rowid,
                 colMask,
-                maxNeededCol
-              )
+                maxNeededCol,
+              ),
             );
           }
           if (!countTotal && matched >= endOffset) {
@@ -1030,8 +1200,18 @@ export function scanTableRowsPaginatedJoin(
             return;
           }
         } else {
-          const full = readOverflowPayload(bytes, view, header, pos, payloadSize);
-          const fullView = new DataView(full.buffer, full.byteOffset, full.byteLength);
+          const full = readOverflowPayload(
+            bytes,
+            view,
+            header,
+            pos,
+            payloadSize,
+          );
+          const fullView = new DataView(
+            full.buffer,
+            full.byteOffset,
+            full.byteLength,
+          );
           const decoded = decodeRecordAt(
             full,
             fullView,
@@ -1039,7 +1219,7 @@ export function scanTableRowsPaginatedJoin(
             encoding,
             targetColCount,
             rowidAliasIdx,
-            rowid
+            rowid,
           );
           if (!key0IsRowid) {
             const k0 = decoded[keyCol0];
@@ -1065,7 +1245,11 @@ export function scanTableRowsPaginatedJoin(
 
       const rmOff = pageHeaderStart + 8;
       const rightMostChild =
-        ((bytes[rmOff] << 24) | (bytes[rmOff + 1] << 16) | (bytes[rmOff + 2] << 8) | bytes[rmOff + 3]) >>> 0;
+        ((bytes[rmOff] << 24) |
+          (bytes[rmOff + 1] << 16) |
+          (bytes[rmOff + 2] << 8) |
+          bytes[rmOff + 3]) >>>
+        0;
       const cellPointerArrayStart = pageHeaderStart + 12;
 
       for (let i = 0; i < cellCount; i++) {
@@ -1073,7 +1257,11 @@ export function scanTableRowsPaginatedJoin(
         const ptrOff = cellPointerArrayStart + (i << 1);
         const cellPos = pageStart + ((bytes[ptrOff] << 8) | bytes[ptrOff + 1]);
         const leftChildPage =
-          ((bytes[cellPos] << 24) | (bytes[cellPos + 1] << 16) | (bytes[cellPos + 2] << 8) | bytes[cellPos + 3]) >>> 0;
+          ((bytes[cellPos] << 24) |
+            (bytes[cellPos + 1] << 16) |
+            (bytes[cellPos + 2] << 8) |
+            bytes[cellPos + 3]) >>>
+          0;
         visitPage(leftChildPage);
       }
 
@@ -1097,7 +1285,7 @@ export function searchTableRowsPageDirect(
   rowidAliasIdx: number,
   queryLower: string,
   offset: number,
-  limit: number
+  limit: number,
 ): { rows: CellValue[][]; rowIndices: number[]; totalRows: number } {
   const pageRows: CellValue[][] = [];
   const pageRowIndices: number[] = [];
@@ -1138,10 +1326,14 @@ export function searchTableRowsPageDirect(
           }
         }
       }
-    }
+    },
   );
 
-  return { rows: pageRows, rowIndices: pageRowIndices, totalRows: totalMatched };
+  return {
+    rows: pageRows,
+    rowIndices: pageRowIndices,
+    totalRows: totalMatched,
+  };
 }
 
 /**
@@ -1163,7 +1355,7 @@ export function sortTableRowsPageDirect(
   queryLower?: string,
   whereFilter?: (row: CellValue[]) => boolean,
   filterColMask?: Uint8Array,
-  filterMaxNeededCol?: number
+  filterMaxNeededCol?: number,
 ): { rows: CellValue[][]; rowIndices: number[]; totalRows: number } {
   const k = offset + limit;
   if (k <= 0 && !queryLower && !whereFilter) {
@@ -1184,7 +1376,11 @@ export function sortTableRowsPageDirect(
   const hasSearch = queryLower !== undefined && queryLower !== '';
   const canMatchNumber = hasSearch ? /^[0-9.+\-e]+$/.test(queryLower!) : false;
   const activeColMask = hasSearch ? undefined : (filterColMask ?? colMask);
-  const activeMaxCol = hasSearch ? undefined : (filterMaxNeededCol !== undefined ? filterMaxNeededCol : maxNeededCol);
+  const activeMaxCol = hasSearch
+    ? undefined
+    : filterMaxNeededCol !== undefined
+      ? filterMaxNeededCol
+      : maxNeededCol;
   let tableRowIdx = 0;
 
   scanTableRowsDirect(
@@ -1220,7 +1416,7 @@ export function sortTableRowsPageDirect(
       heap.push(row[sortColIdx], rowid, rIdx);
     },
     activeColMask,
-    activeMaxCol
+    activeMaxCol,
   );
 
   const order = heap.sortedSlots();
@@ -1238,7 +1434,7 @@ export function sortTableRowsPageDirect(
       rootPage,
       heap.rowids[slot],
       targetColCount,
-      rowidAliasIdx
+      rowidAliasIdx,
     );
     rows[i] = fullRow ?? new Array<CellValue>(targetColCount).fill(null);
   }

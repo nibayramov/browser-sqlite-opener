@@ -68,7 +68,7 @@ class SqliteWorkerClient {
 
   request<T extends WorkerAction>(
     action: T,
-    transfer?: Transferable[]
+    transfer?: Transferable[],
   ): Promise<WorkerResultMap[T['type']]> {
     const worker = this.ensureWorker();
     const id = this.nextId++;

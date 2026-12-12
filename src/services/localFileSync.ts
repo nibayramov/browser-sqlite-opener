@@ -14,9 +14,15 @@ export interface LocalFileHandleLike {
   readonly kind: 'file';
   readonly name: string;
   getFile(): Promise<File>;
-  createWritable(options?: { keepExistingData?: boolean }): Promise<WritableFileStreamLike>;
-  queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
-  requestPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  createWritable(options?: {
+    keepExistingData?: boolean;
+  }): Promise<WritableFileStreamLike>;
+  queryPermission?: (descriptor?: {
+    mode?: 'read' | 'readwrite';
+  }) => Promise<PermissionState>;
+  requestPermission?: (descriptor?: {
+    mode?: 'read' | 'readwrite';
+  }) => Promise<PermissionState>;
 }
 
 interface PickerAcceptType {
@@ -74,14 +80,18 @@ export type FileSystemAccessStatus =
 export function supportsFileSystemAccess(): boolean {
   if (typeof window === 'undefined') return false;
   const win = window as unknown as WindowWithFsAccess;
-  return typeof win.showOpenFilePicker === 'function' && typeof win.showSaveFilePicker === 'function';
+  return (
+    typeof win.showOpenFilePicker === 'function' &&
+    typeof win.showSaveFilePicker === 'function'
+  );
 }
 
 export function getFileSystemAccessStatus(): FileSystemAccessStatus {
   if (supportsFileSystemAccess()) {
     return { supported: true };
   }
-  const isInsecure = typeof window !== 'undefined' && window.isSecureContext === false;
+  const isInsecure =
+    typeof window !== 'undefined' && window.isSecureContext === false;
   return {
     supported: false,
     reason: isInsecure ? 'insecure-context' : 'disabled-or-unsupported',
@@ -109,7 +119,7 @@ export async function pickLocalSqliteFile(): Promise<{
 }
 
 export async function pickSaveLocalSqliteFile(
-  suggestedName: string
+  suggestedName: string,
 ): Promise<LocalFileHandleLike | null> {
   if (!supportsFileSystemAccess()) return null;
   const win = window as unknown as WindowWithFsAccess;
@@ -121,7 +131,7 @@ export async function pickSaveLocalSqliteFile(
 }
 
 export async function extractDroppedFile(
-  dataTransfer: DataTransfer
+  dataTransfer: DataTransfer,
 ): Promise<{ file: File; handle: LocalFileHandleLike | null } | null> {
   const items = dataTransfer.items;
   if (items && items.length > 0) {
@@ -147,7 +157,7 @@ export async function extractDroppedFile(
 
 export async function ensureHandleWritePermission(
   handle: LocalFileHandleLike,
-  requestIfNeeded: boolean
+  requestIfNeeded: boolean,
 ): Promise<boolean> {
   const opts = { mode: 'readwrite' as const };
   if (typeof handle.queryPermission === 'function') {
@@ -165,7 +175,7 @@ export async function ensureHandleWritePermission(
 export async function writeBytesToFileHandle(
   handle: LocalFileHandleLike,
   bytes: Uint8Array,
-  requestPermission = false
+  requestPermission = false,
 ): Promise<void> {
   const allowed = await ensureHandleWritePermission(handle, requestPermission);
   if (!allowed) {
@@ -200,7 +210,9 @@ function openSessionDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function savePersistedSessionMeta(meta: PersistedSessionMeta): Promise<void> {
+export async function savePersistedSessionMeta(
+  meta: PersistedSessionMeta,
+): Promise<void> {
   const idb = await openSessionDb();
   if (!idb) return;
   await new Promise<void>((resolve) => {

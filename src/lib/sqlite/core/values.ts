@@ -59,7 +59,11 @@ export function castSqliteValue(v: CellValue, targetType: string): CellValue {
     if (v instanceof Uint8Array) return v;
     return UTF8_ENCODER.encode(String(v));
   }
-  if (target.includes('TEXT') || target.includes('CHAR') || target.includes('CLOB')) {
+  if (
+    target.includes('TEXT') ||
+    target.includes('CHAR') ||
+    target.includes('CLOB')
+  ) {
     return v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v);
   }
   if (target.includes('INT')) {
@@ -70,20 +74,30 @@ export function castSqliteValue(v: CellValue, targetType: string): CellValue {
     if (/^[+-]?\d{16,20}$/.test(trimmed)) {
       const bi = BigInt(trimmed);
       if (bi >= -9223372036854775808n && bi <= 9223372036854775807n) {
-        return bi >= -9007199254740991n && bi <= 9007199254740991n ? Number(bi) : bi;
+        return bi >= -9007199254740991n && bi <= 9007199254740991n
+          ? Number(bi)
+          : bi;
       }
     }
     const parsed = parseInt(s, 10);
     return Number.isNaN(parsed) ? 0 : parsed;
   }
-  if (target.includes('REAL') || target.includes('FLOA') || target.includes('DOUB')) {
+  if (
+    target.includes('REAL') ||
+    target.includes('FLOA') ||
+    target.includes('DOUB')
+  ) {
     if (typeof v === 'number') return v;
     if (typeof v === 'bigint') return Number(v);
     const s = v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v);
     const parsed = parseFloat(s);
     return Number.isNaN(parsed) ? 0 : parsed;
   }
-  if (target.includes('NUM') || target.includes('DEC') || target.includes('BOOL')) {
+  if (
+    target.includes('NUM') ||
+    target.includes('DEC') ||
+    target.includes('BOOL')
+  ) {
     if (typeof v === 'number' || typeof v === 'bigint') return v;
     const s = v instanceof Uint8Array ? UTF8_DECODER.decode(v) : String(v);
     const parsed = parseFloat(s);
@@ -96,14 +110,27 @@ export function getColumnAffinity(declaredType: string): SqliteAffinity {
   const upper = declaredType.toUpperCase();
   if (!upper || upper === 'ANY' || upper.includes('BLOB')) return 'BLOB';
   if (upper.includes('INT')) return 'INTEGER';
-  if (upper.includes('CHAR') || upper.includes('CLOB') || upper.includes('TEXT')) return 'TEXT';
-  if (upper.includes('REAL') || upper.includes('FLOA') || upper.includes('DOUB')) return 'REAL';
+  if (
+    upper.includes('CHAR') ||
+    upper.includes('CLOB') ||
+    upper.includes('TEXT')
+  )
+    return 'TEXT';
+  if (
+    upper.includes('REAL') ||
+    upper.includes('FLOA') ||
+    upper.includes('DOUB')
+  )
+    return 'REAL';
   return 'NUMERIC';
 }
 
 const NUMERIC_STRING_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-export function coerceByAffinity(val: CellValue, affinity: SqliteAffinity): CellValue {
+export function coerceByAffinity(
+  val: CellValue,
+  affinity: SqliteAffinity,
+): CellValue {
   if (val === null || val instanceof Uint8Array) return val;
   if (affinity === 'BLOB') return val;
   if (affinity === 'TEXT') {
@@ -122,7 +149,10 @@ export function coerceByAffinity(val: CellValue, affinity: SqliteAffinity): Cell
   return val;
 }
 
-export function coerceValueByAffinity(val: CellValue, declaredType: string): CellValue {
+export function coerceValueByAffinity(
+  val: CellValue,
+  declaredType: string,
+): CellValue {
   if (val === null || val instanceof Uint8Array) return val;
   return coerceByAffinity(val, getColumnAffinity(declaredType));
 }
@@ -159,9 +189,14 @@ export function sqliteBitShiftRight(a: CellValue, b: CellValue): number {
   return fromInt64(lhs >> shift);
 }
 
-export function normalizeCollationKey(val: CellValue, collation?: CollationName): CellValue {
-  if (typeof val !== 'string' || !collation || collation === 'BINARY') return val;
-  if (collation === 'NOCASE') return val.replace(/[A-Z]/g, (c) => c.toLowerCase());
+export function normalizeCollationKey(
+  val: CellValue,
+  collation?: CollationName,
+): CellValue {
+  if (typeof val !== 'string' || !collation || collation === 'BINARY')
+    return val;
+  if (collation === 'NOCASE')
+    return val.replace(/[A-Z]/g, (c) => c.toLowerCase());
   if (collation === 'RTRIM') return val.replace(/ +$/, '');
   return val;
 }
@@ -172,7 +207,7 @@ export function normalizeCollationKey(val: CellValue, collation?: CollationName)
 export function compareValues(
   a: CellValue,
   b: CellValue,
-  collation: boolean | CollationName = false
+  collation: boolean | CollationName = false,
 ): number {
   if (a === b) return 0;
   if (a === null) return -1;
@@ -180,7 +215,7 @@ export function compareValues(
   const aIsBlob = a instanceof Uint8Array;
   const bIsBlob = b instanceof Uint8Array;
   if (aIsBlob && bIsBlob) {
-    const minLen = a.length < b.length ? a.length : b.length;
+    const minLen = Math.min(a.length, b.length);
     for (let i = 0; i < minLen; i++) {
       if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
     }
@@ -196,12 +231,18 @@ export function compareValues(
       return a < b ? -1 : a > b ? 1 : 0;
     }
     if (typeof a === 'bigint' && typeof b === 'number') {
-      if (Number.isInteger(b)) { const bi = BigInt(b); return a < bi ? -1 : a > bi ? 1 : 0; }
+      if (Number.isInteger(b)) {
+        const bi = BigInt(b);
+        return a < bi ? -1 : a > bi ? 1 : 0;
+      }
       const an = Number(a);
       return an < b ? -1 : an > b ? 1 : 0;
     }
     if (typeof a === 'number' && typeof b === 'bigint') {
-      if (Number.isInteger(a)) { const ai = BigInt(a); return ai < b ? -1 : ai > b ? 1 : 0; }
+      if (Number.isInteger(a)) {
+        const ai = BigInt(a);
+        return ai < b ? -1 : ai > b ? 1 : 0;
+      }
       const bn = Number(b);
       return a < bn ? -1 : a > bn ? 1 : 0;
     }
@@ -231,8 +272,18 @@ export function compareSqliteStorageOrder(a: CellValue, b: CellValue): number {
   if (a === b) return 0;
   if (a === null) return -1;
   if (b === null) return 1;
-  const aRank = typeof a === 'number' || typeof a === 'bigint' ? 1 : typeof a === 'string' ? 2 : 3;
-  const bRank = typeof b === 'number' || typeof b === 'bigint' ? 1 : typeof b === 'string' ? 2 : 3;
+  const aRank =
+    typeof a === 'number' || typeof a === 'bigint'
+      ? 1
+      : typeof a === 'string'
+        ? 2
+        : 3;
+  const bRank =
+    typeof b === 'number' || typeof b === 'bigint'
+      ? 1
+      : typeof b === 'string'
+        ? 2
+        : 3;
   if (aRank !== bRank) return aRank < bRank ? -1 : 1;
   if (aRank === 1) {
     if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : 1;
@@ -242,7 +293,7 @@ export function compareSqliteStorageOrder(a: CellValue, b: CellValue): number {
   if (aRank === 2) return (a as string) < (b as string) ? -1 : 1;
   const ab = a as Uint8Array;
   const bb = b as Uint8Array;
-  const minLen = ab.byteLength < bb.byteLength ? ab.byteLength : bb.byteLength;
+  const minLen = Math.min(ab.byteLength, bb.byteLength);
   for (let i = 0; i < minLen; i++) {
     if (ab[i] !== bb[i]) return ab[i] - bb[i];
   }
@@ -252,7 +303,11 @@ export function compareSqliteStorageOrder(a: CellValue, b: CellValue): number {
 /**
  * Fast cell comparator for paginated grid & Top-K sorting.
  */
-export function compareCellForSort(va: CellValue, vb: CellValue, desc: boolean): number {
+export function compareCellForSort(
+  va: CellValue,
+  vb: CellValue,
+  desc: boolean,
+): number {
   if (va === vb) return 0;
   if (va === null) return desc ? 1 : -1;
   if (vb === null) return desc ? -1 : 1;
@@ -275,10 +330,12 @@ export function evalRowValueCompare(
   op: string,
   left: CellValue[],
   right: CellValue[],
-  collations?: CollationName[]
+  collations?: CollationName[],
 ): CellValue {
   if (left.length !== right.length) {
-    throw new Error(`row value misused: ${left.length} vs ${right.length} columns`);
+    throw new Error(
+      `row value misused: ${left.length} vs ${right.length} columns`,
+    );
   }
   if (op === 'IS' || op === 'IS NOT') {
     let allEq = true;

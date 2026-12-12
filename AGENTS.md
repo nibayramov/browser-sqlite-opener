@@ -14,18 +14,18 @@ All commits must follow the [Conventional Commits](https://www.conventionalcommi
 
 ### Commit Types
 
-| Type | When to use |
-| --- | --- |
-| `feat` | A new feature or user-facing capability |
-| `fix` | A bug fix |
-| `perf` | A performance improvement (e.g., B-Tree indexing, query execution, pagination) |
-| `refactor` | Code restructuring that neither fixes a bug nor adds a feature |
-| `test` | Adding or updating tests |
-| `docs` | Documentation-only changes (`README.md`, `AGENTS.md`, comments) |
-| `style` | Formatting, whitespace, or CSS/visual tweaks with no logic change |
-| `chore` | Maintenance tasks, dependency updates, config, or `.gitignore` changes |
-| `build` | Changes to the build system or bundling (`vite.config.ts`, `tsconfig.json`) |
-| `ci` | Continuous integration workflows or scripts |
+| Type       | When to use                                                                    |
+| ---------- | ------------------------------------------------------------------------------ |
+| `feat`     | A new feature or user-facing capability                                        |
+| `fix`      | A bug fix                                                                      |
+| `perf`     | A performance improvement (e.g., B-Tree indexing, query execution, pagination) |
+| `refactor` | Code restructuring that neither fixes a bug nor adds a feature                 |
+| `test`     | Adding or updating tests                                                       |
+| `docs`     | Documentation-only changes (`README.md`, `AGENTS.md`, comments)                |
+| `style`    | Formatting, whitespace, or CSS/visual tweaks with no logic change              |
+| `chore`    | Maintenance tasks, dependency updates, config, or `.gitignore` changes         |
+| `build`    | Changes to the build system or bundling (`vite.config.ts`, `tsconfig.json`)    |
+| `ci`       | Continuous integration workflows or scripts                                    |
 
 ### Suggested Scopes
 

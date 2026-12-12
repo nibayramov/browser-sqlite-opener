@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import { parseIndexDetails } from '../src/lib/sqlite/schema/ddlParser';
 import { createDualDb } from './helpers';
 
@@ -12,7 +12,9 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
 
     try {
       execBoth(`ALTER TABLE items RENAME COLUMN old_name TO title`);
-      assertQueryMatches(`SELECT id, title, extra, price FROM items ORDER BY id`);
+      assertQueryMatches(
+        `SELECT id, title, extra, price FROM items ORDER BY id`,
+      );
 
       execBoth(`ALTER TABLE items DROP COLUMN extra`);
       assertQueryMatches(`SELECT * FROM items ORDER BY id`);
@@ -25,18 +27,25 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
   });
 
   test('CREATE INDEX, CREATE UNIQUE INDEX, DROP INDEX, and PRAGMA index_list / index_info', () => {
-    const { custom, native, execBoth, assertQueryMatches, close } = createDualDb(`
+    const { custom, native, execBoth, assertQueryMatches, close } =
+      createDualDb(`
       CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT);
       INSERT INTO users VALUES (1, 'a@x.com', 'Alice'), (2, 'b@x.com', 'Bob');
     `);
 
     try {
       execBoth(`CREATE INDEX idx_users_name ON users (name)`);
-      execBoth(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)`);
+      execBoth(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)`,
+      );
 
       // UNIQUE index rejects duplicates
-      expect(() => custom.exec(`INSERT INTO users VALUES (3, 'a@x.com', 'Dup')`)).toThrow();
-      expect(() => native.exec(`INSERT INTO users VALUES (3, 'a@x.com', 'Dup')`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO users VALUES (3, 'a@x.com', 'Dup')`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO users VALUES (3, 'a@x.com', 'Dup')`),
+      ).toThrow();
 
       // After DROP INDEX, duplicate email is allowed
       execBoth(`DROP INDEX idx_users_email`);
@@ -122,7 +131,9 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
     `);
 
     try {
-      execBoth(`INSERT INTO accounts VALUES (1, 'Alice', 100), (2, 'Bob', 200)`);
+      execBoth(
+        `INSERT INTO accounts VALUES (1, 'Alice', 100), (2, 'Bob', 200)`,
+      );
       // Updating name only (bal unchanged) should NOT fire trg_acct_upd due to WHEN clause
       execBoth(`UPDATE accounts SET name = 'Alicia' WHERE id = 1`);
       // Updating bal SHOULD fire trg_acct_upd
@@ -130,11 +141,15 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       // Deleting Bob fires trg_acct_del
       execBoth(`DELETE FROM accounts WHERE id = 2`);
 
-      assertQueryMatches(`SELECT action, acct_id, old_bal, new_bal FROM audit_log ORDER BY id`);
+      assertQueryMatches(
+        `SELECT action, acct_id, old_bal, new_bal FROM audit_log ORDER BY id`,
+      );
 
       execBoth(`DROP TRIGGER trg_acct_ins`);
       execBoth(`INSERT INTO accounts VALUES (3, 'Carol', 300)`);
-      assertQueryMatches(`SELECT action, acct_id, old_bal, new_bal FROM audit_log ORDER BY id`);
+      assertQueryMatches(
+        `SELECT action, acct_id, old_bal, new_bal FROM audit_log ORDER BY id`,
+      );
     } finally {
       close();
     }
@@ -147,7 +162,9 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
 
     try {
       // Positional ? bindings with run()
-      const ins = custom.prepare(`INSERT INTO notes (title, score) VALUES (?, ?)`);
+      const ins = custom.prepare(
+        `INSERT INTO notes (title, score) VALUES (?, ?)`,
+      );
       const r1 = ins.run('First', 10);
       const r2 = ins.run('Second', 20);
       expect(r1.changes).toBe(1);
@@ -155,11 +172,15 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       expect(r2.lastInsertRowid).toBe(2);
 
       // Named $name / :name / @name bindings
-      const insNamed = custom.prepare(`INSERT INTO notes (title, score) VALUES ($title, :score)`);
+      const insNamed = custom.prepare(
+        `INSERT INTO notes (title, score) VALUES ($title, :score)`,
+      );
       insNamed.run({ $title: 'Third', ':score': 30 });
 
       // all() returns array of objects
-      const selectAll = custom.query(`SELECT id, title, score FROM notes WHERE score >= ? ORDER BY id`);
+      const selectAll = custom.query(
+        `SELECT id, title, score FROM notes WHERE score >= ? ORDER BY id`,
+      );
       expect(selectAll.columnNames).toEqual(['id', 'title', 'score']);
       expect(selectAll.all(15)).toEqual([
         { id: 2, title: 'Second', score: 20 },
@@ -167,8 +188,13 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       ]);
 
       // get() returns single object or null
-      const selectOne = custom.prepare(`SELECT id, title FROM notes WHERE title = @t`);
-      expect(selectOne.get({ '@t': 'First' })).toEqual({ id: 1, title: 'First' });
+      const selectOne = custom.prepare(
+        `SELECT id, title FROM notes WHERE title = @t`,
+      );
+      expect(selectOne.get({ '@t': 'First' })).toEqual({
+        id: 1,
+        title: 'First',
+      });
       expect(selectOne.get({ '@t': 'Missing' })).toBeNull();
 
       // values() returns 2D array
@@ -181,31 +207,49 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
       selectOne.finalize();
 
       // db.run() convenience method
-      const updRes = custom.run(`UPDATE notes SET score = score + ? WHERE id = ?`, 5, 1);
+      const updRes = custom.run(
+        `UPDATE notes SET score = score + ? WHERE id = ?`,
+        5,
+        1,
+      );
       expect(updRes.changes).toBe(1);
 
       // db.transaction() commits on success and rolls back on error
       const txInsert = custom.transaction((items: [string, number][]) => {
         for (const [title, score] of items) {
-          custom.run(`INSERT INTO notes (title, score) VALUES (?, ?)`, title, score);
+          custom.run(
+            `INSERT INTO notes (title, score) VALUES (?, ?)`,
+            title,
+            score,
+          );
         }
       });
       txInsert([['Fourth', 40]]);
-      expect(custom.prepare(`SELECT COUNT(*) AS cnt FROM notes`).get()).toEqual({ cnt: 4 });
+      expect(custom.prepare(`SELECT COUNT(*) AS cnt FROM notes`).get()).toEqual(
+        { cnt: 4 },
+      );
 
       const failingTx = custom.transaction(() => {
-        custom.run(`INSERT INTO notes (title, score) VALUES (?, ?)`, 'ShouldRollback', 99);
+        custom.run(
+          `INSERT INTO notes (title, score) VALUES (?, ?)`,
+          'ShouldRollback',
+          99,
+        );
         throw new Error('boom');
       });
       expect(() => failingTx()).toThrow('boom');
-      expect(custom.prepare(`SELECT COUNT(*) AS cnt FROM notes`).get()).toEqual({ cnt: 4 });
+      expect(custom.prepare(`SELECT COUNT(*) AS cnt FROM notes`).get()).toEqual(
+        { cnt: 4 },
+      );
 
       // db.serialize() exports valid SQLite binary readable by bun:sqlite
       const bytes = custom.serialize();
       expect(bytes).toBeInstanceOf(Uint8Array);
       const nativeCheck = Database.deserialize(bytes);
       try {
-        const rows = nativeCheck.query(`SELECT id, title, score FROM notes ORDER BY id`).all();
+        const rows = nativeCheck
+          .query(`SELECT id, title, score FROM notes ORDER BY id`)
+          .all();
         expect(rows).toEqual([
           { id: 1, title: 'First', score: 15 },
           { id: 2, title: 'Second', score: 20 },
@@ -223,14 +267,21 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
   test('parseIndexDetails, getSchema() index metadata, and PRAGMA index_info for expressions & partial WHERE', () => {
     // Comment-like sequences inside string literals in WHERE must be preserved
     const parsedPartial = parseIndexDetails(
-      `CREATE UNIQUE INDEX "idx ON items" ON "items" ("code" COLLATE NOCASE DESC, LOWER(name) ASC) /* real comment */ WHERE code != 'a--b' AND path != 'a/*b'`
+      `CREATE UNIQUE INDEX "idx ON items" ON "items" ("code" COLLATE NOCASE DESC, LOWER(name) ASC) /* real comment */ WHERE code != 'a--b' AND path != 'a/*b'`,
     );
     expect(parsedPartial.unique).toBe(true);
     expect(parsedPartial.columns).toEqual([
       { name: 'code', order: 'DESC', collation: 'NOCASE', isExpression: false },
-      { name: 'LOWER(name)', order: 'ASC', collation: undefined, isExpression: true },
+      {
+        name: 'LOWER(name)',
+        order: 'ASC',
+        collation: undefined,
+        isExpression: true,
+      },
     ]);
-    expect(parsedPartial.partialWhere).toBe(`code != 'a--b' AND path != 'a/*b'`);
+    expect(parsedPartial.partialWhere).toBe(
+      `code != 'a--b' AND path != 'a/*b'`,
+    );
 
     const { custom, assertQueryMatches, close } = createDualDb(`
       CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, status TEXT);
@@ -241,20 +292,37 @@ describe('SQL Phase 5: Extended DDL, Triggers, Indexes, PRAGMAs, and bun:sqlite 
     try {
       const schema = custom.getSchema();
       const partialIdx = schema.find(
-        (s) => s.type === 'index' && s.name === 'idx_users_email_active'
+        (s) => s.type === 'index' && s.name === 'idx_users_email_active',
       );
       expect(partialIdx).toBeDefined();
       expect(partialIdx?.tableName).toBe('users');
       expect(partialIdx?.unique).toBe(true);
       expect(partialIdx?.partialWhere).toBe(`status != 'a--b'`);
       expect(partialIdx?.indexColumns).toEqual([
-        { name: 'email', order: 'DESC', collation: 'NOCASE', isExpression: false },
+        {
+          name: 'email',
+          order: 'DESC',
+          collation: 'NOCASE',
+          isExpression: false,
+        },
       ]);
 
-      const exprIdx = schema.find((s) => s.type === 'index' && s.name === 'idx_users_lower_name');
+      const exprIdx = schema.find(
+        (s) => s.type === 'index' && s.name === 'idx_users_lower_name',
+      );
       expect(exprIdx?.indexColumns).toEqual([
-        { name: 'LOWER(name)', order: undefined, collation: undefined, isExpression: true },
-        { name: 'id', order: 'DESC', collation: undefined, isExpression: false },
+        {
+          name: 'LOWER(name)',
+          order: undefined,
+          collation: undefined,
+          isExpression: true,
+        },
+        {
+          name: 'id',
+          order: 'DESC',
+          collation: undefined,
+          isExpression: false,
+        },
       ]);
 
       // PRAGMA index_info matches native SQLite, including cid = -2, name = null for expression columns

@@ -5,10 +5,12 @@ export function substituteTriggerRefs(
   sql: string,
   cols: ColumnInfo[],
   oldRow: CellValue[] | null,
-  newRow: CellValue[] | null
+  newRow: CellValue[] | null,
 ): string {
   const colMap = new Map<string, number>();
-  cols.forEach((c, i) => colMap.set(c.name.toLowerCase(), i));
+  cols.forEach((c, i) => {
+    colMap.set(c.name.toLowerCase(), i);
+  });
   let out = '';
   let i = 0;
   const len = sql.length;

@@ -33,7 +33,12 @@ export function wrapSQLiteError(err: unknown, byteOffset = -1): never {
     throw new SQLiteError(msg, 2067, 'SQLITE_CONSTRAINT_UNIQUE', byteOffset);
   }
   if (/PRIMARY KEY constraint failed/i.test(msg)) {
-    throw new SQLiteError(msg, 1555, 'SQLITE_CONSTRAINT_PRIMARYKEY', byteOffset);
+    throw new SQLiteError(
+      msg,
+      1555,
+      'SQLITE_CONSTRAINT_PRIMARYKEY',
+      byteOffset,
+    );
   }
   if (/NOT NULL constraint failed/i.test(msg)) {
     throw new SQLiteError(msg, 1299, 'SQLITE_CONSTRAINT_NOTNULL', byteOffset);

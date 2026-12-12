@@ -1,5 +1,12 @@
 import type { CellValue } from '../core/types';
-import { bytesToHex, compareValues, isTruthy, toSqliteNumber, UTF8_ENCODER } from '../core/values';
+import {
+  bytesToHex,
+  compareValues,
+  isTruthy,
+  toSqliteNumber,
+  UTF8_ENCODER,
+} from '../core/values';
+import { getActiveCustomRegistry, invokeCustomScalar } from './customFunctions';
 import {
   evalSqliteDate,
   evalSqliteDateTime,
@@ -8,10 +15,13 @@ import {
   evalSqliteTime,
   evalSqliteUnixEpoch,
 } from './dateTime';
-import { getActiveCustomRegistry, invokeCustomScalar } from './customFunctions';
 import { evalJsonFunc } from './jsonFunctions';
 
-export function likeMatch(value: CellValue, pattern: CellValue, escapeVal?: CellValue): boolean {
+export function likeMatch(
+  value: CellValue,
+  pattern: CellValue,
+  escapeVal?: CellValue,
+): boolean {
   if (value === null || pattern === null) return false;
   const str = String(value);
   const pat = String(pattern);
@@ -37,7 +47,8 @@ export function likeMatch(value: CellValue, pattern: CellValue, escapeVal?: Cell
     }
   }
   const escaped = pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regexStr = '^' + escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.') + '$';
+  const regexStr =
+    '^' + escaped.replace(/%/g, '[\\s\\S]*').replace(/_/g, '.') + '$';
   return new RegExp(regexStr, 'i').test(str);
 }
 
@@ -92,7 +103,9 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
     case 'IFNULL':
       return args.find((a) => a !== null) ?? null;
     case 'NULLIF':
-      return args.length >= 2 && compareValues(args[0], args[1]) === 0 ? null : (args[0] ?? null);
+      return args.length >= 2 && compareValues(args[0], args[1]) === 0
+        ? null
+        : (args[0] ?? null);
     case 'IIF':
       return isTruthy(args[0] ?? null) ? (args[1] ?? null) : (args[2] ?? null);
     case 'LIKELY':
@@ -122,10 +135,14 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
     }
     case 'ROUND': {
       if (args[0] === null || args[0] === undefined) return null;
-      const digits = args[1] !== undefined && args[1] !== null ? Math.trunc(toSqliteNumber(args[1])) : 0;
-      const factor = Math.pow(10, digits);
+      const digits =
+        args[1] !== undefined && args[1] !== null
+          ? Math.trunc(toSqliteNumber(args[1]))
+          : 0;
+      const factor = 10 ** digits;
       const scaled = toSqliteNumber(args[0]) * factor;
-      const rounded = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / factor;
+      const rounded =
+        (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / factor;
       return Object.is(rounded, -0) ? 0 : rounded;
     }
     case 'ABS': {
@@ -170,7 +187,7 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       const a = toStrictMathNumber(args[0]);
       const b = toStrictMathNumber(args[1]);
       if (a === null || b === null) return null;
-      const r = Math.pow(a, b);
+      const r = a ** b;
       return Number.isNaN(r) ? null : r;
     }
     case 'SQRT': {
@@ -223,7 +240,9 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       return args[0] === null ? null : String(args[0]).toUpperCase();
     case 'LENGTH':
       if (args[0] === null) return null;
-      return args[0] instanceof Uint8Array ? args[0].byteLength : String(args[0]).length;
+      return args[0] instanceof Uint8Array
+        ? args[0].byteLength
+        : String(args[0]).length;
     case 'TRIM':
     case 'LTRIM':
     case 'RTRIM': {
@@ -243,7 +262,14 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       return s.slice(lo, hi);
     }
     case 'REPLACE': {
-      if (args[0] === null || args[1] === null || args[2] === null || args[0] === undefined || args[1] === undefined || args[2] === undefined) {
+      if (
+        args[0] === null ||
+        args[1] === null ||
+        args[2] === null ||
+        args[0] === undefined ||
+        args[1] === undefined ||
+        args[2] === undefined
+      ) {
         return null;
       }
       const s = String(args[0]);
@@ -252,7 +278,13 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       return s.split(target).join(String(args[2]));
     }
     case 'INSTR': {
-      if (args[0] === null || args[1] === null || args[0] === undefined || args[1] === undefined) return null;
+      if (
+        args[0] === null ||
+        args[1] === null ||
+        args[0] === undefined ||
+        args[1] === undefined
+      )
+        return null;
       return String(args[0]).indexOf(String(args[1])) + 1;
     }
     case 'CHAR': {
@@ -271,50 +303,60 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
       if (args[0] === null || args[0] === undefined) return null;
       const fmt = String(args[0]);
       let argIdx = 1;
-      return fmt.replace(/%(%|([-+0 #]*)(\d*)(?:\.(\d+))?([sdifuxXc]))/g, (match, spec, flags = '', widthStr = '', precStr = '', type = '') => {
-        if (spec === '%') return '%';
-        const val = args[argIdx++];
-        if (type === 's') {
-          const s = val === null || val === undefined ? '' : String(val);
-          return precStr ? s.slice(0, Number(precStr)) : s;
-        }
-        if (type === 'c') {
-          return val === null || val === undefined ? '' : String(val).slice(0, 1);
-        }
-        const num = val === null || val === undefined ? 0 : Number(val);
-        if (type === 'd' || type === 'i' || type === 'u') {
-          const intVal = Math.trunc(num);
-          const sign = intVal < 0 ? '-' : '';
-          let digits = String(Math.abs(intVal));
-          const width = widthStr ? Number(widthStr) : 0;
-          const padChar = flags.includes('0') ? '0' : ' ';
-          if (width > digits.length + sign.length) {
-            if (padChar === '0') {
-              digits = digits.padStart(width - sign.length, '0');
-            } else {
-              return (sign + digits).padStart(width, ' ');
-            }
+      return fmt.replace(
+        /%(%|([-+0 #]*)(\d*)(?:\.(\d+))?([sdifuxXc]))/g,
+        (match, spec, flags = '', widthStr = '', precStr = '', type = '') => {
+          if (spec === '%') return '%';
+          const val = args[argIdx++];
+          if (type === 's') {
+            const s = val === null || val === undefined ? '' : String(val);
+            return precStr ? s.slice(0, Number(precStr)) : s;
           }
-          return sign + digits;
-        }
-        if (type === 'f') {
-          const prec = precStr !== '' ? Number(precStr) : 6;
-          return num.toFixed(prec);
-        }
-        if (type === 'x' || type === 'X') {
-          const hex = Math.trunc(num).toString(16);
-          return type === 'X' ? hex.toUpperCase() : hex;
-        }
-        return match;
-      });
+          if (type === 'c') {
+            return val === null || val === undefined
+              ? ''
+              : String(val).slice(0, 1);
+          }
+          const num = val === null || val === undefined ? 0 : Number(val);
+          if (type === 'd' || type === 'i' || type === 'u') {
+            const intVal = Math.trunc(num);
+            const sign = intVal < 0 ? '-' : '';
+            let digits = String(Math.abs(intVal));
+            const width = widthStr ? Number(widthStr) : 0;
+            const padChar = flags.includes('0') ? '0' : ' ';
+            if (width > digits.length + sign.length) {
+              if (padChar === '0') {
+                digits = digits.padStart(width - sign.length, '0');
+              } else {
+                return (sign + digits).padStart(width, ' ');
+              }
+            }
+            return sign + digits;
+          }
+          if (type === 'f') {
+            const prec = precStr !== '' ? Number(precStr) : 6;
+            return num.toFixed(prec);
+          }
+          if (type === 'x' || type === 'X') {
+            const hex = Math.trunc(num).toString(16);
+            return type === 'X' ? hex.toUpperCase() : hex;
+          }
+          return match;
+        },
+      );
     }
     case 'SUBSTR':
     case 'SUBSTRING': {
       if (args[0] === null || args[0] === undefined) return null;
       const isBlob = args[0] instanceof Uint8Array;
-      const totalLen = isBlob ? (args[0] as Uint8Array).length : String(args[0]).length;
+      const totalLen = isBlob
+        ? (args[0] as Uint8Array).length
+        : String(args[0]).length;
       let start = Math.trunc(Number(args[1] ?? 1));
-      let len = args[2] !== undefined && args[2] !== null ? Math.trunc(Number(args[2])) : undefined;
+      let len =
+        args[2] !== undefined && args[2] !== null
+          ? Math.trunc(Number(args[2]))
+          : undefined;
       if (start === 0) {
         if (len !== undefined) len = len >= 0 ? len - 1 : 0;
         start = 1;
@@ -348,14 +390,17 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
           sliceEnd = Math.max(0, idx);
         }
       }
-      return isBlob ? (args[0] as Uint8Array).slice(sliceStart, sliceEnd) : String(args[0]).slice(sliceStart, sliceEnd);
+      return isBlob
+        ? (args[0] as Uint8Array).slice(sliceStart, sliceEnd)
+        : String(args[0]).slice(sliceStart, sliceEnd);
     }
     case 'TYPEOF': {
       const v = args[0];
       if (v === null) return 'null';
       if (v instanceof Uint8Array) return 'blob';
       if (typeof v === 'bigint') return 'integer';
-      if (typeof v === 'number') return Number.isInteger(v) ? 'integer' : 'real';
+      if (typeof v === 'number')
+        return Number.isInteger(v) ? 'integer' : 'real';
       return 'text';
     }
     case 'HEX': {
@@ -387,7 +432,11 @@ export function evalScalarFunc(fn: string, args: CellValue[]): CellValue {
     case 'JULIANDAY':
       return evalSqliteJulianDay(args[0] ?? null, args.slice(1));
     case 'STRFTIME':
-      return evalSqliteStrftime(args[0] ?? null, args[1] ?? null, args.slice(2));
+      return evalSqliteStrftime(
+        args[0] ?? null,
+        args[1] ?? null,
+        args.slice(2),
+      );
     case 'CURRENT_DATE':
       return evalSqliteDate('now');
     case 'CURRENT_TIME':

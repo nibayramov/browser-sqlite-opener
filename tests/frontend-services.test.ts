@@ -34,7 +34,7 @@ describe('sqlBuilder service', () => {
         pk: true,
         notnull: true,
         dflt_value: '',
-      })
+      }),
     ).toBe('"id" INTEGER PRIMARY KEY NOT NULL');
 
     expect(
@@ -44,14 +44,28 @@ describe('sqlBuilder service', () => {
         pk: false,
         notnull: false,
         dflt_value: " 'active' ",
-      })
+      }),
     ).toBe(`"status" TEXT DEFAULT 'active'`);
   });
 
   it('builds PK-based WHERE clause when primary keys exist and full-row fallback otherwise', () => {
     const pkCols = [
-      { cid: 0, name: 'id', type: 'INTEGER', notnull: true, dflt_value: null, pk: true },
-      { cid: 1, name: 'name', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
+      {
+        cid: 0,
+        name: 'id',
+        type: 'INTEGER',
+        notnull: true,
+        dflt_value: null,
+        pk: true,
+      },
+      {
+        cid: 1,
+        name: 'name',
+        type: 'TEXT',
+        notnull: false,
+        dflt_value: null,
+        pk: false,
+      },
     ];
     expect(buildRowWhereClause(pkCols, [42, 'Alice'])).toEqual({
       whereSql: '"id" IS ?',
@@ -60,8 +74,22 @@ describe('sqlBuilder service', () => {
     });
 
     const noPkCols = [
-      { cid: 0, name: 'a', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
-      { cid: 1, name: 'b', type: 'INTEGER', notnull: false, dflt_value: null, pk: false },
+      {
+        cid: 0,
+        name: 'a',
+        type: 'TEXT',
+        notnull: false,
+        dflt_value: null,
+        pk: false,
+      },
+      {
+        cid: 1,
+        name: 'b',
+        type: 'INTEGER',
+        notnull: false,
+        dflt_value: null,
+        pk: false,
+      },
     ];
     expect(buildRowWhereClause(noPkCols, ['x', null])).toEqual({
       whereSql: '"a" IS ? AND "b" IS ?',
@@ -72,7 +100,9 @@ describe('sqlBuilder service', () => {
 
   it('extracts SELECT body from CREATE VIEW SQL', () => {
     expect(
-      extractSelectFromViewSql('CREATE VIEW v_test AS SELECT id, name FROM users;')
+      extractSelectFromViewSql(
+        'CREATE VIEW v_test AS SELECT id, name FROM users;',
+      ),
     ).toBe('SELECT id, name FROM users');
   });
 
@@ -82,7 +112,7 @@ describe('sqlBuilder service', () => {
       db,
       `CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT);
        INSERT INTO t (val) VALUES ('hello');
-       SELECT val FROM t;`
+       SELECT val FROM t;`,
     );
     expect(mutated).toBe(true);
     expect(results).toHaveLength(3);
@@ -108,9 +138,13 @@ describe('cellCodec service', () => {
   });
 
   it('detects PNG and non-image blobs', () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
     expect(detectBlobImageDataUrl(png)).toStartWith('data:image/png;base64,');
-    expect(detectBlobImageDataUrl(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).toBeNull();
+    expect(
+      detectBlobImageDataUrl(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
+    ).toBeNull();
   });
 
   it('coerces edited, inline, and inserted cell values', () => {
@@ -119,17 +153,34 @@ describe('cellCodec service', () => {
     expect(coerceEditedCellValue('REAL', '3.14')).toBe(3.14);
     expect(() => coerceEditedCellValue('INTEGER', 'abc')).toThrow();
 
-    const intCol = { cid: 0, name: 'age', type: 'INTEGER', notnull: false, dflt_value: null, pk: false };
+    const intCol = {
+      cid: 0,
+      name: 'age',
+      type: 'INTEGER',
+      notnull: false,
+      dflt_value: null,
+      pk: false,
+    };
     expect(coerceInlineCellValue('NULL', intCol)).toBeNull();
     expect(coerceInlineCellValue('29', intCol)).toBe(29);
 
-    const pkCol = { cid: 0, name: 'id', type: 'INTEGER', notnull: true, dflt_value: null, pk: true };
+    const pkCol = {
+      cid: 0,
+      name: 'id',
+      type: 'INTEGER',
+      notnull: true,
+      dflt_value: null,
+      pk: true,
+    };
     expect(coerceInsertFieldValue('', false, pkCol)).toBeNull();
   });
 
   it('formats cell previews and pretty-prints JSON', () => {
     expect(formatCellPreview(null)).toEqual({ text: 'NULL', kind: 'null' });
-    expect(formatCellPreview(new Uint8Array([1, 2]))).toEqual({ text: 'BLOB (2 B)', kind: 'blob' });
+    expect(formatCellPreview(new Uint8Array([1, 2]))).toEqual({
+      text: 'BLOB (2 B)',
+      kind: 'blob',
+    });
     expect(detectValueType(3.5)).toBe('REAL');
     expect(tryPrettyJson('{"a":1}')).toBe('{\n  "a": 1\n}');
     expect(tryPrettyJson('plain text')).toBeNull();
@@ -145,7 +196,9 @@ describe('localFileSync service', () => {
 
     try {
       // Disabled / unsupported in secure context
-      (globalThis as Record<string, unknown>).window = { isSecureContext: true };
+      (globalThis as Record<string, unknown>).window = {
+        isSecureContext: true,
+      };
       expect(getFileSystemAccessStatus()).toEqual({
         supported: false,
         reason: 'disabled-or-unsupported',
@@ -153,7 +206,9 @@ describe('localFileSync service', () => {
       });
 
       // Insecure context
-      (globalThis as Record<string, unknown>).window = { isSecureContext: false };
+      (globalThis as Record<string, unknown>).window = {
+        isSecureContext: false,
+      };
       expect(getFileSystemAccessStatus()).toEqual({
         supported: false,
         reason: 'insecure-context',

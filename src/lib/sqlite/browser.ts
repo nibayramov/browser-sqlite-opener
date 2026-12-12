@@ -1,10 +1,10 @@
-export * from './index';
-export { default } from './index';
 export {
+  type BrowserStorageOptions,
+  createBrowserStorageAdapter,
   IndexedDbStorageAdapter,
   OpfsStorageAdapter,
   OpfsSyncStorageAdapter,
-  createBrowserStorageAdapter,
   openBrowserDatabase,
-  type BrowserStorageOptions,
 } from './adapters/browserStorage';
+export * from './index';
+export { default } from './index';

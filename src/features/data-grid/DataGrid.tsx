@@ -1,14 +1,4 @@
 import {
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
-import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -22,14 +12,33 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { CellValue, ColumnInfo, QueryResult } from '../../lib/sqlite/core/types';
-import { coerceInlineCellValue, formatCellPreview } from '../../services/cellCodec';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import type {
+  CellValue,
+  ColumnInfo,
+  QueryResult,
+} from '../../lib/sqlite/core/types';
+import {
+  coerceInlineCellValue,
+  formatCellPreview,
+} from '../../services/cellCodec';
 import { exportAsCsv, exportAsJson } from '../../services/exportService';
 import type { InspectedCell } from './CellInspectorModal';
 import { useVirtualRows } from './useVirtualRows';
 
 const CellInspectorModal = lazy(() =>
-  import('./CellInspectorModal').then((m) => ({ default: m.CellInspectorModal }))
+  import('./CellInspectorModal').then((m) => ({
+    default: m.CellInspectorModal,
+  })),
 );
 
 const ROW_HEIGHT_PX = 32;
@@ -43,7 +52,7 @@ interface DataGridProps {
   onEditCell?: (
     originalRowIndex: number,
     colIndex: number,
-    newValue: CellValue
+    newValue: CellValue,
   ) => Promise<void> | void;
   onDeleteRow?: (originalRowIndex: number) => Promise<void> | void;
   onAddRowClick?: () => void;
@@ -76,8 +85,13 @@ const InlineCellEditor = memo(function InlineCellEditor({
   onExpand,
 }: InlineCellEditorProps) {
   const [value, setValue] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement>(null);
   const dirtyRef = useRef(false);
   const committedRef = useRef(false);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   const commitOnce = () => {
     if (committedRef.current) return;
@@ -88,10 +102,10 @@ const InlineCellEditor = memo(function InlineCellEditor({
   return (
     <td className="inline-edit-cell relative">
       <input
+        ref={inputRef}
         type="text"
         className="block h-8 w-full min-w-[90px] border-0 bg-bg py-0 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
         value={value}
-        autoFocus
         onChange={(e) => {
           dirtyRef.current = true;
           setValue(e.target.value);
@@ -206,7 +220,9 @@ const DataGridToolbar = memo(function DataGridToolbar({
         <span className="meta-pill">
           {totalCount.toLocaleString()} row{totalCount === 1 ? '' : 's'}
         </span>
-        <span className="meta-pill">{result.executionTimeMs.toFixed(1)} ms</span>
+        <span className="meta-pill">
+          {result.executionTimeMs.toFixed(1)} ms
+        </span>
         {editable && (
           <span className="text-[11px] text-text-muted">
             Click a cell to edit inline, or double-click for full editor
@@ -221,13 +237,21 @@ const DataGridToolbar = memo(function DataGridToolbar({
 
       <div className="flex items-center gap-2">
         {onEditViewSql && (
-          <button type="button" className="btn-primary btn-sm" onClick={onEditViewSql}>
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            onClick={onEditViewSql}
+          >
             <Code2 size={13} />
             View / Edit SQL
           </button>
         )}
         {editable && onAddRowClick && (
-          <button type="button" className="btn-primary btn-sm" onClick={onAddRowClick}>
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            onClick={onAddRowClick}
+          >
             <Plus size={13} />
             Add Row
           </button>
@@ -277,7 +301,11 @@ const DataGridHeader = memo(function DataGridHeader({
           return (
             <th
               key={col}
-              className={onSortChange ? 'cursor-pointer select-none hover:bg-bg-hover' : ''}
+              className={
+                onSortChange
+                  ? 'cursor-pointer select-none hover:bg-bg-hover'
+                  : ''
+              }
               onClick={onSortChange ? () => onSortChange(col) : undefined}
             >
               <div className="flex items-center justify-between gap-1.5">
@@ -291,7 +319,10 @@ const DataGridHeader = memo(function DataGridHeader({
                         <ArrowDown size={12} />
                       )
                     ) : (
-                      <ArrowUpDown size={12} className="text-text-muted opacity-45" />
+                      <ArrowUpDown
+                        size={12}
+                        className="text-text-muted opacity-45"
+                      />
                     )}
                   </span>
                 )}
@@ -333,6 +364,7 @@ const DataGridRow = memo(function DataGridRow({
         if (editingColIdx === colIdx) {
           return (
             <InlineCellEditor
+              // biome-ignore lint/suspicious/noArrayIndexKey: column positions are fixed per result set
               key={colIdx}
               initialValue={cell === null ? '' : String(cell)}
               onCommit={onCommitInlineEdit}
@@ -345,6 +377,7 @@ const DataGridRow = memo(function DataGridRow({
         const preview = formatCellPreview(cell);
         return (
           <td
+            // biome-ignore lint/suspicious/noArrayIndexKey: column positions are fixed per result set
             key={colIdx}
             data-col-idx={colIdx}
             className={preview.kind === 'number' ? 'cell-numeric' : undefined}
@@ -489,6 +522,8 @@ export const DataGrid = memo(function DataGrid({
 
   // Reset scroll synchronously before paint so page turns never flash the previous scroll offset.
   useLayoutEffect(() => {
+    void exportBaseName;
+    void page;
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
@@ -516,20 +551,23 @@ export const DataGrid = memo(function DataGrid({
         value: row[colIdx],
       });
     },
-    [result, showPagination, page, pageSize]
+    [result, showPagination, page, pageSize],
   );
 
   const handleCommitInlineEdit = useCallback(
     (value: string, dirty: boolean) => {
       setInlineEdit((current) => {
         if (current && dirty && onEditCell) {
-          const nextVal = coerceInlineCellValue(value, columnsMeta?.[current.colIdx]);
+          const nextVal = coerceInlineCellValue(
+            value,
+            columnsMeta?.[current.colIdx],
+          );
           onEditCell(current.originalRowIndex, current.colIdx, nextVal);
         }
         return null;
       });
     },
-    [onEditCell, columnsMeta]
+    [onEditCell, columnsMeta],
   );
 
   const handleCancelInlineEdit = useCallback(() => {
@@ -547,7 +585,9 @@ export const DataGrid = memo(function DataGrid({
       if (!result) return;
       const target = e.target as HTMLElement;
 
-      const deleteBtn = target.closest<HTMLElement>('[data-action="delete-row"]');
+      const deleteBtn = target.closest<HTMLElement>(
+        '[data-action="delete-row"]',
+      );
       if (deleteBtn && onDeleteRow) {
         const tr = deleteBtn.closest<HTMLTableRowElement>('tr[data-row-idx]');
         if (!tr) return;
@@ -567,7 +607,8 @@ export const DataGrid = memo(function DataGrid({
       const cell = result.values[rowIdx]?.[colIdx];
       if (cell === undefined) return;
 
-      const canInlineEdit = editable && Boolean(onEditCell) && !(cell instanceof Uint8Array);
+      const canInlineEdit =
+        editable && Boolean(onEditCell) && !(cell instanceof Uint8Array);
       if (canInlineEdit && !e.altKey && !e.metaKey) {
         const originalRowIndex = result.rowIndices?.[rowIdx] ?? rowIdx;
         setInlineEdit({ displayRowIdx: rowIdx, originalRowIndex, colIdx });
@@ -575,7 +616,7 @@ export const DataGrid = memo(function DataGrid({
         openInspectorForCell(rowIdx, colIdx);
       }
     },
-    [result, editable, onEditCell, onDeleteRow, openInspectorForCell]
+    [result, editable, onEditCell, onDeleteRow, openInspectorForCell],
   );
 
   const handleTbodyDoubleClick = useCallback(
@@ -585,9 +626,12 @@ export const DataGrid = memo(function DataGrid({
       if (!td) return;
       const tr = td.closest<HTMLTableRowElement>('tr[data-row-idx]');
       if (!tr) return;
-      openInspectorForCell(Number(tr.dataset.rowIdx), Number(td.dataset.colIdx));
+      openInspectorForCell(
+        Number(tr.dataset.rowIdx),
+        Number(td.dataset.colIdx),
+      );
     },
-    [openInspectorForCell]
+    [openInspectorForCell],
   );
 
   const handleCloseInspector = useCallback(() => {
@@ -606,7 +650,9 @@ export const DataGrid = memo(function DataGrid({
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-text-muted">
         Query executed in {result.executionTimeMs.toFixed(1)} ms
-        {result.rowsAffected !== undefined ? ` — ${result.rowsAffected} row(s) affected.` : '.'}
+        {result.rowsAffected !== undefined
+          ? ` — ${result.rowsAffected} row(s) affected.`
+          : '.'}
       </div>
     );
   }
@@ -641,7 +687,11 @@ export const DataGrid = memo(function DataGrid({
             onSortChange={onSortChange}
             showActionsCol={showActionsCol}
           />
-          <tbody onClick={handleTbodyClick} onDoubleClick={handleTbodyDoubleClick}>
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: delegated click handler for grid cells */}
+          <tbody
+            onClick={handleTbodyClick}
+            onDoubleClick={handleTbodyDoubleClick}
+          >
             {result.values.length === 0 ? (
               <tr>
                 <td colSpan={colSpanCount} className="no-rows-cell">
@@ -663,7 +713,7 @@ export const DataGrid = memo(function DataGrid({
             ) : (
               <>
                 {paddingTop > 0 && (
-                  <tr aria-hidden="true" className="virtual-spacer-row">
+                  <tr className="virtual-spacer-row">
                     <td
                       colSpan={colSpanCount}
                       style={{ height: paddingTop, padding: 0, border: 0 }}
@@ -676,11 +726,14 @@ export const DataGrid = memo(function DataGrid({
                     ? (page - 1) * pageSize + rowIdx + 1
                     : rowIdx + 1;
                   const editingColIdx =
-                    inlineEdit?.displayRowIdx === rowIdx ? inlineEdit.colIdx : null;
+                    inlineEdit?.displayRowIdx === rowIdx
+                      ? inlineEdit.colIdx
+                      : null;
 
                   // Stable slot key reuses existing <tr>/<td> DOM nodes in-place on Next/Prev!
                   return (
                     <DataGridRow
+                      // biome-ignore lint/suspicious/noArrayIndexKey: stable slot key reuses virtualized row DOM nodes
                       key={sliceIdx}
                       row={row}
                       rowIdx={rowIdx}
@@ -694,7 +747,7 @@ export const DataGrid = memo(function DataGrid({
                   );
                 })}
                 {paddingBottom > 0 && (
-                  <tr aria-hidden="true" className="virtual-spacer-row">
+                  <tr className="virtual-spacer-row">
                     <td
                       colSpan={colSpanCount}
                       style={{ height: paddingBottom, padding: 0, border: 0 }}

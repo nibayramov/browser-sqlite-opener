@@ -1,10 +1,19 @@
-import type { CellValue, CollationName, ColumnInfo, QueryResult } from '../core/types';
 import type { MasterRow, SqliteHeader } from '../binary/types';
 import type { CachedTableLayout } from '../binary/writer';
-import type { TableConstraints } from '../schema/constraints';
-import type { CompiledExprFn, CompiledSource, RowScope, RowTuple, TableData } from '../core/types';
-import type { Expr, SelectStatement } from '../sql/ast';
+import type {
+  CellValue,
+  CollationName,
+  ColumnInfo,
+  CompiledExprFn,
+  CompiledSource,
+  QueryResult,
+  RowScope,
+  RowTuple,
+  TableData,
+} from '../core/types';
 import type { SubqueryExecutor } from '../eval/expressions';
+import type { TableConstraints } from '../schema/constraints';
+import type { Expr, SelectStatement } from '../sql/ast';
 
 export interface PkIndexEntry {
   colIdx: number;
@@ -125,7 +134,10 @@ export interface EngineContext {
   txBaseSnapshot: DatabaseSnapshot | null;
   savepoints: SavepointEntry[];
   tableCache: Map<string, TableData>;
-  projectedTableCache: Map<string, { colMask: Uint8Array; rows: CellValue[][] }>;
+  projectedTableCache: Map<
+    string,
+    { colMask: Uint8Array; rows: CellValue[][] }
+  >;
   viewCache: Map<string, TableData>;
   lazyViewCache: Map<string, LazyViewPlan>;
   streamingJoinViewCache: Map<string, StreamingJoinViewPlan | null>;
@@ -139,35 +151,49 @@ export interface EngineContext {
     op: 'insert' | 'update' | 'delete',
     tableName: string,
     rowid: number | bigint,
-    schemaName: string
+    schemaName: string,
   ) => void;
 
   markTableDirty(tableName: string, modifiedColIndices?: Set<number>): void;
-  markTableRowsPatched(tableName: string, rowIndices: number[], modifiedColIndices: Set<number>): void;
+  markTableRowsPatched(
+    tableName: string,
+    rowIndices: number[],
+    modifiedColIndices: Set<number>,
+  ): void;
   markSchemaDirty(): void;
   getTableColumns(name: string): ColumnInfo[];
   getSourceColumnNames(name: string): string[];
   getSourceColumnCollations(name: string): (CollationName | undefined)[];
-  getActiveCte(name: string): { columns: string[]; rows: CellValue[][] } | undefined;
+  getActiveCte(
+    name: string,
+  ): { columns: string[]; rows: CellValue[][] } | undefined;
   getIndexRootPage(tableName: string, colName: string): number | null;
   getCachedRowCount(name: string, rootpage: number): number;
   readTableData(name: string): TableData;
   readTableRowsForQuery(name: string, neededCols?: Set<number>): CellValue[][];
-  ensureMutableTable(tableName: string): { master: MasterRow; data: TableData; cols: ColumnInfo[] };
+  ensureMutableTable(tableName: string): {
+    master: MasterRow;
+    data: TableData;
+    cols: ColumnInfo[];
+  };
   execRaw(sql: string): QueryResult[];
-  executeSelect(stmt: SelectStatement, start: number, outerScope?: RowScope): QueryResult;
+  executeSelect(
+    stmt: SelectStatement,
+    start: number,
+    outerScope?: RowScope,
+  ): QueryResult;
   executeSelectCore(
     stmt: SelectStatement,
     start: number,
     skipOrderAndLimit: boolean,
     externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
-    outerScope?: RowScope
+    outerScope?: RowScope,
   ): QueryResult;
   prepareSelectTuples(
     stmt: SelectStatement,
     execSubquery: SubqueryExecutor,
     externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
     projectedOutputIndices?: Set<number>,
-    outerScope?: RowScope
+    outerScope?: RowScope,
   ): PreparedSelectTuples;
 }

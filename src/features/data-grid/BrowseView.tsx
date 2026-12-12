@@ -27,7 +27,7 @@ export const BrowseView = memo(function BrowseView() {
 
   const selectedSchemaItem = useMemo(
     () => schema.find((s) => s.name === selectedObject),
-    [schema, selectedObject]
+    [schema, selectedObject],
   );
   const isSelectedEditableTable = selectedSchemaItem?.type === 'table';
 
@@ -35,7 +35,9 @@ export const BrowseView = memo(function BrowseView() {
     (rowIndex: number, colIndex: number, newValue: CellValue) => {
       const { browseResult: currentResult, selectedObject: currentObj } =
         workspaceStore.getState();
-      const currentItem = dbStore.getState().schema.find((s) => s.name === currentObj);
+      const currentItem = dbStore
+        .getState()
+        .schema.find((s) => s.name === currentObj);
       const pageIdx = currentResult?.rowIndices
         ? currentResult.rowIndices.indexOf(rowIndex)
         : rowIndex;
@@ -49,12 +51,15 @@ export const BrowseView = memo(function BrowseView() {
         newValue,
       });
     },
-    []
+    [],
   );
 
   const handleDeleteRow = useCallback((rowIndex: number) => {
-    const { browseResult: currentResult, selectedObject: currentObj } = workspaceStore.getState();
-    const currentItem = dbStore.getState().schema.find((s) => s.name === currentObj);
+    const { browseResult: currentResult, selectedObject: currentObj } =
+      workspaceStore.getState();
+    const currentItem = dbStore
+      .getState()
+      .schema.find((s) => s.name === currentObj);
     const pageIdx = currentResult?.rowIndices
       ? currentResult.rowIndices.indexOf(rowIndex)
       : rowIndex;

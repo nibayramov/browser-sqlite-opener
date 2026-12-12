@@ -1,73 +1,73 @@
 {
-    "name": "sqlite-ts-engine",
-    "version": "0.1.0",
-    "description": "Zero-dependency, pure TypeScript SQLite 3 binary engine with a drop-in bun:sqlite-compatible API for Node.js, Bun, Deno, and browsers.",
-    "keywords": [
-        "sqlite",
-        "sqlite3",
-        "typescript",
-        "bun-sqlite",
-        "database",
-        "btree",
-        "zero-dependency",
-        "no-wasm",
-        "opfs",
-        "indexeddb",
-        "browser-sqlite"
-    ],
-    "license": "MIT",
-    "private": true,
-    "type": "module",
-    "sideEffects": false,
-    "exports": {
-        ".": {
-            "types": "./dist-lib/index.d.ts",
-            "import": "./dist-lib/index.js"
-        },
-        "./node": {
-            "types": "./dist-lib/node.d.ts",
-            "import": "./dist-lib/node.js"
-        },
-        "./browser": {
-            "types": "./dist-lib/browser.d.ts",
-            "import": "./dist-lib/browser.js"
-        }
+  "name": "sqlite-ts-engine",
+  "version": "0.1.0",
+  "description": "Zero-dependency, pure TypeScript SQLite 3 binary engine with a drop-in bun:sqlite-compatible API for Node.js, Bun, Deno, and browsers.",
+  "keywords": [
+    "sqlite",
+    "sqlite3",
+    "typescript",
+    "bun-sqlite",
+    "database",
+    "btree",
+    "zero-dependency",
+    "no-wasm",
+    "opfs",
+    "indexeddb",
+    "browser-sqlite"
+  ],
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist-lib/index.d.ts",
+      "import": "./dist-lib/index.js"
     },
-    "files": [
-        "dist-lib"
-    ],
-    "scripts": {
-        "dev": "bun x --bun vite",
-        "build": "bun x --bun vite build",
-        "build:lib": "bun run scripts/build-lib.ts",
-        "preview": "bun x --bun vite preview",
-        "typecheck": "bun x tsc --noEmit",
-        "check": "bun x biome check --write",
-        "db:seed": "bun run scripts/generate-test-db.ts",
-        "test": "bun test",
-        "bench": "bun run benchmark/engine.ts",
-        "bench:serialize": "bun run benchmark/serialize-cold.ts"
+    "./node": {
+      "types": "./dist-lib/node.d.ts",
+      "import": "./dist-lib/node.js"
     },
-    "dependencies": {
-        "@codemirror/autocomplete": "^6.20.4",
-        "@codemirror/commands": "^6.11.2",
-        "@codemirror/lang-sql": "^6.10.0",
-        "@codemirror/language": "^6.13.1",
-        "@codemirror/state": "^6.7.6",
-        "@codemirror/view": "^6.44.3",
-        "lucide-react": "^0.468.0",
-        "react": "^19.0.0",
-        "react-dom": "^19.0.0"
-    },
-    "devDependencies": {
-        "@biomejs/biome": "2.6.10",
-        "@tailwindcss/vite": "^4.3.5",
-        "@types/bun": "latest",
-        "@types/react": "^19.0.0",
-        "@types/react-dom": "^19.0.0",
-        "@vitejs/plugin-react": "^4.3.4",
-        "tailwindcss": "^4.3.5",
-        "typescript": "^5.7.2",
-        "vite": "^6.0.3"
+    "./browser": {
+      "types": "./dist-lib/browser.d.ts",
+      "import": "./dist-lib/browser.js"
     }
+  },
+  "files": [
+    "dist-lib"
+  ],
+  "scripts": {
+    "dev": "bun x --bun vite",
+    "build": "bun x --bun vite build",
+    "build:lib": "bun run scripts/build-lib.ts",
+    "preview": "bun x --bun vite preview",
+    "typecheck": "bun x tsc --noEmit",
+    "check": "bun x biome check --write",
+    "db:seed": "bun run scripts/generate-test-db.ts",
+    "test": "bun test",
+    "bench": "bun run benchmark/engine.ts",
+    "bench:serialize": "bun run benchmark/serialize-cold.ts"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/bun": "latest",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
 }

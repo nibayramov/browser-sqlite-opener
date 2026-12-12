@@ -1,11 +1,22 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { FileUp } from 'lucide-react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { BrowseView } from './features/data-grid/BrowseView';
 import { TopHeader } from './features/header/TopHeader';
 import { LandingDropzone } from './features/landing/LandingDropzone';
 import { ModalHost } from './features/schema-modals/ModalHost';
 import { Sidebar } from './features/schema-sidebar/Sidebar';
-import { extractDroppedFile, type LocalFileHandleLike } from './services/localFileSync';
+import {
+  extractDroppedFile,
+  type LocalFileHandleLike,
+} from './services/localFileSync';
 import { useStore } from './stores/createStore';
 import {
   closeDatabase,
@@ -51,7 +62,9 @@ const WorkspaceMain = memo(function WorkspaceMain() {
     <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         className={
-          activeMode === 'browse' ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'
+          activeMode === 'browse'
+            ? 'flex min-h-0 min-w-0 flex-1 flex-col'
+            : 'hidden'
         }
         aria-hidden={activeMode !== 'browse'}
       >
@@ -61,7 +74,9 @@ const WorkspaceMain = memo(function WorkspaceMain() {
       {sqlVisited && (
         <div
           className={
-            activeMode === 'sql' ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'
+            activeMode === 'sql'
+              ? 'flex min-h-0 min-w-0 flex-1 flex-col'
+              : 'hidden'
           }
           aria-hidden={activeMode !== 'sql'}
         >
@@ -108,7 +123,7 @@ export function App() {
       const ok = await openDatabaseFile(file, handle);
       if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
     },
-    []
+    [],
   );
 
   const handleChooseFile = useCallback(async () => {
@@ -127,10 +142,13 @@ export function App() {
     if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
   }, []);
 
-  const handleLoadSample = useCallback(async (urlPath: string, name: string) => {
-    const ok = await openPublicDatabase(urlPath, name);
-    if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
-  }, []);
+  const handleLoadSample = useCallback(
+    async (urlPath: string, name: string) => {
+      const ok = await openPublicDatabase(urlPath, name);
+      if (ok) resetWorkspaceForSchema(dbStore.getState().schema);
+    },
+    [],
+  );
 
   const handleCreateNewDb = useCallback(async () => {
     const ok = await createNewDatabase();
@@ -175,7 +193,7 @@ export function App() {
         await handleOpenFile(dropped.file, dropped.handle);
       }
     },
-    [handleOpenFile]
+    [handleOpenFile],
   );
 
   const handleDismissSession = useCallback(() => {
@@ -185,6 +203,8 @@ export function App() {
   return (
     <ErrorBoundary>
       <div
+        role="application"
+        aria-label="SQLite TS Workspace"
         className="relative flex h-full flex-col"
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}

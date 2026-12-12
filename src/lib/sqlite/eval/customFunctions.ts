@@ -16,14 +16,17 @@ export interface CustomAggregateFunction<T = any> {
   directOnly: boolean;
   safeIntegers: boolean;
   start: T | (() => T) | undefined;
-  step: (accumulator: T, ...args: any[]) => T | void;
-  inverse?: ((accumulator: T, ...args: any[]) => T | void) | null;
+  step: (accumulator: T, ...args: any[]) => T | undefined;
+  inverse?: ((accumulator: T, ...args: any[]) => T | undefined) | null;
   result?: ((accumulator: T) => unknown) | null;
 }
 
 export interface CustomFunctionRegistry {
   findScalar(name: string, argCount: number): CustomScalarFunction | undefined;
-  findAggregate(name: string, argCount: number): CustomAggregateFunction | undefined;
+  findAggregate(
+    name: string,
+    argCount: number,
+  ): CustomAggregateFunction | undefined;
   hasAggregateName(name: string): boolean;
   enterBusy(): void;
   exitBusy(): void;
@@ -31,7 +34,9 @@ export interface CustomFunctionRegistry {
 
 const registryStack: (CustomFunctionRegistry | null)[] = [];
 
-export function pushCustomRegistry(registry: CustomFunctionRegistry | null): void {
+export function pushCustomRegistry(
+  registry: CustomFunctionRegistry | null,
+): void {
   registryStack.push(registry);
 }
 
@@ -40,7 +45,9 @@ export function popCustomRegistry(): void {
 }
 
 export function getActiveCustomRegistry(): CustomFunctionRegistry | null {
-  return registryStack.length > 0 ? registryStack[registryStack.length - 1] : null;
+  return registryStack.length > 0
+    ? registryStack[registryStack.length - 1]
+    : null;
 }
 
 const INT64_MIN = -(1n << 63n);
@@ -61,7 +68,10 @@ export function toJsFunctionArg(val: CellValue, safeIntegers: boolean): any {
   return val;
 }
 
-export function fromJsFunctionResult(res: unknown, safeIntegers: boolean): CellValue {
+export function fromJsFunctionResult(
+  res: unknown,
+  safeIntegers: boolean,
+): CellValue {
   if (res === null || res === undefined) return null;
   if (typeof res === 'string') return res;
   if (typeof res === 'boolean') return res ? 1 : 0;
@@ -71,10 +81,15 @@ export function fromJsFunctionResult(res: unknown, safeIntegers: boolean): CellV
   }
   if (typeof res === 'bigint') {
     if (safeIntegers && (res < INT64_MIN || res > INT64_MAX)) {
-      throw new RangeError(`BigInt value ${res} is out of signed 64-bit integer range`);
+      throw new RangeError(
+        `BigInt value ${res} is out of signed 64-bit integer range`,
+      );
     }
     const wrapped = BigInt.asIntN(64, res);
-    if (wrapped >= BigInt(Number.MIN_SAFE_INTEGER) && wrapped <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    if (
+      wrapped >= BigInt(Number.MIN_SAFE_INTEGER) &&
+      wrapped <= BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
       return Number(wrapped);
     }
     return wrapped;
@@ -85,14 +100,14 @@ export function fromJsFunctionResult(res: unknown, safeIntegers: boolean): CellV
     return new Uint8Array(res.buffer, res.byteOffset, res.byteLength);
   }
   throw new TypeError(
-    `SQL function returned unsupported type: ${typeof res === 'object' ? (res?.constructor?.name ?? 'Object') : typeof res}`
+    `SQL function returned unsupported type: ${typeof res === 'object' ? (res?.constructor?.name ?? 'Object') : typeof res}`,
   );
 }
 
 export function invokeCustomScalar(
   registry: CustomFunctionRegistry,
   entry: CustomScalarFunction,
-  args: CellValue[]
+  args: CellValue[],
 ): CellValue {
   const jsArgs = new Array<any>(args.length);
   for (let i = 0; i < args.length; i++) {
@@ -109,7 +124,7 @@ export function invokeCustomScalar(
 
 export function initCustomAggregateState(
   registry: CustomFunctionRegistry,
-  entry: CustomAggregateFunction
+  entry: CustomAggregateFunction,
 ): any {
   if (typeof entry.start === 'function') {
     registry.enterBusy();
@@ -126,7 +141,7 @@ export function stepCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
   acc: any,
-  args: CellValue[]
+  args: CellValue[],
 ): any {
   const jsArgs = new Array<any>(args.length);
   for (let i = 0; i < args.length; i++) {
@@ -145,7 +160,7 @@ export function inverseCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
   acc: any,
-  args: CellValue[]
+  args: CellValue[],
 ): any {
   const jsArgs = new Array<any>(args.length);
   for (let i = 0; i < args.length; i++) {
@@ -163,7 +178,7 @@ export function inverseCustomAggregateState(
 export function finalizeCustomAggregateState(
   registry: CustomFunctionRegistry,
   entry: CustomAggregateFunction,
-  acc: any
+  acc: any,
 ): CellValue {
   if (entry.result) {
     registry.enterBusy();

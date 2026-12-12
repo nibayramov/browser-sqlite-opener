@@ -54,7 +54,7 @@ describe('SQL built-in scalar and date/time functions', () => {
       FROM fn_data
       ORDER BY id;
     `,
-      { floatTolerance: 1e-9 }
+      { floatTolerance: 1e-9 },
     );
   });
 

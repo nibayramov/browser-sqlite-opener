@@ -1,5 +1,5 @@
-import { memo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { memo, useState } from 'react';
 import type { NewColumnDraft } from '../../lib/sqlite/core/types';
 import { createTableInDb } from '../../stores/dbStore';
 import { reconcileSelectedObject } from '../../stores/workspaceStore';
@@ -17,17 +17,35 @@ interface CreateTableModalProps {
   onClose: () => void;
 }
 
-export const CreateTableModal = memo(function CreateTableModal({ onClose }: CreateTableModalProps) {
+export const CreateTableModal = memo(function CreateTableModal({
+  onClose,
+}: CreateTableModalProps) {
   const [tableName, setTableName] = useState('');
   const [columns, setColumns] = useState<ColumnDraftWithId[]>(() => [
-    { id: nextColDraftId++, name: 'id', type: 'INTEGER', pk: true, notnull: true, dflt_value: '' },
-    { id: nextColDraftId++, name: 'title', type: 'TEXT', pk: false, notnull: true, dflt_value: '' },
+    {
+      id: nextColDraftId++,
+      name: 'id',
+      type: 'INTEGER',
+      pk: true,
+      notnull: true,
+      dflt_value: '',
+    },
+    {
+      id: nextColDraftId++,
+      name: 'title',
+      type: 'TEXT',
+      pk: false,
+      notnull: true,
+      dflt_value: '',
+    },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const updateCol = (id: number, patch: Partial<NewColumnDraft>) => {
-    setColumns((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+    setColumns((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    );
   };
 
   const addColRow = () => {
@@ -74,9 +92,15 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
 
   return (
     <Modal title="Create New Table" size="lg" onClose={onClose}>
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-3 overflow-y-auto p-3.5"
+      >
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="new-table-name" className="text-xs font-medium text-text">
+          <label
+            htmlFor="new-table-name"
+            className="text-xs font-medium text-text"
+          >
             Table Name
           </label>
           <input
@@ -86,14 +110,17 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
             placeholder="e.g. notes, customers, orders"
             value={tableName}
             onChange={(e) => setTableName(e.target.value)}
-            autoFocus
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-text">Columns</label>
-            <button type="button" className="btn-secondary btn-sm" onClick={addColRow}>
+            <span className="text-xs font-medium text-text">Columns</span>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={addColRow}
+            >
               <Plus size={13} />
               Add Column
             </button>
@@ -130,7 +157,9 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
                   <input
                     type="checkbox"
                     checked={col.pk}
-                    onChange={(e) => updateCol(col.id, { pk: e.target.checked })}
+                    onChange={(e) =>
+                      updateCol(col.id, { pk: e.target.checked })
+                    }
                   />
                   PK
                 </label>
@@ -141,7 +170,9 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
                   <input
                     type="checkbox"
                     checked={col.notnull}
-                    onChange={(e) => updateCol(col.id, { notnull: e.target.checked })}
+                    onChange={(e) =>
+                      updateCol(col.id, { notnull: e.target.checked })
+                    }
                   />
                   NN
                 </label>
@@ -150,7 +181,9 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
                   className="form-input min-w-0"
                   placeholder="Default"
                   value={col.dflt_value}
-                  onChange={(e) => updateCol(col.id, { dflt_value: e.target.value })}
+                  onChange={(e) =>
+                    updateCol(col.id, { dflt_value: e.target.value })
+                  }
                 />
                 <button
                   type="button"
@@ -167,14 +200,24 @@ export const CreateTableModal = memo(function CreateTableModal({ onClose }: Crea
         </div>
 
         {error && (
-          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">
+            {error}
+          </div>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={onClose}
+          >
             Cancel
           </button>
-          <button type="submit" className="btn-primary btn-sm" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn-primary btn-sm"
+            disabled={submitting}
+          >
             {submitting ? 'Creating...' : 'Create Table'}
           </button>
         </div>

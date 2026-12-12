@@ -1,9 +1,23 @@
-import type { CellValue, ColumnInfo, CompiledSource, TableData } from '../core/types';
+import type {
+  CellValue,
+  ColumnInfo,
+  CompiledSource,
+  TableData,
+} from '../core/types';
 import { compareValues } from '../core/values';
-import { evalExpr, isConstantExpr, resolveColumnRef, type SubqueryExecutor } from '../eval/expressions';
+import {
+  evalExpr,
+  isConstantExpr,
+  resolveColumnRef,
+  type SubqueryExecutor,
+} from '../eval/expressions';
 import { splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
 import type { Expr } from '../sql/ast';
-import type { EngineContext, SecondaryIndexEntry, SortedColumnSlice } from './types';
+import type {
+  EngineContext,
+  SecondaryIndexEntry,
+  SortedColumnSlice,
+} from './types';
 
 export interface SecondaryIndexDef {
   name: string;
@@ -14,7 +28,7 @@ export interface SecondaryIndexDef {
 export function parseTableSecondaryIndexDefs(
   ctx: EngineContext,
   tableName: string,
-  cols: ColumnInfo[]
+  cols: ColumnInfo[],
 ): SecondaryIndexDef[] {
   const tblKey = tableName.toLowerCase();
   const defs: SecondaryIndexDef[] = [];
@@ -55,7 +69,7 @@ export function parseTableSecondaryIndexDefs(
         break;
       }
       const match = part.match(
-        /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+(ASC|DESC))?$/i
+        /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+(ASC|DESC))?$/i,
       );
       if (!match) {
         supported = false;
@@ -87,7 +101,7 @@ export function parseTableSecondaryIndexDefs(
 function buildSortedSlice(
   rows: CellValue[][],
   indices: number[] | null,
-  colIdx: number
+  colIdx: number,
 ): SortedColumnSlice {
   const n = indices ? indices.length : rows.length;
   const rowIndices = new Int32Array(n);
@@ -149,7 +163,7 @@ function buildSortedSlice(
 
 function getTableIndexCache(
   ctx: EngineContext,
-  tblKey: string
+  tblKey: string,
 ): Map<string, SecondaryIndexEntry> {
   let map = ctx.secondaryIndexCache.get(tblKey);
   if (!map) {
@@ -164,7 +178,7 @@ export function getOrBuildSingleColIndex(
   tableName: string,
   colIdx: number,
   data: TableData,
-  cols: ColumnInfo[]
+  cols: ColumnInfo[],
 ): SecondaryIndexEntry | null {
   const tblKey = tableName.toLowerCase();
   const tableMap = getTableIndexCache(ctx, tblKey);
@@ -220,7 +234,7 @@ export function getOrBuildCompositeIndex(
   eqColIdx: number,
   rangeColIdx: number,
   data: TableData,
-  cols: ColumnInfo[]
+  cols: ColumnInfo[],
 ): SecondaryIndexEntry | null {
   const tblKey = tableName.toLowerCase();
   const tableMap = getTableIndexCache(ctx, tblKey);
@@ -234,7 +248,11 @@ export function getOrBuildCompositeIndex(
       entry.rowCount === data.rows.length
     ) {
       if (!entry.prefixGroups) {
-        entry.prefixGroups = buildPrefixGroups(data.rows, eqColIdx, rangeColIdx);
+        entry.prefixGroups = buildPrefixGroups(
+          data.rows,
+          eqColIdx,
+          rangeColIdx,
+        );
       }
       return entry;
     }
@@ -259,7 +277,11 @@ export function getOrBuildCompositeIndex(
   const existing = tableMap.get(chosen.name);
   if (existing && existing.rowCount === data.rows.length) {
     if (!existing.prefixGroups) {
-      existing.prefixGroups = buildPrefixGroups(data.rows, eqColIdx, rangeColIdx);
+      existing.prefixGroups = buildPrefixGroups(
+        data.rows,
+        eqColIdx,
+        rangeColIdx,
+      );
     }
     return existing;
   }
@@ -279,7 +301,7 @@ export function getOrBuildCompositeIndex(
 function buildPrefixGroups(
   rows: CellValue[][],
   eqColIdx: number,
-  rangeColIdx: number
+  rangeColIdx: number,
 ): Map<CellValue, SortedColumnSlice> {
   const buckets = new Map<CellValue, number[]>();
   const n = rows.length;
@@ -307,7 +329,7 @@ export function findNumericRangeBounds(
   minVal: number | null,
   minInc: boolean,
   maxVal: number | null,
-  maxInc: boolean
+  maxInc: boolean,
 ): [number, number] {
   const n = keys.length;
   let lo = 0;
@@ -359,15 +381,26 @@ export function lookupSliceRange(
   minVal: CellValue | null,
   minInc: boolean,
   maxVal: CellValue | null,
-  maxInc: boolean
+  maxInc: boolean,
 ): [number, number] | null {
   if (slice.numKeys !== null) {
-    const minNum = minVal === null ? null : typeof minVal === 'number' ? minVal : NaN;
-    const maxNum = maxVal === null ? null : typeof maxVal === 'number' ? maxVal : NaN;
-    if ((minNum !== null && Number.isNaN(minNum)) || (maxNum !== null && Number.isNaN(maxNum))) {
+    const minNum =
+      minVal === null ? null : typeof minVal === 'number' ? minVal : NaN;
+    const maxNum =
+      maxVal === null ? null : typeof maxVal === 'number' ? maxVal : NaN;
+    if (
+      (minNum !== null && Number.isNaN(minNum)) ||
+      (maxNum !== null && Number.isNaN(maxNum))
+    ) {
       return null;
     }
-    return findNumericRangeBounds(slice.numKeys, minNum, minInc, maxNum, maxInc);
+    return findNumericRangeBounds(
+      slice.numKeys,
+      minNum,
+      minInc,
+      maxNum,
+      maxInc,
+    );
   }
 
   const keys = slice.keys!;
@@ -432,14 +465,20 @@ export function tryMatchCachedTableIndex(
   exprs: Expr[],
   singleSrc: CompiledSource[],
   execSubquery: SubqueryExecutor,
-  preferredOrderColIdx = -1
+  preferredOrderColIdx = -1,
 ): CachedIndexMatch | null {
   if (exprs.length === 0) return null;
 
   const eqMap = new Map<number, { val: CellValue; exprIdx: number }>();
   const rangeMap = new Map<
     number,
-    { minVal: CellValue | null; minInc: boolean; maxVal: CellValue | null; maxInc: boolean; exprIndices: number[] }
+    {
+      minVal: CellValue | null;
+      minInc: boolean;
+      maxVal: CellValue | null;
+      maxInc: boolean;
+      exprIndices: number[];
+    }
   >();
 
   const updateBound = (
@@ -447,12 +486,18 @@ export function tryMatchCachedTableIndex(
     isMin: boolean,
     val: CellValue,
     inc: boolean,
-    exprIdx: number
+    exprIdx: number,
   ) => {
     if (val === null) return;
     let entry = rangeMap.get(colIdx);
     if (!entry) {
-      entry = { minVal: null, minInc: true, maxVal: null, maxInc: true, exprIndices: [] };
+      entry = {
+        minVal: null,
+        minInc: true,
+        maxVal: null,
+        maxInc: true,
+        exprIndices: [],
+      };
       rangeMap.set(colIdx, entry);
     }
     entry.exprIndices.push(exprIdx);
@@ -484,13 +529,15 @@ export function tryMatchCachedTableIndex(
         const ref = resolveColumnRef(e.left.table, e.left.name, singleSrc);
         if (ref && ref.kind === 'source') {
           const v = evalExpr(e.right, {}, undefined, execSubquery);
-          if (v !== null && !eqMap.has(ref.colIdx)) eqMap.set(ref.colIdx, { val: v, exprIdx: i });
+          if (v !== null && !eqMap.has(ref.colIdx))
+            eqMap.set(ref.colIdx, { val: v, exprIdx: i });
         }
       } else if (e.right.kind === 'column' && isConstantExpr(e.left)) {
         const ref = resolveColumnRef(e.right.table, e.right.name, singleSrc);
         if (ref && ref.kind === 'source') {
           const v = evalExpr(e.left, {}, undefined, execSubquery);
-          if (v !== null && !eqMap.has(ref.colIdx)) eqMap.set(ref.colIdx, { val: v, exprIdx: i });
+          if (v !== null && !eqMap.has(ref.colIdx))
+            eqMap.set(ref.colIdx, { val: v, exprIdx: i });
         }
       }
     } else if (
@@ -518,7 +565,13 @@ export function tryMatchCachedTableIndex(
         if (ref && ref.kind === 'source') {
           const v = evalExpr(e.right, {}, undefined, execSubquery);
           if (v !== null) {
-            updateBound(ref.colIdx, e.op === '>' || e.op === '>=', v, e.op === '>=' || e.op === '<=', i);
+            updateBound(
+              ref.colIdx,
+              e.op === '>' || e.op === '>=',
+              v,
+              e.op === '>=' || e.op === '<=',
+              i,
+            );
           }
         }
       } else if (e.right.kind === 'column' && isConstantExpr(e.left)) {
@@ -526,7 +579,13 @@ export function tryMatchCachedTableIndex(
         if (ref && ref.kind === 'source') {
           const v = evalExpr(e.left, {}, undefined, execSubquery);
           if (v !== null) {
-            updateBound(ref.colIdx, e.op === '<' || e.op === '<=', v, e.op === '<=' || e.op === '>=', i);
+            updateBound(
+              ref.colIdx,
+              e.op === '<' || e.op === '<=',
+              v,
+              e.op === '<=' || e.op === '>=',
+              i,
+            );
           }
         }
       }
@@ -538,23 +597,42 @@ export function tryMatchCachedTableIndex(
     for (const [eqColIdx, eqInfo] of eqMap.entries()) {
       for (const [rColIdx, rBounds] of rangeMap.entries()) {
         if (eqColIdx === rColIdx) continue;
-        if (preferredOrderColIdx >= 0 && preferredOrderColIdx !== rColIdx) continue;
-        const idx = getOrBuildCompositeIndex(ctx, tableName, eqColIdx, rColIdx, cachedData, cols);
-        if (!idx || !idx.prefixGroups) continue;
+        if (preferredOrderColIdx >= 0 && preferredOrderColIdx !== rColIdx)
+          continue;
+        const idx = getOrBuildCompositeIndex(
+          ctx,
+          tableName,
+          eqColIdx,
+          rColIdx,
+          cachedData,
+          cols,
+        );
+        if (!idx?.prefixGroups) continue;
         const normEq = eqInfo.val === 0 ? 0 : eqInfo.val;
         const slice = idx.prefixGroups.get(normEq);
         const covered = new Set<number>(rBounds.exprIndices);
         covered.add(eqInfo.exprIdx);
         if (!slice) {
           return {
-            slice: { rowIndices: new Int32Array(0), numKeys: null, keys: null, firstNonNull: 0 },
+            slice: {
+              rowIndices: new Int32Array(0),
+              numKeys: null,
+              keys: null,
+              firstNonNull: 0,
+            },
             lo: 0,
             hi: 0,
             orderedColIdx: rColIdx,
             coveredAll: covered.size === exprs.length,
           };
         }
-        const bounds = lookupSliceRange(slice, rBounds.minVal, rBounds.minInc, rBounds.maxVal, rBounds.maxInc);
+        const bounds = lookupSliceRange(
+          slice,
+          rBounds.minVal,
+          rBounds.minInc,
+          rBounds.maxVal,
+          rBounds.maxInc,
+        );
         if (!bounds) continue;
         return {
           slice,
@@ -570,14 +648,20 @@ export function tryMatchCachedTableIndex(
   // 2. Try single-column range index (e.g. WHERE score BETWEEN 200 AND 220)
   for (const [rColIdx, rBounds] of rangeMap.entries()) {
     if (preferredOrderColIdx >= 0 && preferredOrderColIdx !== rColIdx) continue;
-    const idx = getOrBuildSingleColIndex(ctx, tableName, rColIdx, cachedData, cols);
-    if (!idx || !idx.col0Slice) continue;
+    const idx = getOrBuildSingleColIndex(
+      ctx,
+      tableName,
+      rColIdx,
+      cachedData,
+      cols,
+    );
+    if (!idx?.col0Slice) continue;
     const bounds = lookupSliceRange(
       idx.col0Slice,
       rBounds.minVal,
       rBounds.minInc,
       rBounds.maxVal,
-      rBounds.maxInc
+      rBounds.maxInc,
     );
     if (!bounds) continue;
     const covered = new Set<number>(rBounds.exprIndices);
@@ -593,9 +677,21 @@ export function tryMatchCachedTableIndex(
   // 3. Try single-column equality index
   if (preferredOrderColIdx < 0) {
     for (const [eqColIdx, eqInfo] of eqMap.entries()) {
-      const idx = getOrBuildSingleColIndex(ctx, tableName, eqColIdx, cachedData, cols);
-      if (!idx || !idx.col0Slice) continue;
-      const bounds = lookupSliceRange(idx.col0Slice, eqInfo.val, true, eqInfo.val, true);
+      const idx = getOrBuildSingleColIndex(
+        ctx,
+        tableName,
+        eqColIdx,
+        cachedData,
+        cols,
+      );
+      if (!idx?.col0Slice) continue;
+      const bounds = lookupSliceRange(
+        idx.col0Slice,
+        eqInfo.val,
+        true,
+        eqInfo.val,
+        true,
+      );
       if (!bounds) continue;
       return {
         slice: idx.col0Slice,

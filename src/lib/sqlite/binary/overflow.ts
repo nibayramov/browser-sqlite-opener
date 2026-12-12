@@ -10,7 +10,7 @@ export function readOverflowPayload(
   header: SqliteHeader,
   payloadOffset: number,
   payloadSize: number,
-  isIndex = false
+  isIndex = false,
 ): Uint8Array {
   const U = header.usablePageSize;
   const X = isIndex ? Math.floor(((U - 12) * 64) / 255) - 23 : U - 35;

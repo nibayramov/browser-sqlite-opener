@@ -1,6 +1,12 @@
 import type { CellValue } from '../core/types';
 
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue };
 
 type PathStep =
   | { kind: 'key'; key: string }
@@ -81,7 +87,8 @@ function parseJsonPath(pathRaw: string): PathStep[] {
 function normalizeArrowPath(pathVal: CellValue): PathStep[] {
   if (typeof pathVal === 'number' || typeof pathVal === 'bigint') {
     const idx = Number(pathVal);
-    if (!Number.isInteger(idx) || idx < 0) return [{ kind: 'index', index: -1 }];
+    if (!Number.isInteger(idx) || idx < 0)
+      return [{ kind: 'index', index: -1 }];
     return [{ kind: 'index', index: idx }];
   }
   const s = String(pathVal);
@@ -91,7 +98,10 @@ function normalizeArrowPath(pathVal: CellValue): PathStep[] {
   return [{ kind: 'key', key: s }];
 }
 
-function resolvePath(root: JsonValue, steps: PathStep[]): { found: boolean; value: JsonValue } {
+function resolvePath(
+  root: JsonValue,
+  steps: PathStep[],
+): { found: boolean; value: JsonValue } {
   let cur: JsonValue = root;
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -99,7 +109,7 @@ function resolvePath(root: JsonValue, steps: PathStep[]): { found: boolean; valu
       if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
         return { found: false, value: null };
       }
-      if (!Object.prototype.hasOwnProperty.call(cur, step.key)) {
+      if (!Object.hasOwn(cur, step.key)) {
         return { found: false, value: null };
       }
       cur = cur[step.key];
@@ -133,7 +143,8 @@ function jsonTypeName(val: JsonValue): string {
   if (val === null) return 'null';
   if (val === true) return 'true';
   if (val === false) return 'false';
-  if (typeof val === 'number') return Number.isInteger(val) ? 'integer' : 'real';
+  if (typeof val === 'number')
+    return Number.isInteger(val) ? 'integer' : 'real';
   if (typeof val === 'string') return 'text';
   if (Array.isArray(val)) return 'array';
   return 'object';
@@ -153,7 +164,7 @@ function mutateJsonPath(
   root: JsonValue,
   steps: PathStep[],
   newVal: JsonValue,
-  mode: 'set' | 'insert' | 'replace'
+  mode: 'set' | 'insert' | 'replace',
 ): JsonValue {
   if (steps.length === 0) {
     if (mode === 'insert') return root;
@@ -164,8 +175,9 @@ function mutateJsonPath(
   for (let i = 0; i < steps.length - 1; i++) {
     const step = steps[i];
     if (step.kind === 'key') {
-      if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) return root;
-      if (!Object.prototype.hasOwnProperty.call(cur, step.key)) return root;
+      if (cur === null || typeof cur !== 'object' || Array.isArray(cur))
+        return root;
+      if (!Object.hasOwn(cur, step.key)) return root;
       cur = cur[step.key];
     } else {
       if (!Array.isArray(cur) || step.append) return root;
@@ -177,8 +189,9 @@ function mutateJsonPath(
 
   const last = steps[steps.length - 1];
   if (last.kind === 'key') {
-    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) return root;
-    const exists = Object.prototype.hasOwnProperty.call(cur, last.key);
+    if (cur === null || typeof cur !== 'object' || Array.isArray(cur))
+      return root;
+    const exists = Object.hasOwn(cur, last.key);
     if (mode === 'insert' && exists) return root;
     if (mode === 'replace' && !exists) return root;
     cur[last.key] = newVal;
@@ -206,8 +219,9 @@ function removeJsonPath(root: JsonValue, steps: PathStep[]): JsonValue {
   for (let i = 0; i < steps.length - 1; i++) {
     const step = steps[i];
     if (step.kind === 'key') {
-      if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) return root;
-      if (!Object.prototype.hasOwnProperty.call(cur, step.key)) return root;
+      if (cur === null || typeof cur !== 'object' || Array.isArray(cur))
+        return root;
+      if (!Object.hasOwn(cur, step.key)) return root;
       cur = cur[step.key];
     } else {
       if (!Array.isArray(cur) || step.append) return root;
@@ -244,7 +258,7 @@ function mergePatch(target: JsonValue, patch: JsonValue): JsonValue {
     if (pv === null) {
       delete base[key];
     } else {
-      base[key] = mergePatch(Object.prototype.hasOwnProperty.call(base, key) ? base[key] : null, pv);
+      base[key] = mergePatch(Object.hasOwn(base, key) ? base[key] : null, pv);
     }
   }
   return base;
@@ -253,7 +267,7 @@ function mergePatch(target: JsonValue, patch: JsonValue): JsonValue {
 export function evalJsonArrow(
   jsonVal: CellValue,
   pathVal: CellValue,
-  extractText: boolean
+  extractText: boolean,
 ): CellValue {
   if (jsonVal === null || pathVal === null) return null;
   const parsed = parseJsonStrict(jsonVal, extractText ? '->>' : '->');
@@ -263,7 +277,10 @@ export function evalJsonArrow(
   return extractText ? jsonValueToSql(res.value) : JSON.stringify(res.value);
 }
 
-export function evalJsonFunc(fn: string, args: CellValue[]): CellValue | undefined {
+export function evalJsonFunc(
+  fn: string,
+  args: CellValue[],
+): CellValue | undefined {
   switch (fn) {
     case 'JSON': {
       const v = args[0] ?? null;
@@ -374,11 +391,17 @@ export function evalJsonFunc(fn: string, args: CellValue[]): CellValue | undefin
         throw new Error(`${fn.toLowerCase()}() requires path/value pairs`);
       }
       let root = cloneJson(parseJsonStrict(v, fn.toLowerCase()));
-      const mode = fn === 'JSON_SET' ? 'set' : fn === 'JSON_INSERT' ? 'insert' : 'replace';
+      const mode =
+        fn === 'JSON_SET' ? 'set' : fn === 'JSON_INSERT' ? 'insert' : 'replace';
       for (let i = 1; i < args.length; i += 2) {
         if (args[i] === null) continue;
         const steps = parseJsonPath(String(args[i]));
-        root = mutateJsonPath(root, steps, sqlToJsonValue(args[i + 1] ?? null), mode);
+        root = mutateJsonPath(
+          root,
+          steps,
+          sqlToJsonValue(args[i + 1] ?? null),
+          mode,
+        );
       }
       return JSON.stringify(root);
     }

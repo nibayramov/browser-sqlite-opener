@@ -27,7 +27,8 @@ export interface ParsedSqlParams {
 export function sqlLiteralFromParam(val: unknown): string {
   if (val === null || val === undefined) return 'NULL';
   if (typeof val === 'boolean') return val ? '1' : '0';
-  if (typeof val === 'number') return Number.isFinite(val) ? String(val) : 'NULL';
+  if (typeof val === 'number')
+    return Number.isFinite(val) ? String(val) : 'NULL';
   if (typeof val === 'bigint') return val.toString();
   if (val instanceof Uint8Array) return `X'${bytesToHex(val)}'`;
   return `'${String(val).replace(/'/g, "''")}'`;
@@ -167,7 +168,14 @@ export function scanSqlParams(sql: string): ParsedSqlParams {
         namedIndices.set(fullKey, idx);
       }
       if (idx > maxIndex) maxIndex = idx;
-      tokens.push({ start: i, end: j, kind: 'named', index: idx, fullKey, bareKey });
+      tokens.push({
+        start: i,
+        end: j,
+        kind: 'named',
+        index: idx,
+        fullKey,
+        bareKey,
+      });
       i = j;
       continue;
     }
@@ -182,11 +190,18 @@ function isPlainBindingsObject(val: unknown): val is Record<string, unknown> {
   if (val === null || typeof val !== 'object') return false;
   if (Array.isArray(val)) return false;
   if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) return false;
-  if (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer) return false;
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    val instanceof SharedArrayBuffer
+  )
+    return false;
   return true;
 }
 
-export function formatSqlParamLiteral(val: unknown, safeIntegers: boolean): string {
+export function formatSqlParamLiteral(
+  val: unknown,
+  safeIntegers: boolean,
+): string {
   if (val === null || val === undefined) return 'NULL';
   if (typeof val === 'boolean') return val ? '1' : '0';
   if (typeof val === 'number') {
@@ -198,7 +213,9 @@ export function formatSqlParamLiteral(val: unknown, safeIntegers: boolean): stri
   }
   if (typeof val === 'bigint') {
     if (safeIntegers && (val < INT64_MIN || val > INT64_MAX)) {
-      throw new RangeError(`BigInt value ${val} is out of signed 64-bit integer range`);
+      throw new RangeError(
+        `BigInt value ${val} is out of signed 64-bit integer range`,
+      );
     }
     return BigInt.asIntN(64, val).toString();
   }
@@ -210,7 +227,8 @@ export function formatSqlParamLiteral(val: unknown, safeIntegers: boolean): stri
   }
   if (
     val instanceof ArrayBuffer ||
-    (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer)
+    (typeof SharedArrayBuffer !== 'undefined' &&
+      val instanceof SharedArrayBuffer)
   ) {
     return `X'${bytesToHex(new Uint8Array(val))}'`;
   }
@@ -218,7 +236,7 @@ export function formatSqlParamLiteral(val: unknown, safeIntegers: boolean): stri
     return `X'${bytesToHex(new Uint8Array(val.buffer, val.byteOffset, val.byteLength))}'`;
   }
   throw new TypeError(
-    `Binding parameter has unsupported type: ${typeof val === 'object' ? (val?.constructor?.name ?? 'Object') : typeof val}`
+    `Binding parameter has unsupported type: ${typeof val === 'object' ? (val?.constructor?.name ?? 'Object') : typeof val}`,
   );
 }
 
@@ -233,7 +251,7 @@ export function bindSqlParams(
   sql: string,
   parsed: ParsedSqlParams,
   params: unknown[],
-  options: { strict: boolean; safeIntegers: boolean }
+  options: { strict: boolean; safeIntegers: boolean },
 ): string {
   if (parsed.tokens.length === 0) return sql;
 
@@ -258,7 +276,7 @@ export function bindSqlParams(
     const tok = parsed.tokens[i];
     out += sql.slice(cursor, tok.start);
 
-    let val: unknown = undefined;
+    let val: unknown;
     let found = false;
 
     if (tok.kind === 'named') {
@@ -266,18 +284,18 @@ export function bindSqlParams(
         const fullKey = tok.fullKey!;
         const bareKey = tok.bareKey!;
         if (options.strict) {
-          if (Object.prototype.hasOwnProperty.call(namedObj, bareKey)) {
+          if (Object.hasOwn(namedObj, bareKey)) {
             val = namedObj[bareKey];
             found = true;
-          } else if (Object.prototype.hasOwnProperty.call(namedObj, fullKey)) {
+          } else if (Object.hasOwn(namedObj, fullKey)) {
             val = namedObj[fullKey];
             found = true;
           }
         } else {
-          if (Object.prototype.hasOwnProperty.call(namedObj, fullKey)) {
+          if (Object.hasOwn(namedObj, fullKey)) {
             val = namedObj[fullKey];
             found = true;
-          } else if (Object.prototype.hasOwnProperty.call(namedObj, bareKey)) {
+          } else if (Object.hasOwn(namedObj, bareKey)) {
             val = namedObj[bareKey];
             found = true;
           }
@@ -291,7 +309,7 @@ export function bindSqlParams(
         throw new SQLiteError(
           `Missing parameter "${tok.fullKey}"`,
           25,
-          'SQLITE_RANGE'
+          'SQLITE_RANGE',
         );
       }
     } else {
@@ -303,7 +321,7 @@ export function bindSqlParams(
         throw new SQLiteError(
           `Missing positional parameter at index ${tok.index}`,
           25,
-          'SQLITE_RANGE'
+          'SQLITE_RANGE',
         );
       }
     }

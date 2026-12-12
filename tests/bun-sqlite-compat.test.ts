@@ -1,13 +1,16 @@
+import {
+  Database as NativeDatabase,
+  constants as nativeConstants,
+} from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { Database as NativeDatabase, constants as nativeConstants } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import DefaultDatabase, {
+  constants,
   Database,
   SQLiteError,
   Statement,
-  constants,
 } from '../src/lib/sqlite/node';
 
 describe('bun:sqlite 100% API compatibility', () => {
@@ -48,14 +51,18 @@ describe('bun:sqlite 100% API compatibility', () => {
     });
 
     test('rejects conflicting readonly + create/readwrite options with TypeError', () => {
-      expect(() => new Database(':memory:', { readonly: true, create: true })).toThrow(TypeError);
-      expect(() => new Database(':memory:', { readonly: true, readwrite: true })).toThrow(TypeError);
+      expect(
+        () => new Database(':memory:', { readonly: true, create: true }),
+      ).toThrow(TypeError);
+      expect(
+        () => new Database(':memory:', { readonly: true, readwrite: true }),
+      ).toThrow(TypeError);
       expect(
         () =>
           new Database(
             ':memory:',
-            constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_CREATE
-          )
+            constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_CREATE,
+          ),
       ).toThrow(TypeError);
     });
 
@@ -67,8 +74,12 @@ describe('bun:sqlite 100% API compatibility', () => {
       src.close();
 
       const ro1 = Database.deserialize(bytes, true);
-      expect(ro1.query('SELECT name FROM items').get()).toEqual({ name: 'alpha' });
-      expect(() => ro1.run('INSERT INTO items (name) VALUES (?)', 'beta')).toThrow(SQLiteError);
+      expect(ro1.query('SELECT name FROM items').get()).toEqual({
+        name: 'alpha',
+      });
+      expect(() =>
+        ro1.run('INSERT INTO items (name) VALUES (?)', 'beta'),
+      ).toThrow(SQLiteError);
       ro1.close();
 
       const ro2 = Database.deserialize(bytes, { readonly: true });
@@ -79,14 +90,23 @@ describe('bun:sqlite 100% API compatibility', () => {
     test('serialize() and deserialize() round-trip with native bun:sqlite in both directions', () => {
       // Custom -> Native
       const custom = new Database(':memory:');
-      custom.run('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, raw BLOB)');
-      custom.run('INSERT INTO users (name, score, raw) VALUES (?, ?, ?)', 'Alice', 9.5, new Uint8Array([1, 2, 3]));
+      custom.run(
+        'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, raw BLOB)',
+      );
+      custom.run(
+        'INSERT INTO users (name, score, raw) VALUES (?, ?, ?)',
+        'Alice',
+        9.5,
+        new Uint8Array([1, 2, 3]),
+      );
       const customBytes = custom.serialize();
       expect(customBytes).toBeInstanceOf(Uint8Array);
       custom.close();
 
       const nativeFromCustom = NativeDatabase.deserialize(customBytes);
-      const nativeRow = nativeFromCustom.query('SELECT id, name, score, raw FROM users').get() as any;
+      const nativeRow = nativeFromCustom
+        .query('SELECT id, name, score, raw FROM users')
+        .get() as any;
       expect(nativeRow.id).toBe(1);
       expect(nativeRow.name).toBe('Alice');
       expect(nativeRow.score).toBe(9.5);
@@ -96,23 +116,27 @@ describe('bun:sqlite 100% API compatibility', () => {
       // Native -> Custom (Uint8Array and ArrayBuffer)
       const native = new NativeDatabase(':memory:');
       native.run('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)');
-      native.run('INSERT INTO books (title) VALUES (?), (?)', ['Dune', 'Neuromancer']);
+      native.run('INSERT INTO books (title) VALUES (?), (?)', [
+        'Dune',
+        'Neuromancer',
+      ]);
       const nativeBytes = native.serialize();
       native.close();
 
       const customFromNative = new Database(nativeBytes);
-      expect(customFromNative.query('SELECT title FROM books ORDER BY id').all()).toEqual([
-        { title: 'Dune' },
-        { title: 'Neuromancer' },
-      ]);
+      expect(
+        customFromNative.query('SELECT title FROM books ORDER BY id').all(),
+      ).toEqual([{ title: 'Dune' }, { title: 'Neuromancer' }]);
       customFromNative.close();
 
       const arrayBuffer = nativeBytes.buffer.slice(
         nativeBytes.byteOffset,
-        nativeBytes.byteOffset + nativeBytes.byteLength
+        nativeBytes.byteOffset + nativeBytes.byteLength,
       );
       const customFromAB = Database.deserialize(arrayBuffer);
-      expect(customFromAB.query('SELECT COUNT(*) AS c FROM books').get()).toEqual({ c: 2 });
+      expect(
+        customFromAB.query('SELECT COUNT(*) AS c FROM books').get(),
+      ).toEqual({ c: 2 });
       customFromAB.close();
     });
   });
@@ -184,13 +208,20 @@ describe('bun:sqlite 100% API compatibility', () => {
   describe('Parameter binding, strict mode, BLOBs, and safeIntegers', () => {
     test('supports positional (?, ?NNN) and named ($a, :a, @a) parameters', () => {
       const db = new Database(':memory:');
-      expect(db.query('SELECT ? AS a, ? AS b').get(1, 'hi')).toEqual({ a: 1, b: 'hi' });
-      expect(db.query('SELECT ?2 AS second, ?1 AS first').get('A', 'B')).toEqual({
+      expect(db.query('SELECT ? AS a, ? AS b').get(1, 'hi')).toEqual({
+        a: 1,
+        b: 'hi',
+      });
+      expect(
+        db.query('SELECT ?2 AS second, ?1 AS first').get('A', 'B'),
+      ).toEqual({
         second: 'B',
         first: 'A',
       });
       expect(
-        db.query('SELECT $x AS x, :y AS y, @z AS z').get({ $x: 10, ':y': 20, '@z': 30 })
+        db
+          .query('SELECT $x AS x, :y AS y, @z AS z')
+          .get({ $x: 10, ':y': 20, '@z': 30 }),
       ).toEqual({ x: 10, y: 20, z: 30 });
       db.close();
     });
@@ -201,13 +232,19 @@ describe('bun:sqlite 100% API compatibility', () => {
       loose.close();
 
       const strict = new Database(':memory:', { strict: true });
-      expect(strict.query('SELECT $a AS a, :b AS b, @c AS c').get({ a: 1, b: 2, c: 3 })).toEqual({
+      expect(
+        strict
+          .query('SELECT $a AS a, :b AS b, @c AS c')
+          .get({ a: 1, b: 2, c: 3 }),
+      ).toEqual({
         a: 1,
         b: 2,
         c: 3,
       });
       // Bare key takes precedence over prefixed key
-      expect(strict.query('SELECT $a AS a').get({ a: 'bare', $a: 'prefixed' })).toEqual({
+      expect(
+        strict.query('SELECT $a AS a').get({ a: 'bare', $a: 'prefixed' }),
+      ).toEqual({
         a: 'bare',
       });
       // Missing param throws
@@ -228,7 +265,9 @@ describe('bun:sqlite 100% API compatibility', () => {
       db.run('INSERT INTO blobs (b) VALUES (?)', dv);
       db.run('INSERT INTO blobs (b) VALUES (?)', i16);
 
-      const rows = db.query('SELECT b FROM blobs ORDER BY id').values() as [Uint8Array][];
+      const rows = db.query('SELECT b FROM blobs ORDER BY id').values() as [
+        Uint8Array,
+      ][];
       expect(Array.from(rows[0][0])).toEqual([10, 20, 30, 40]);
       expect(Array.from(rows[1][0])).toEqual([10, 20, 30, 40]);
       expect(Array.from(rows[2][0])).toEqual([20, 30]);
@@ -243,12 +282,17 @@ describe('bun:sqlite 100% API compatibility', () => {
       const res = db.run('INSERT INTO big (v) VALUES (?)', bigVal);
       expect(res.lastInsertRowid).toBe(1n);
 
-      const row = db.query('SELECT id, v FROM big').get() as { id: bigint; v: bigint };
+      const row = db.query('SELECT id, v FROM big').get() as {
+        id: bigint;
+        v: bigint;
+      };
       expect(row.id).toBe(1n);
       expect(row.v).toBe(bigVal);
 
       // Out of signed 64-bit range throws RangeError when safeIntegers is true
-      expect(() => db.query('SELECT ? AS x').get(1n << 63n)).toThrow(RangeError);
+      expect(() => db.query('SELECT ? AS x').get(1n << 63n)).toThrow(
+        RangeError,
+      );
 
       // Statement-level override to false
       const stmt = db.prepare('SELECT id FROM big');
@@ -341,10 +385,14 @@ describe('bun:sqlite 100% API compatibility', () => {
 
     test('Statement metadata properties: columnNames, paramsCount, reader, readonly, columnTypes, declaredTypes, toString, toJSON', () => {
       const db = new Database(':memory:');
-      db.run('CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, price REAL)');
+      db.run(
+        'CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, price REAL)',
+      );
       db.run("INSERT INTO products (title, price) VALUES ('Pen', 1.5)");
 
-      const sel = db.prepare('SELECT id, title, price FROM products WHERE price > ?');
+      const sel = db.prepare(
+        'SELECT id, title, price FROM products WHERE price > ?',
+      );
       expect(sel.paramsCount).toBe(1);
       expect(sel.readonly).toBe(true);
       expect(sel.reader).toBe(true);
@@ -363,7 +411,9 @@ describe('bun:sqlite 100% API compatibility', () => {
       });
       expect(sel.native).toBe(sel);
 
-      const ins = db.prepare('INSERT INTO products (title, price) VALUES (?, ?)');
+      const ins = db.prepare(
+        'INSERT INTO products (title, price) VALUES (?, ?)',
+      );
       expect(ins.paramsCount).toBe(2);
       expect(ins.readonly).toBe(false);
       expect(ins.reader).toBe(false);
@@ -440,12 +490,18 @@ describe('bun:sqlite 100% API compatibility', () => {
       db.function('double', (x: number) => x * 2);
       db.function('add', (a: number, b: number) => a + b);
       db.function('add', (a: number, b: number, c: number) => a + b + c);
-      db.function('join_all', { varargs: true }, (...args: string[]) => args.join('-'));
+      db.function('join_all', { varargs: true }, (...args: string[]) =>
+        args.join('-'),
+      );
       db.function('upper', (s: string) => `[${s}]`);
 
       expect(db.query('SELECT double(21) AS v').get()).toEqual({ v: 42 });
-      expect(db.query('SELECT add(1, 2) AS a, add(1, 2, 3) AS b').get()).toEqual({ a: 3, b: 6 });
-      expect(db.query("SELECT join_all('a', 'b', 'c') AS v").get()).toEqual({ v: 'a-b-c' });
+      expect(
+        db.query('SELECT add(1, 2) AS a, add(1, 2, 3) AS b').get(),
+      ).toEqual({ a: 3, b: 6 });
+      expect(db.query("SELECT join_all('a', 'b', 'c') AS v").get()).toEqual({
+        v: 'a-b-c',
+      });
       expect(db.query("SELECT upper('hi') AS v").get()).toEqual({ v: '[hi]' });
 
       // safeIntegers on function
@@ -501,9 +557,15 @@ describe('bun:sqlite 100% API compatibility', () => {
         result: (acc: number[]) => acc.join(','),
       });
 
-      expect(db.query('SELECT my_sum(amount) AS total FROM sales').get()).toEqual({ total: 80 });
       expect(
-        db.query('SELECT dept, my_sum(amount) AS total, csv_agg(amount) AS list FROM sales GROUP BY dept ORDER BY dept').all()
+        db.query('SELECT my_sum(amount) AS total FROM sales').get(),
+      ).toEqual({ total: 80 });
+      expect(
+        db
+          .query(
+            'SELECT dept, my_sum(amount) AS total, csv_agg(amount) AS list FROM sales GROUP BY dept ORDER BY dept',
+          )
+          .all(),
       ).toEqual([
         { dept: 'eng', total: 60, list: '10,20,30' },
         { dept: 'ops', total: 20, list: '5,15' },
@@ -512,7 +574,7 @@ describe('bun:sqlite 100% API compatibility', () => {
       // Window function with inverse (sliding frame)
       const winRows = db
         .query(
-          "SELECT amount, my_sum(amount) OVER (ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling FROM sales WHERE dept = 'eng' ORDER BY amount"
+          "SELECT amount, my_sum(amount) OVER (ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling FROM sales WHERE dept = 'eng' ORDER BY amount",
         )
         .all();
       expect(winRows).toEqual([
@@ -525,9 +587,9 @@ describe('bun:sqlite 100% API compatibility', () => {
       expect(() =>
         db
           .query(
-            "SELECT csv_agg(amount) OVER (ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM sales WHERE dept = 'eng'"
+            "SELECT csv_agg(amount) OVER (ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM sales WHERE dept = 'eng'",
           )
-          .all()
+          .all(),
       ).toThrow();
 
       db.close();
@@ -539,15 +601,39 @@ describe('bun:sqlite 100% API compatibility', () => {
       const db = new Database(':memory:');
       db.run('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
 
-      const events: Array<{ op: string; table: string; rowid: number | bigint; schema: string; thisOk: boolean }> = [];
+      const events: Array<{
+        op: string;
+        table: string;
+        rowid: number | bigint;
+        schema: string;
+        thisOk: boolean;
+      }> = [];
       db.onInsert = function (d, table, rowid, schema) {
-        events.push({ op: 'insert', table, rowid, schema, thisOk: this === db && d === db });
+        events.push({
+          op: 'insert',
+          table,
+          rowid,
+          schema,
+          thisOk: this === db && d === db,
+        });
       };
       db.onUpdate = function (d, table, rowid, schema) {
-        events.push({ op: 'update', table, rowid, schema, thisOk: this === db && d === db });
+        events.push({
+          op: 'update',
+          table,
+          rowid,
+          schema,
+          thisOk: this === db && d === db,
+        });
       };
       db.onDelete = function (d, table, rowid, schema) {
-        events.push({ op: 'delete', table, rowid, schema, thisOk: this === db && d === db });
+        events.push({
+          op: 'delete',
+          table,
+          rowid,
+          schema,
+          thisOk: this === db && d === db,
+        });
       };
 
       db.run("INSERT INTO notes (body) VALUES ('first'), ('second')");
@@ -557,10 +643,34 @@ describe('bun:sqlite 100% API compatibility', () => {
       db.run('DELETE FROM notes');
 
       expect(events).toEqual([
-        { op: 'insert', table: 'notes', rowid: 1, schema: 'main', thisOk: true },
-        { op: 'insert', table: 'notes', rowid: 2, schema: 'main', thisOk: true },
-        { op: 'update', table: 'notes', rowid: 1, schema: 'main', thisOk: true },
-        { op: 'delete', table: 'notes', rowid: 2, schema: 'main', thisOk: true },
+        {
+          op: 'insert',
+          table: 'notes',
+          rowid: 1,
+          schema: 'main',
+          thisOk: true,
+        },
+        {
+          op: 'insert',
+          table: 'notes',
+          rowid: 2,
+          schema: 'main',
+          thisOk: true,
+        },
+        {
+          op: 'update',
+          table: 'notes',
+          rowid: 1,
+          schema: 'main',
+          thisOk: true,
+        },
+        {
+          op: 'delete',
+          table: 'notes',
+          rowid: 2,
+          schema: 'main',
+          thisOk: true,
+        },
       ]);
       db.close();
     });
@@ -600,7 +710,9 @@ describe('bun:sqlite 100% API compatibility', () => {
     });
 
     test('setCustomSQLite, fileControl, and loadExtension match documented behavior', () => {
-      expect(Database.setCustomSQLite('/nonexistent/libsqlite3.dylib')).toBe(false);
+      expect(Database.setCustomSQLite('/nonexistent/libsqlite3.dylib')).toBe(
+        false,
+      );
       const db = new Database(':memory:');
       expect(db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)).toBe(12);
       expect(() => db.loadExtension('my_ext')).toThrow(SQLiteError);
@@ -615,7 +727,9 @@ describe('bun:sqlite 100% API compatibility', () => {
       const missingPath = join(dir, 'does-not-exist.sqlite');
 
       try {
-        expect(() => new Database(missingPath, { create: false })).toThrow(SQLiteError);
+        expect(() => new Database(missingPath, { create: false })).toThrow(
+          SQLiteError,
+        );
 
         const db = new Database(dbPath);
         expect(db.filename).toBe(dbPath);
@@ -625,12 +739,16 @@ describe('bun:sqlite 100% API compatibility', () => {
 
         // Native bun:sqlite can read the file we persisted
         const native = new NativeDatabase(dbPath, { readonly: true });
-        expect(native.query('SELECT v FROM kv WHERE k = ?').get('hello')).toEqual({ v: 'world' });
+        expect(
+          native.query('SELECT v FROM kv WHERE k = ?').get('hello'),
+        ).toEqual({ v: 'world' });
         native.close();
 
         // Re-open with our Database in readonly mode
         const ro = new Database(dbPath, { readonly: true });
-        expect(ro.query('SELECT v FROM kv WHERE k = ?').get('hello')).toEqual({ v: 'world' });
+        expect(ro.query('SELECT v FROM kv WHERE k = ?').get('hello')).toEqual({
+          v: 'world',
+        });
         expect(() => ro.run('DELETE FROM kv')).toThrow(SQLiteError);
         ro.close();
       } finally {

@@ -33,9 +33,9 @@ Swap a single import line to run `bun:sqlite` code anywhere:
 // import { Database } from "bun:sqlite";
 
 // After (pure TypeScript — works in Node, Bun, Deno, Edge, and Browsers):
-import { Database } from "sqlite-ts-engine";
+import { Database } from 'sqlite-ts-engine';
 
-const db = new Database(":memory:", { strict: true });
+const db = new Database(':memory:', { strict: true });
 
 db.exec(`
   CREATE TABLE users (
@@ -47,24 +47,31 @@ db.exec(`
   CREATE INDEX idx_users_role_score ON users (role, score);
 `);
 
-const insert = db.prepare("INSERT INTO users (name, role, score) VALUES ($name, $role, $score)");
-const seedUsers = db.transaction((rows: Array<{ name: string; role: string; score: number }>) => {
-  for (const row of rows) {
-    insert.run(row);
-  }
-});
+const insert = db.prepare(
+  'INSERT INTO users (name, role, score) VALUES ($name, $role, $score)',
+);
+const seedUsers = db.transaction(
+  (rows: Array<{ name: string; role: string; score: number }>) => {
+    for (const row of rows) {
+      insert.run(row);
+    }
+  },
+);
 
 seedUsers([
-  { name: "Ada", role: "admin", score: 98.5 },
-  { name: "Grace", role: "admin", score: 95.0 },
-  { name: "Linus", role: "member", score: 91.2 },
+  { name: 'Ada', role: 'admin', score: 98.5 },
+  { name: 'Grace', role: 'admin', score: 95.0 },
+  { name: 'Linus', role: 'member', score: 91.2 },
 ]);
 
 const topAdmins = db
-  .query<{ id: number; name: string; score: number }, [{ role: string; minScore: number }]>(
-    "SELECT id, name, score FROM users WHERE role = $role AND score >= $minScore ORDER BY score DESC"
+  .query<
+    { id: number; name: string; score: number },
+    [{ role: string; minScore: number }]
+  >(
+    'SELECT id, name, score FROM users WHERE role = $role AND score >= $minScore ORDER BY score DESC',
   )
-  .all({ role: "admin", minScore: 90 });
+  .all({ role: 'admin', minScore: 90 });
 
 console.log(topAdmins);
 // [ { id: 1, name: "Ada", score: 98.5 }, { id: 2, name: "Grace", score: 95 } ]
@@ -78,30 +85,33 @@ db.close();
 
 `sqlite-ts-engine` provides three tree-shakable ESM entrypoints with full TypeScript declarations:
 
-| Entrypoint | Size (Gzipped) | Target | Included Capabilities |
-| --- | ---: | --- | --- |
-| `sqlite-ts-engine` | ~149 KB | Universal (Any JS runtime) | `Database`, `Statement`, `SQLiteError`, `constants`, `PersistentSqliteDatabase`, `serialize()` / `deserialize()` |
-| `sqlite-ts-engine/node` | ~150 KB | Node.js, Bun, Deno | Everything in core + automatic sync file hooks for `new Database("app.db")`, `NodeFileStorageAdapter`, `openFileDatabase`, `openFileDatabaseSync`, `saveFileDatabaseSync` |
-| `sqlite-ts-engine/browser` | ~151 KB | Browsers & Web Workers | Everything in core + `OpfsStorageAdapter`, `OpfsSyncStorageAdapter`, `IndexedDbStorageAdapter`, `createBrowserStorageAdapter`, `openBrowserDatabase` |
+| Entrypoint                 | Size (Gzipped) | Target                     | Included Capabilities                                                                                                                                                     |
+| -------------------------- | -------------: | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sqlite-ts-engine`         |        ~149 KB | Universal (Any JS runtime) | `Database`, `Statement`, `SQLiteError`, `constants`, `PersistentSqliteDatabase`, `serialize()` / `deserialize()`                                                          |
+| `sqlite-ts-engine/node`    |        ~150 KB | Node.js, Bun, Deno         | Everything in core + automatic sync file hooks for `new Database("app.db")`, `NodeFileStorageAdapter`, `openFileDatabase`, `openFileDatabaseSync`, `saveFileDatabaseSync` |
+| `sqlite-ts-engine/browser` |        ~151 KB | Browsers & Web Workers     | Everything in core + `OpfsStorageAdapter`, `OpfsSyncStorageAdapter`, `IndexedDbStorageAdapter`, `createBrowserStorageAdapter`, `openBrowserDatabase`                      |
 
 ## `bun:sqlite` API Reference
 
 ### Opening & Deserializing Databases
 
 ```ts
-import { Database, constants } from "sqlite-ts-engine";
+import { Database, constants } from 'sqlite-ts-engine';
 
 // In-memory databases
 const mem1 = new Database();
-const mem2 = new Database(":memory:");
-const mem3 = Database.open(":memory:", { strict: true, safeIntegers: false });
+const mem2 = new Database(':memory:');
+const mem3 = Database.open(':memory:', { strict: true, safeIntegers: false });
 
 // Open from existing SQLite 3 bytes (Uint8Array / ArrayBuffer / Buffer)
 const fromDisk = Database.deserialize(sqliteBytes);
 const readOnly = Database.deserialize(sqliteBytes, { readonly: true });
 
 // Bitmask flags from sqlite3.h constants are supported identically to bun:sqlite
-const flagged = new Database(":memory:", constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE);
+const flagged = new Database(
+  ':memory:',
+  constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE,
+);
 ```
 
 ### Prepared Statements, Caching & Execution Modes
@@ -111,21 +121,23 @@ const flagged = new Database(":memory:", constants.SQLITE_OPEN_READWRITE | const
 - `db.run(sql, ...params)` / `db.exec(sql, ...params)` — Executes one or more SQL statements and returns `{ changes, lastInsertRowid }`.
 
 ```ts
-const stmt = db.query("SELECT id, name FROM users WHERE id = ?");
+const stmt = db.query('SELECT id, name FROM users WHERE id = ?');
 
-stmt.all(1);          // [{ id: 1, name: "Ada" }]
-stmt.get(1);          // { id: 1, name: "Ada" } | null
-stmt.values(1);       // [[1, "Ada"]]
-stmt.raw(1);          // [[Uint8Array, Uint8Array]]
-for (const row of stmt.iterate(1)) { /* lazy iterator */ }
+stmt.all(1); // [{ id: 1, name: "Ada" }]
+stmt.get(1); // { id: 1, name: "Ada" } | null
+stmt.values(1); // [[1, "Ada"]]
+stmt.raw(1); // [[Uint8Array, Uint8Array]]
+for (const row of stmt.iterate(1)) {
+  /* lazy iterator */
+}
 
 // Statement metadata
-stmt.columnNames;     // ["id", "name"]
-stmt.columnTypes;     // ["INTEGER", "TEXT"]
-stmt.declaredTypes;   // ["INTEGER", "TEXT"]
-stmt.paramsCount;     // 1
-stmt.reader;          // true
-stmt.readonly;        // true
+stmt.columnNames; // ["id", "name"]
+stmt.columnTypes; // ["INTEGER", "TEXT"]
+stmt.declaredTypes; // ["INTEGER", "TEXT"]
+stmt.paramsCount; // 1
+stmt.reader; // true
+stmt.readonly; // true
 ```
 
 ### Parameter Binding & `strict` Mode
@@ -134,11 +146,11 @@ Supports positional (`?`, `?1`) and named (`$name`, `:name`, `@name`) placeholde
 
 ```ts
 // Default mode: prefixed keys ($id, :id, @id)
-db.query("SELECT * FROM users WHERE id = $id").get({ $id: 1 });
+db.query('SELECT * FROM users WHERE id = $id').get({ $id: 1 });
 
 // Strict mode: bare keys allowed, throws on missing parameters
-const strictDb = new Database(":memory:", { strict: true });
-strictDb.query("SELECT $a + $b AS sum").get({ a: 10, b: 32 }); // { sum: 42 }
+const strictDb = new Database(':memory:', { strict: true });
+strictDb.query('SELECT $a + $b AS sum').get({ a: 10, b: 32 }); // { sum: 42 }
 ```
 
 ### Hydrating Class Instances (`stmt.as(Class)`)
@@ -154,7 +166,7 @@ class User {
   }
 }
 
-const users = db.query("SELECT id, name FROM users").as(User).all();
+const users = db.query('SELECT id, name FROM users').as(User).all();
 console.log(users[0].label()); // "Ada (#1)"
 ```
 
@@ -163,12 +175,12 @@ console.log(users[0].label()); // "Ada (#1)"
 Enable at the `Database` level or per `Statement`:
 
 ```ts
-const db = new Database(":memory:", { safeIntegers: true });
-const row = db.query("SELECT 9007199254740993 AS big").get() as { big: bigint };
+const db = new Database(':memory:', { safeIntegers: true });
+const row = db.query('SELECT 9007199254740993 AS big').get() as { big: bigint };
 // row.big === 9007199254740993n
 
 // Or toggle per statement:
-const stmt = db.prepare("SELECT id FROM users").safeIntegers(true);
+const stmt = db.prepare('SELECT id FROM users').safeIntegers(true);
 ```
 
 ### Transactions & Nested Savepoints
@@ -176,27 +188,37 @@ const stmt = db.prepare("SELECT id FROM users").safeIntegers(true);
 Transactions automatically commit on return, roll back on thrown errors, and use nested `SAVEPOINT`s when called recursively:
 
 ```ts
-const transfer = db.transaction((fromId: number, toId: number, amount: number) => {
-  db.run("UPDATE accounts SET balance = balance - ? WHERE id = ?", amount, fromId);
-  db.run("UPDATE accounts SET balance = balance + ? WHERE id = ?", amount, toId);
-});
+const transfer = db.transaction(
+  (fromId: number, toId: number, amount: number) => {
+    db.run(
+      'UPDATE accounts SET balance = balance - ? WHERE id = ?',
+      amount,
+      fromId,
+    );
+    db.run(
+      'UPDATE accounts SET balance = balance + ? WHERE id = ?',
+      amount,
+      toId,
+    );
+  },
+);
 
-transfer(1, 2, 100);            // DEFERRED (default)
-transfer.deferred(1, 2, 100);   // BEGIN DEFERRED
-transfer.immediate(1, 2, 100);  // BEGIN IMMEDIATE
-transfer.exclusive(1, 2, 100);  // BEGIN EXCLUSIVE
+transfer(1, 2, 100); // DEFERRED (default)
+transfer.deferred(1, 2, 100); // BEGIN DEFERRED
+transfer.immediate(1, 2, 100); // BEGIN IMMEDIATE
+transfer.exclusive(1, 2, 100); // BEGIN EXCLUSIVE
 ```
 
 ### Custom Scalar, Aggregate & Window Functions
 
 ```ts
 // Scalar function (supports arity overloading, varargs, deterministic, safeIntegers)
-db.function("slugify", { deterministic: true }, (s: string) =>
-  s.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+db.function('slugify', { deterministic: true }, (s: string) =>
+  s.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
 );
 
 // Aggregate & Window function (with optional inverse for sliding window frames)
-db.aggregate("sum_squares", {
+db.aggregate('sum_squares', {
   start: 0,
   step: (acc: number, x: number) => acc + x * x,
   inverse: (acc: number, x: number) => acc - x * x,
@@ -210,13 +232,17 @@ db.aggregate("sum_squares", {
 db.onInsert = (database, table, rowid, schema) => {
   console.log(`Inserted row ${rowid} into ${schema}.${table}`);
 };
-db.onUpdate = (database, table, rowid) => { /* ... */ };
-db.onDelete = (database, table, rowid) => { /* ... */ };
+db.onUpdate = (database, table, rowid) => {
+  /* ... */
+};
+db.onDelete = (database, table, rowid) => {
+  /* ... */
+};
 
 // Explicit Resource Management (TC39 `using`)
 {
-  using tempDb = new Database(":memory:");
-  using stmt = tempDb.prepare("SELECT 1");
+  using tempDb = new Database(':memory:');
+  using stmt = tempDb.prepare('SELECT 1');
   stmt.get();
 } // automatically finalized and closed
 ```
@@ -230,11 +256,11 @@ db.onDelete = (database, table, rowid) => { /* ... */ };
 Importing `sqlite-ts-engine/node` automatically registers synchronous filesystem hooks so `new Database("app.db")` loads from and persists to disk atomically:
 
 ```ts
-import { Database } from "sqlite-ts-engine/node";
+import { Database } from 'sqlite-ts-engine/node';
 
-const db = new Database("./data/app.db", { create: true });
-db.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)");
-db.run("INSERT OR REPLACE INTO kv VALUES (?, ?)", "theme", "dark");
+const db = new Database('./data/app.db', { create: true });
+db.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
+db.run('INSERT OR REPLACE INTO kv VALUES (?, ?)', 'theme', 'dark');
 db.close();
 ```
 
@@ -243,15 +269,15 @@ db.close();
 For larger files, `openFileDatabase` uses incremental 4 KB random-access `pwrite` (`savePages`) with an exclusive `.lock` file and optional debounced auto-save:
 
 ```ts
-import { openFileDatabase } from "sqlite-ts-engine/node";
+import { openFileDatabase } from 'sqlite-ts-engine/node';
 
-const pdb = await openFileDatabase("./data/app.db", {
+const pdb = await openFileDatabase('./data/app.db', {
   create: true,
   autoSave: true,
   autoSaveDebounceMs: 100,
 });
 
-pdb.run("UPDATE users SET score = score + 1 WHERE id = ?", 1);
+pdb.run('UPDATE users SET score = score + 1 WHERE id = ?', 1);
 await pdb.save(); // writes only modified 4 KB pages via pwrite + fsync
 await pdb.close();
 ```
@@ -261,16 +287,16 @@ await pdb.close();
 `openBrowserDatabase` automatically selects **Origin Private File System (OPFS)** when available and falls back to **IndexedDB**, coordinating writes across tabs with the **Web Locks API**.
 
 ```ts
-import { openBrowserDatabase } from "sqlite-ts-engine/browser";
+import { openBrowserDatabase } from 'sqlite-ts-engine/browser';
 
 // Main thread (OPFS with automatic IndexedDB fallback)
-const db = await openBrowserDatabase("local-app.sqlite", {
+const db = await openBrowserDatabase('local-app.sqlite', {
   autoSave: true,
   autoSaveDebounceMs: 150,
 });
 
-db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)");
-db.run("INSERT INTO notes (body) VALUES (?)", "Persisted locally in OPFS");
+db.exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)');
+db.run('INSERT INTO notes (body) VALUES (?)', 'Persisted locally in OPFS');
 await db.save();
 await db.close();
 ```
@@ -278,10 +304,10 @@ await db.close();
 Inside a **Dedicated Web Worker**, pass `prefer: "opfs-sync"` to use `FileSystemSyncAccessHandle` for true random-access 4 KB page-level writes:
 
 ```ts
-import { openBrowserDatabase } from "sqlite-ts-engine/browser";
+import { openBrowserDatabase } from 'sqlite-ts-engine/browser';
 
-const workerDb = await openBrowserDatabase("local-app.sqlite", {
-  prefer: "opfs-sync",
+const workerDb = await openBrowserDatabase('local-app.sqlite', {
+  prefer: 'opfs-sync',
 });
 ```
 
@@ -297,19 +323,19 @@ Benchmarked against Bun's native C `bun:sqlite` (`Bun 1.4.5`, Apple M1, macOS ar
 
 ### Key Highlights & Trade-Offs
 
-| Category | Benchmark | `bun:sqlite` | `sqlite-ts-engine` | Result |
-| --- | --- | ---: | ---: | ---: |
-| Cold Open | Open/parse 24.7 MB Northwind DB | 0.89 ms | 0.06 ms | **15.2x faster** |
-| Cold Read | `COUNT(*)` on 609k `Order Details` | 3.37 ms | 0.26 ms | **13.0x faster** |
-| Aggregation | `GROUP BY ProductID` (609k rows) | 191.96 ms | 27.36 ms | **7.0x faster** |
-| Multi-Join | 2-way `JOIN Orders x Order Details` | 206.37 ms | 31.99 ms | **6.5x faster** |
-| Multi-Join | 3-way `JOIN Customers x Orders x OD` | 337.88 ms | 89.17 ms | **3.8x faster** |
-| Bulk Write | `INSERT` 50k rows (batched tx) | 27.32 ms | 13.43 ms | **2.0x faster** |
-| Point Lookup | 1,000 PK lookups on 50k rows | 0.63 ms | 0.29 ms | **2.2x faster** |
-| Secondary Index | Moderate range scan (5k of 50k rows) | 1.70 ms | 0.24 ms | **7.1x faster** |
-| Memory | Peak JS heap on 24.7 MB lazy open | 47.12 MB | 0.03 MB | **Lower JS heap** |
-| Incremental Save | 1-row edit on 609k-row `Order Details` | 2.21 ms | 0.88 ms | **2.5x faster** |
-| Cold Serialize | 1st-ever unwarmed serialize of 50k DB | 0.42 ms | 33.27 ms | **79.4x slower** |
+| Category         | Benchmark                              | `bun:sqlite` | `sqlite-ts-engine` |            Result |
+| ---------------- | -------------------------------------- | -----------: | -----------------: | ----------------: |
+| Cold Open        | Open/parse 24.7 MB Northwind DB        |      0.89 ms |            0.06 ms |  **15.2x faster** |
+| Cold Read        | `COUNT(*)` on 609k `Order Details`     |      3.37 ms |            0.26 ms |  **13.0x faster** |
+| Aggregation      | `GROUP BY ProductID` (609k rows)       |    191.96 ms |           27.36 ms |   **7.0x faster** |
+| Multi-Join       | 2-way `JOIN Orders x Order Details`    |    206.37 ms |           31.99 ms |   **6.5x faster** |
+| Multi-Join       | 3-way `JOIN Customers x Orders x OD`   |    337.88 ms |           89.17 ms |   **3.8x faster** |
+| Bulk Write       | `INSERT` 50k rows (batched tx)         |     27.32 ms |           13.43 ms |   **2.0x faster** |
+| Point Lookup     | 1,000 PK lookups on 50k rows           |      0.63 ms |            0.29 ms |   **2.2x faster** |
+| Secondary Index  | Moderate range scan (5k of 50k rows)   |      1.70 ms |            0.24 ms |   **7.1x faster** |
+| Memory           | Peak JS heap on 24.7 MB lazy open      |     47.12 MB |            0.03 MB | **Lower JS heap** |
+| Incremental Save | 1-row edit on 609k-row `Order Details` |      2.21 ms |            0.88 ms |   **2.5x faster** |
+| Cold Serialize   | 1st-ever unwarmed serialize of 50k DB  |      0.42 ms |           33.27 ms |  **79.4x slower** |
 
 See [docs/benchmarks.md](./docs/benchmarks.md) for all 33 query/write/index benchmarks, memory metrics, serialization integrity checks, and reproduction instructions (`bun run bench` and `bun run bench:serialize`).
 
@@ -335,14 +361,14 @@ src/lib/sqlite/
 
 ## SQL Coverage
 
-| Area | Supported Features |
-| --- | --- |
-| **Queries (`SELECT`)** | `DISTINCT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (`NULLS FIRST/LAST`), `LIMIT`/`OFFSET`, `INNER`/`LEFT`/`RIGHT`/`FULL`/`CROSS`/`NATURAL` joins, `USING`, correlated & scalar subqueries, `EXISTS`, `IN (SELECT ...)`, CTEs (`WITH`, `WITH RECURSIVE`), compound queries (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) |
-| **Window & Aggregate Functions** | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `TOTAL`, `GROUP_CONCAT`, `FILTER (WHERE ...)`, `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `PERCENT_RANK`, `CUME_DIST`, `ROWS`/`RANGE`/`GROUPS` frames |
-| **DML & Transactions** | `INSERT` (`VALUES`, `SELECT`, `DEFAULT VALUES`, `OR REPLACE/IGNORE/ABORT/ROLLBACK/FAIL`), `ON CONFLICT DO UPDATE/NOTHING`, `UPDATE` (with `FROM`, `ORDER BY`, `LIMIT`), `DELETE` (with `ORDER BY`, `LIMIT`), `RETURNING`, `BEGIN [DEFERRED\|IMMEDIATE\|EXCLUSIVE]`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO` |
-| **DDL & Constraints** | `CREATE`/`ALTER`/`DROP` for `TABLE`, `VIEW`, `INDEX`, `TRIGGER`; `PRIMARY KEY` (`AUTOINCREMENT`, composite), `UNIQUE`, `NOT NULL`, `CHECK`, `DEFAULT`, `GENERATED ALWAYS AS (... ) STORED/VIRTUAL`, `FOREIGN KEY` (`CASCADE`, `SET NULL`, `RESTRICT`), collations (`BINARY`, `NOCASE`, `RTRIM`) |
-| **Functions & Types** | Type affinity coercion, `CAST`, `BLOB` literals, `HEX`/`ZEROBLOB`/`QUOTE`, `TYPEOF`, `COALESCE`/`IFNULL`/`NULLIF`/`IIF`, `LIKE`/`GLOB`/`REGEXP`, bitwise ops, row-value tuples, `DATE`/`TIME`/`DATETIME`/`JULIANDAY`/`UNIXEPOCH`/`STRFTIME`, JSON1 (`json`, `json_extract`, `json_object`, `json_array`, `json_set`, `json_insert`, `json_replace`, `json_remove`, `json_type`, `json_valid`, `json_array_length`, `->`, `->>`) |
-| **PRAGMAs & Binary Format** | `table_info`, `table_xinfo`, `index_list`, `index_info`, `foreign_key_list`, `foreign_keys`, `user_version`, `application_id`, `page_size`, `page_count`, `journal_mode`, `integrity_check`, `VACUUM`, `sqlite_master` / `sqlite_schema` |
+| Area                             | Supported Features                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Queries (`SELECT`)**           | `DISTINCT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (`NULLS FIRST/LAST`), `LIMIT`/`OFFSET`, `INNER`/`LEFT`/`RIGHT`/`FULL`/`CROSS`/`NATURAL` joins, `USING`, correlated & scalar subqueries, `EXISTS`, `IN (SELECT ...)`, CTEs (`WITH`, `WITH RECURSIVE`), compound queries (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`)                                                                                                      |
+| **Window & Aggregate Functions** | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `TOTAL`, `GROUP_CONCAT`, `FILTER (WHERE ...)`, `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `PERCENT_RANK`, `CUME_DIST`, `ROWS`/`RANGE`/`GROUPS` frames                                                                                                                                                                           |
+| **DML & Transactions**           | `INSERT` (`VALUES`, `SELECT`, `DEFAULT VALUES`, `OR REPLACE/IGNORE/ABORT/ROLLBACK/FAIL`), `ON CONFLICT DO UPDATE/NOTHING`, `UPDATE` (with `FROM`, `ORDER BY`, `LIMIT`), `DELETE` (with `ORDER BY`, `LIMIT`), `RETURNING`, `BEGIN [DEFERRED\|IMMEDIATE\|EXCLUSIVE]`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`                                                                                                 |
+| **DDL & Constraints**            | `CREATE`/`ALTER`/`DROP` for `TABLE`, `VIEW`, `INDEX`, `TRIGGER`; `PRIMARY KEY` (`AUTOINCREMENT`, composite), `UNIQUE`, `NOT NULL`, `CHECK`, `DEFAULT`, `GENERATED ALWAYS AS (... ) STORED/VIRTUAL`, `FOREIGN KEY` (`CASCADE`, `SET NULL`, `RESTRICT`), collations (`BINARY`, `NOCASE`, `RTRIM`)                                                                                                                                 |
+| **Functions & Types**            | Type affinity coercion, `CAST`, `BLOB` literals, `HEX`/`ZEROBLOB`/`QUOTE`, `TYPEOF`, `COALESCE`/`IFNULL`/`NULLIF`/`IIF`, `LIKE`/`GLOB`/`REGEXP`, bitwise ops, row-value tuples, `DATE`/`TIME`/`DATETIME`/`JULIANDAY`/`UNIXEPOCH`/`STRFTIME`, JSON1 (`json`, `json_extract`, `json_object`, `json_array`, `json_set`, `json_insert`, `json_replace`, `json_remove`, `json_type`, `json_valid`, `json_array_length`, `->`, `->>`) |
+| **PRAGMAs & Binary Format**      | `table_info`, `table_xinfo`, `index_list`, `index_info`, `foreign_key_list`, `foreign_keys`, `user_version`, `application_id`, `page_size`, `page_count`, `journal_mode`, `integrity_check`, `VACUUM`, `sqlite_master` / `sqlite_schema`                                                                                                                                                                                        |
 
 ## Development & Verification
 

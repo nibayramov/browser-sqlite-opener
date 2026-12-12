@@ -1,5 +1,5 @@
-import { memo, useState } from 'react';
 import { AlertTriangle, Check, Copy, X } from 'lucide-react';
+import { memo, useState } from 'react';
 import { getFileSystemAccessStatus } from '../services/localFileSync';
 import { pushToast } from '../stores/toastStore';
 
@@ -33,12 +33,15 @@ export const FsAccessBanner = memo(function FsAccessBanner() {
     try {
       await navigator.clipboard.writeText(FS_ACCESS_STATUS.flagUrl);
       setCopied(true);
-      pushToast('info', 'Copied chrome://flags/#file-system-access-api — paste it in your address bar.');
+      pushToast(
+        'info',
+        'Copied chrome://flags/#file-system-access-api — paste it in your address bar.',
+      );
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       pushToast(
         'error',
-        `Could not copy automatically. Open ${FS_ACCESS_STATUS.flagUrl} in your address bar.`
+        `Could not copy automatically. Open ${FS_ACCESS_STATUS.flagUrl} in your address bar.`,
       );
     }
   };
@@ -53,15 +56,20 @@ export const FsAccessBanner = memo(function FsAccessBanner() {
         <p className="m-0 leading-snug">
           {FS_ACCESS_STATUS.reason === 'insecure-context' ? (
             <>
-              <strong className="font-semibold">File System Access API is unavailable.</strong>{' '}
-              Direct local file sync requires HTTPS or <code>localhost</code>. Edits stay in
-              browser OPFS until exported.
+              <strong className="font-semibold">
+                File System Access API is unavailable.
+              </strong>{' '}
+              Direct local file sync requires HTTPS or <code>localhost</code>.
+              Edits stay in browser OPFS until exported.
             </>
           ) : (
             <>
-              <strong className="font-semibold">File System Access API is disabled.</strong> Live
-              sync to local <code>.sqlite</code> files is unavailable (edits stay in OPFS until you
-              export). Enable <code>#file-system-access-api</code> in{' '}
+              <strong className="font-semibold">
+                File System Access API is disabled.
+              </strong>{' '}
+              Live sync to local <code>.sqlite</code> files is unavailable
+              (edits stay in OPFS until you export). Enable{' '}
+              <code>#file-system-access-api</code> in{' '}
               <code>{FS_ACCESS_STATUS.flagUrl}</code> and relaunch your browser.
             </>
           )}
@@ -75,7 +83,11 @@ export const FsAccessBanner = memo(function FsAccessBanner() {
             className="btn-secondary btn-xs"
             onClick={() => void handleCopyFlagUrl()}
           >
-            {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
+            {copied ? (
+              <Check size={12} className="text-success" />
+            ) : (
+              <Copy size={12} />
+            )}
             {copied ? 'Copied' : 'Copy flag URL'}
           </button>
         )}

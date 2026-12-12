@@ -1,5 +1,11 @@
-import type { CellValue, CollationName, QueryResult } from '../core/types';
-import type { CompiledSource, RowScope, RowTuple } from '../core/types';
+import type {
+  CellValue,
+  CollationName,
+  CompiledSource,
+  QueryResult,
+  RowScope,
+  RowTuple,
+} from '../core/types';
 import {
   castSqliteValue,
   cleanFloat,
@@ -12,28 +18,48 @@ import {
   toInt64,
   toSqliteNumber,
 } from '../core/values';
-import type { Expr, OrderByItem, SelectStatement, WindowSpec } from '../sql/ast';
+import type {
+  Expr,
+  OrderByItem,
+  SelectStatement,
+  WindowSpec,
+} from '../sql/ast';
 import { parseSqlExpr } from '../sql/parser';
-import { evalJsonArrow } from './jsonFunctions';
 import {
   finalizeCustomAggregateState,
   getActiveCustomRegistry,
   initCustomAggregateState,
   stepCustomAggregateState,
 } from './customFunctions';
+import { evalJsonArrow } from './jsonFunctions';
 import { evalScalarFunc, globMatch, likeMatch } from './scalarFunctions';
 
-export const AGG_FUNCS = new Set(['COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'TOTAL', 'GROUP_CONCAT']);
+export const AGG_FUNCS = new Set([
+  'COUNT',
+  'SUM',
+  'AVG',
+  'MIN',
+  'MAX',
+  'TOTAL',
+  'GROUP_CONCAT',
+]);
 
-export function isAggregateFunc(expr: { name: string; args: Expr[]; over?: WindowSpec }): boolean {
+export function isAggregateFunc(expr: {
+  name: string;
+  args: Expr[];
+  over?: WindowSpec;
+}): boolean {
   if (expr.over) return false;
   const reg = getActiveCustomRegistry();
-  if (reg && reg.findAggregate(expr.name, expr.args.length)) return true;
+  if (reg?.findAggregate(expr.name, expr.args.length)) return true;
   if (expr.name === 'MIN' || expr.name === 'MAX') return expr.args.length === 1;
   return AGG_FUNCS.has(expr.name);
 }
 
-export type SubqueryExecutor = ((query: SelectStatement, outerScope?: RowScope) => QueryResult) & {
+export type SubqueryExecutor = ((
+  query: SelectStatement,
+  outerScope?: RowScope,
+) => QueryResult) & {
   resolveSourceCols?: (tableName: string) => string[];
 };
 
@@ -44,12 +70,23 @@ export function hasAggregate(expr: Expr): boolean {
       return (
         expr.args.some(hasAggregate) ||
         (expr.filter ? hasAggregate(expr.filter) : false) ||
-        (expr.over ? expr.over.partitionBy.some(hasAggregate) || expr.over.orderBy.some((o) => hasAggregate(o.expr)) : false)
+        (expr.over
+          ? expr.over.partitionBy.some(hasAggregate) ||
+            expr.over.orderBy.some((o) => hasAggregate(o.expr))
+          : false)
       );
     case 'binary':
-      return hasAggregate(expr.left) || hasAggregate(expr.right) || (expr.escape ? hasAggregate(expr.escape) : false);
+      return (
+        hasAggregate(expr.left) ||
+        hasAggregate(expr.right) ||
+        (expr.escape ? hasAggregate(expr.escape) : false)
+      );
     case 'between':
-      return hasAggregate(expr.expr) || hasAggregate(expr.low) || hasAggregate(expr.high);
+      return (
+        hasAggregate(expr.expr) ||
+        hasAggregate(expr.low) ||
+        hasAggregate(expr.high)
+      );
     case 'unary':
     case 'isNull':
     case 'cast':
@@ -73,7 +110,10 @@ export function hasAggregate(expr: Expr): boolean {
 
 export type AggExprNode = Extract<Expr, { kind: 'func' }>;
 
-export function getExprCollation(expr: Expr, sources?: CompiledSource[]): CollationName | undefined {
+export function getExprCollation(
+  expr: Expr,
+  sources?: CompiledSource[],
+): CollationName | undefined {
   if (expr.kind === 'collate') return expr.collation;
   if (expr.kind === 'column' && sources) {
     const ref = resolveColumnRef(expr.table, expr.name, sources);
@@ -84,17 +124,25 @@ export function getExprCollation(expr: Expr, sources?: CompiledSource[]): Collat
   return undefined;
 }
 
-export function resolveComparisonCollation(left: Expr, right: Expr, sources?: CompiledSource[]): CollationName {
+export function resolveComparisonCollation(
+  left: Expr,
+  right: Expr,
+  sources?: CompiledSource[],
+): CollationName {
   if (left.kind === 'collate') return left.collation;
   if (right.kind === 'collate') return right.collation;
-  return getExprCollation(left, sources) ?? getExprCollation(right, sources) ?? 'BINARY';
+  return (
+    getExprCollation(left, sources) ??
+    getExprCollation(right, sources) ??
+    'BINARY'
+  );
 }
 
 export function resolveOrderCollation(
   ord: OrderByItem,
   sources: CompiledSource[],
   expandedItems: { expr: Expr; label: string }[],
-  outputAliases: Map<string, number>
+  outputAliases: Map<string, number>,
 ): CollationName {
   if (ord.collation) return ord.collation;
   if (ord.nocase) return 'NOCASE';
@@ -106,7 +154,11 @@ export function resolveOrderCollation(
   return getExprCollation(target, sources) ?? 'BINARY';
 }
 
-export function lookupColumn(scope: RowScope, table: string | undefined, name: string): CellValue {
+export function lookupColumn(
+  scope: RowScope,
+  table: string | undefined,
+  name: string,
+): CellValue {
   if (table) {
     const key = `${table.toLowerCase()}.${name.toLowerCase()}`;
     if (key in scope) return scope[key];
@@ -125,7 +177,7 @@ export function evalExpr(
   expr: Expr,
   row: RowScope,
   groupRows?: RowScope[],
-  execSubquery?: SubqueryExecutor
+  execSubquery?: SubqueryExecutor,
 ): CellValue {
   switch (expr.kind) {
     case 'literal':
@@ -154,11 +206,20 @@ export function evalExpr(
       const res = execSubquery(expr.query, row);
       if (res.values.length === 0) return expr.negated ? 1 : 0;
       if (expr.expr.kind === 'rowValue') {
-        const lhs = expr.expr.items.map((it) => evalExpr(it, row, groupRows, execSubquery));
-        const lhsCollations = expr.expr.items.map((it) => getExprCollation(it) ?? 'BINARY');
+        const lhs = expr.expr.items.map((it) =>
+          evalExpr(it, row, groupRows, execSubquery),
+        );
+        const lhsCollations = expr.expr.items.map(
+          (it) => getExprCollation(it) ?? 'BINARY',
+        );
         let hasNull = false;
         for (let i = 0; i < res.values.length; i++) {
-          const cmp = evalRowValueCompare('=', lhs, res.values[i], lhsCollations);
+          const cmp = evalRowValueCompare(
+            '=',
+            lhs,
+            res.values[i],
+            lhsCollations,
+          );
           if (cmp === 1) return expr.negated ? 0 : 1;
           if (cmp === null) hasNull = true;
         }
@@ -205,21 +266,28 @@ export function evalExpr(
       if (v === null || lo === null || hi === null) return null;
       const loCol = resolveComparisonCollation(expr.expr, expr.low);
       const hiCol = resolveComparisonCollation(expr.expr, expr.high);
-      const inRange = compareValues(v, lo, loCol) >= 0 && compareValues(v, hi, hiCol) <= 0;
+      const inRange =
+        compareValues(v, lo, loCol) >= 0 && compareValues(v, hi, hiCol) <= 0;
       return (expr.negated ? !inRange : inRange) ? 1 : 0;
     }
 
     case 'inList': {
       if (expr.list.length === 0) return expr.negated ? 1 : 0;
       if (expr.expr.kind === 'rowValue') {
-        const lhs = expr.expr.items.map((it) => evalExpr(it, row, groupRows, execSubquery));
-        const lhsCollations = expr.expr.items.map((it) => getExprCollation(it) ?? 'BINARY');
+        const lhs = expr.expr.items.map((it) =>
+          evalExpr(it, row, groupRows, execSubquery),
+        );
+        const lhsCollations = expr.expr.items.map(
+          (it) => getExprCollation(it) ?? 'BINARY',
+        );
         let hasNull = false;
         for (let i = 0; i < expr.list.length; i++) {
           const cand = expr.list[i];
           const rhs =
             cand.kind === 'rowValue'
-              ? cand.items.map((it) => evalExpr(it, row, groupRows, execSubquery))
+              ? cand.items.map((it) =>
+                  evalExpr(it, row, groupRows, execSubquery),
+                )
               : [evalExpr(cand, row, groupRows, execSubquery)];
           const cmp = evalRowValueCompare('=', lhs, rhs, lhsCollations);
           if (cmp === 1) return expr.negated ? 0 : 1;
@@ -235,7 +303,13 @@ export function evalExpr(
         const iv = evalExpr(expr.list[i], row, groupRows, execSubquery);
         if (iv === null) {
           hasNull = true;
-        } else if (compareValues(v, iv, resolveComparisonCollation(expr.expr, expr.list[i])) === 0) {
+        } else if (
+          compareValues(
+            v,
+            iv,
+            resolveComparisonCollation(expr.expr, expr.list[i]),
+          ) === 0
+        ) {
           return expr.negated ? 0 : 1;
         }
       }
@@ -246,18 +320,35 @@ export function evalExpr(
     case 'binary': {
       if (expr.left.kind === 'rowValue' || expr.right.kind === 'rowValue') {
         const evalSide = (side: Expr): CellValue[] => {
-          if (side.kind === 'rowValue') return side.items.map((it) => evalExpr(it, row, groupRows, execSubquery));
+          if (side.kind === 'rowValue')
+            return side.items.map((it) =>
+              evalExpr(it, row, groupRows, execSubquery),
+            );
           if (side.kind === 'subquery' && execSubquery) {
-            const width = expr.left.kind === 'rowValue' ? expr.left.items.length : (expr.right.kind === 'rowValue' ? expr.right.items.length : 1);
+            const width =
+              expr.left.kind === 'rowValue'
+                ? expr.left.items.length
+                : expr.right.kind === 'rowValue'
+                  ? expr.right.items.length
+                  : 1;
             const res = execSubquery(side.query, row);
             return res.values[0] ?? new Array(width).fill(null);
           }
           return [evalExpr(side, row, groupRows, execSubquery)];
         };
-        const leftItems = expr.left.kind === 'rowValue' ? expr.left.items : [expr.left];
-        const rightItems = expr.right.kind === 'rowValue' ? expr.right.items : [expr.right];
-        const collations = leftItems.map((li, idx) => resolveComparisonCollation(li, rightItems[idx] ?? li));
-        return evalRowValueCompare(expr.op, evalSide(expr.left), evalSide(expr.right), collations);
+        const leftItems =
+          expr.left.kind === 'rowValue' ? expr.left.items : [expr.left];
+        const rightItems =
+          expr.right.kind === 'rowValue' ? expr.right.items : [expr.right];
+        const collations = leftItems.map((li, idx) =>
+          resolveComparisonCollation(li, rightItems[idx] ?? li),
+        );
+        return evalRowValueCompare(
+          expr.op,
+          evalSide(expr.left),
+          evalSide(expr.right),
+          collations,
+        );
       }
       if (expr.op === 'AND') {
         const l = evalExpr(expr.left, row, groupRows, execSubquery);
@@ -281,12 +372,16 @@ export function evalExpr(
 
       if (expr.op === 'IS' || expr.op === 'IS NOT') {
         const col = resolveComparisonCollation(expr.left, expr.right);
-        const eq = (l === null && r === null) || (l !== null && r !== null && compareValues(l, r, col) === 0);
+        const eq =
+          (l === null && r === null) ||
+          (l !== null && r !== null && compareValues(l, r, col) === 0);
         return (expr.op === 'IS' ? eq : !eq) ? 1 : 0;
       }
       if (expr.op === 'LIKE' || expr.op === 'NOT LIKE') {
         if (l === null || r === null) return null;
-        const esc = expr.escape ? evalExpr(expr.escape, row, groupRows, execSubquery) : undefined;
+        const esc = expr.escape
+          ? evalExpr(expr.escape, row, groupRows, execSubquery)
+          : undefined;
         if (expr.escape && esc === null) return null;
         const matched = likeMatch(l, r, esc);
         return (expr.op === 'NOT LIKE' ? !matched : matched) ? 1 : 0;
@@ -336,43 +431,105 @@ export function evalExpr(
           return sqliteBitShiftRight(l, r);
         case '+':
           if (typeof l === 'bigint' || typeof r === 'bigint') {
-            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
-            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            const lb =
+              typeof l === 'bigint'
+                ? l
+                : Number.isInteger(l)
+                  ? BigInt(l as number)
+                  : null;
+            const rb =
+              typeof r === 'bigint'
+                ? r
+                : Number.isInteger(r)
+                  ? BigInt(r as number)
+                  : null;
             if (lb !== null && rb !== null) return lb + rb;
           }
-          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) + (typeof r === 'number' ? r : toSqliteNumber(r)));
+          return cleanFloat(
+            (typeof l === 'number' ? l : toSqliteNumber(l)) +
+              (typeof r === 'number' ? r : toSqliteNumber(r)),
+          );
         case '-':
           if (typeof l === 'bigint' || typeof r === 'bigint') {
-            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
-            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            const lb =
+              typeof l === 'bigint'
+                ? l
+                : Number.isInteger(l)
+                  ? BigInt(l as number)
+                  : null;
+            const rb =
+              typeof r === 'bigint'
+                ? r
+                : Number.isInteger(r)
+                  ? BigInt(r as number)
+                  : null;
             if (lb !== null && rb !== null) return lb - rb;
           }
-          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) - (typeof r === 'number' ? r : toSqliteNumber(r)));
+          return cleanFloat(
+            (typeof l === 'number' ? l : toSqliteNumber(l)) -
+              (typeof r === 'number' ? r : toSqliteNumber(r)),
+          );
         case '*':
           if (typeof l === 'bigint' || typeof r === 'bigint') {
-            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
-            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            const lb =
+              typeof l === 'bigint'
+                ? l
+                : Number.isInteger(l)
+                  ? BigInt(l as number)
+                  : null;
+            const rb =
+              typeof r === 'bigint'
+                ? r
+                : Number.isInteger(r)
+                  ? BigInt(r as number)
+                  : null;
             if (lb !== null && rb !== null) return lb * rb;
           }
-          return cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) * (typeof r === 'number' ? r : toSqliteNumber(r)));
+          return cleanFloat(
+            (typeof l === 'number' ? l : toSqliteNumber(l)) *
+              (typeof r === 'number' ? r : toSqliteNumber(r)),
+          );
         case '/': {
           if (typeof l === 'bigint' || typeof r === 'bigint') {
-            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
-            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            const lb =
+              typeof l === 'bigint'
+                ? l
+                : Number.isInteger(l)
+                  ? BigInt(l as number)
+                  : null;
+            const rb =
+              typeof r === 'bigint'
+                ? r
+                : Number.isInteger(r)
+                  ? BigInt(r as number)
+                  : null;
             if (lb !== null && rb !== null) return rb === 0n ? null : lb / rb;
           }
           const rn = typeof r === 'number' ? r : toSqliteNumber(r);
-          return rn === 0 ? null : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) / rn);
+          return rn === 0
+            ? null
+            : cleanFloat((typeof l === 'number' ? l : toSqliteNumber(l)) / rn);
         }
         case '%': {
           if (typeof l === 'bigint' || typeof r === 'bigint') {
-            const lb = typeof l === 'bigint' ? l : Number.isInteger(l) ? BigInt(l as number) : null;
-            const rb = typeof r === 'bigint' ? r : Number.isInteger(r) ? BigInt(r as number) : null;
+            const lb =
+              typeof l === 'bigint'
+                ? l
+                : Number.isInteger(l)
+                  ? BigInt(l as number)
+                  : null;
+            const rb =
+              typeof r === 'bigint'
+                ? r
+                : Number.isInteger(r)
+                  ? BigInt(r as number)
+                  : null;
             if (lb !== null && rb !== null) return rb === 0n ? null : lb % rb;
           }
           const rn = Math.trunc(typeof r === 'number' ? r : toSqliteNumber(r));
           if (rn === 0) return null;
-          const res = Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
+          const res =
+            Math.trunc(typeof l === 'number' ? l : toSqliteNumber(l)) % rn;
           return res === 0 ? 0 : res;
         }
         default:
@@ -385,11 +542,16 @@ export function evalExpr(
     }
 
     case 'rowValue': {
-      return expr.items.length > 0 ? evalExpr(expr.items[0], row, groupRows, execSubquery) : null;
+      return expr.items.length > 0
+        ? evalExpr(expr.items[0], row, groupRows, execSubquery)
+        : null;
     }
 
     case 'cast': {
-      return castSqliteValue(evalExpr(expr.expr, row, groupRows, execSubquery), expr.targetType);
+      return castSqliteValue(
+        evalExpr(expr.expr, row, groupRows, execSubquery),
+        expr.targetType,
+      );
     }
 
     case 'case': {
@@ -405,14 +567,18 @@ export function evalExpr(
             }
           }
         }
-        return expr.elseExpr ? evalExpr(expr.elseExpr, row, groupRows, execSubquery) : null;
+        return expr.elseExpr
+          ? evalExpr(expr.elseExpr, row, groupRows, execSubquery)
+          : null;
       }
       for (const w of expr.whens) {
         if (isTruthy(evalExpr(w.cond, row, groupRows, execSubquery))) {
           return evalExpr(w.then, row, groupRows, execSubquery);
         }
       }
-      return expr.elseExpr ? evalExpr(expr.elseExpr, row, groupRows, execSubquery) : null;
+      return expr.elseExpr
+        ? evalExpr(expr.elseExpr, row, groupRows, execSubquery)
+        : null;
     }
 
     case 'func': {
@@ -427,10 +593,18 @@ export function evalExpr(
           const distinctSet = expr.distinct ? new Set<string>() : null;
           for (let ri = 0; ri < rows.length; ri++) {
             const r = rows[ri];
-            if (expr.filter && !isTruthy(evalExpr(expr.filter, r, undefined, execSubquery))) continue;
-            const argVals = expr.args.map((a) => evalExpr(a, r, undefined, execSubquery));
+            if (
+              expr.filter &&
+              !isTruthy(evalExpr(expr.filter, r, undefined, execSubquery))
+            )
+              continue;
+            const argVals = expr.args.map((a) =>
+              evalExpr(a, r, undefined, execSubquery),
+            );
             if (distinctSet) {
-              const key = argVals.map((v) => (v === null ? 'N' : `${typeof v}:${String(v)}`)).join('\0');
+              const key = argVals
+                .map((v) => (v === null ? 'N' : `${typeof v}:${String(v)}`))
+                .join('\0');
               if (distinctSet.has(key)) continue;
               distinctSet.add(key);
             }
@@ -442,14 +616,18 @@ export function evalExpr(
           if (expr.args.length === 0 || expr.args[0].kind === 'star') {
             return rows.length;
           }
-          const vals = rows.map((r) => evalExpr(expr.args[0], r, undefined, execSubquery)).filter((v) => v !== null);
+          const vals = rows
+            .map((r) => evalExpr(expr.args[0], r, undefined, execSubquery))
+            .filter((v) => v !== null);
           if (expr.distinct) {
             return new Set(vals.map((v) => String(v))).size;
           }
           return vals.length;
         }
 
-        const vals = rows.map((r) => evalExpr(expr.args[0], r, undefined, execSubquery)).filter((v) => v !== null);
+        const vals = rows
+          .map((r) => evalExpr(expr.args[0], r, undefined, execSubquery))
+          .filter((v) => v !== null);
         const kbnSum = (): number => {
           let sum = 0;
           let err = 0;
@@ -459,7 +637,7 @@ export function evalExpr(
             const s = sum;
             const t = s + x;
             if (Number.isFinite(t)) {
-              err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              err += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             sum = t;
           }
@@ -470,9 +648,14 @@ export function evalExpr(
         }
         if (fn === 'GROUP_CONCAT') {
           if (vals.length === 0) return null;
-          const sep = expr.args.length >= 2 ? evalExpr(expr.args[1], row, groupRows, execSubquery) : ',';
+          const sep =
+            expr.args.length >= 2
+              ? evalExpr(expr.args[1], row, groupRows, execSubquery)
+              : ',';
           if (sep === null) return null;
-          const finalVals = expr.distinct ? Array.from(new Set(vals.map((v) => String(v)))) : vals.map((v) => String(v));
+          const finalVals = expr.distinct
+            ? Array.from(new Set(vals.map((v) => String(v))))
+            : vals.map((v) => String(v));
           return finalVals.join(String(sep));
         }
         if (vals.length === 0) return null;
@@ -480,14 +663,22 @@ export function evalExpr(
         if (fn === 'SUM') return kbnSum();
         if (fn === 'AVG') return cleanFloat(kbnSum() / vals.length);
         if (fn === 'MIN') {
-          return vals.reduce((min, v) => (compareValues(v, min) < 0 ? v : min), vals[0]);
+          return vals.reduce(
+            (min, v) => (compareValues(v, min) < 0 ? v : min),
+            vals[0],
+          );
         }
         if (fn === 'MAX') {
-          return vals.reduce((max, v) => (compareValues(v, max) > 0 ? v : max), vals[0]);
+          return vals.reduce(
+            (max, v) => (compareValues(v, max) > 0 ? v : max),
+            vals[0],
+          );
         }
       }
 
-      const args = expr.args.map((a) => evalExpr(a, row, groupRows, execSubquery));
+      const args = expr.args.map((a) =>
+        evalExpr(a, row, groupRows, execSubquery),
+      );
       return evalScalarFunc(fn, args);
     }
   }
@@ -497,13 +688,19 @@ export function resolveColumnRef(
   table: string | undefined,
   name: string,
   sources: CompiledSource[],
-  outputAliases?: Map<string, number>
-): { kind: 'source'; srcIdx: number; colIdx: number } | { kind: 'output'; outIdx: number } | null {
+  outputAliases?: Map<string, number>,
+):
+  | { kind: 'source'; srcIdx: number; colIdx: number }
+  | { kind: 'output'; outIdx: number }
+  | null {
   const colLower = name.toLowerCase();
   if (table) {
     const tblLower = table.toLowerCase();
     for (let s = 0; s < sources.length; s++) {
-      if (sources[s].alias === tblLower || sources[s].tableName.toLowerCase() === tblLower) {
+      if (
+        sources[s].alias === tblLower ||
+        sources[s].tableName.toLowerCase() === tblLower
+      ) {
         const c = sources[s].colMap.get(colLower);
         if (c !== undefined) return { kind: 'source', srcIdx: s, colIdx: c };
       }
@@ -542,13 +739,19 @@ export function isConstantExpr(expr: Expr): boolean {
         (!expr.escape || isConstantExpr(expr.escape))
       );
     case 'between':
-      return isConstantExpr(expr.expr) && isConstantExpr(expr.low) && isConstantExpr(expr.high);
+      return (
+        isConstantExpr(expr.expr) &&
+        isConstantExpr(expr.low) &&
+        isConstantExpr(expr.high)
+      );
     case 'inList':
       return isConstantExpr(expr.expr) && expr.list.every(isConstantExpr);
     case 'case':
       return (
         (!expr.baseExpr || isConstantExpr(expr.baseExpr)) &&
-        expr.whens.every((w) => isConstantExpr(w.cond) && isConstantExpr(w.then)) &&
+        expr.whens.every(
+          (w) => isConstantExpr(w.cond) && isConstantExpr(w.then),
+        ) &&
         (!expr.elseExpr || isConstantExpr(expr.elseExpr))
       );
     case 'rowValue':
@@ -622,7 +825,7 @@ export function splitAndConjuncts(expr: Expr): Expr[] {
 export function buildRowScope(
   sources: CompiledSource[],
   tuple: RowTuple,
-  parentScope?: RowScope
+  parentScope?: RowScope,
 ): RowScope {
   const scope: RowScope = parentScope ? { ...parentScope } : {};
   const innerSet = new Set<string>();
@@ -652,12 +855,14 @@ export function subqueryNeedsOuter(
   stmt: SelectStatement,
   outerSources: CompiledSource[],
   hasOuterScope: boolean,
-  resolveSourceCols?: (tableName: string) => string[]
+  resolveSourceCols?: (tableName: string) => string[],
 ): boolean {
   if (hasOuterScope) return true;
   if (outerSources.length === 0) return false;
 
-  const collectInnerScope = (s: SelectStatement): { aliases: Set<string>; cols: Set<string> } => {
+  const collectInnerScope = (
+    s: SelectStatement,
+  ): { aliases: Set<string>; cols: Set<string> } => {
     const aliases = new Set<string>();
     const cols = new Set<string>();
     const addTableRef = (ref: SelectStatement['from']) => {
@@ -672,7 +877,8 @@ export function subqueryNeedsOuter(
       } else if (ref.subquery) {
         for (const it of ref.subquery.items) {
           if (it.alias) cols.add(it.alias.toLowerCase());
-          else if (it.expr.kind === 'column') cols.add(it.expr.name.toLowerCase());
+          else if (it.expr.kind === 'column')
+            cols.add(it.expr.name.toLowerCase());
         }
       }
     };
@@ -681,7 +887,11 @@ export function subqueryNeedsOuter(
     return { aliases, cols };
   };
 
-  const checkExpr = (e: Expr, innerAliases: Set<string>, innerCols: Set<string>): boolean => {
+  const checkExpr = (
+    e: Expr,
+    innerAliases: Set<string>,
+    innerCols: Set<string>,
+  ): boolean => {
     switch (e.kind) {
       case 'column': {
         if (e.table) {
@@ -696,7 +906,10 @@ export function subqueryNeedsOuter(
       case 'cast':
         return checkExpr(e.expr, innerAliases, innerCols);
       case 'binary':
-        return checkExpr(e.left, innerAliases, innerCols) || checkExpr(e.right, innerAliases, innerCols);
+        return (
+          checkExpr(e.left, innerAliases, innerCols) ||
+          checkExpr(e.right, innerAliases, innerCols)
+        );
       case 'between':
         return (
           checkExpr(e.expr, innerAliases, innerCols) ||
@@ -704,7 +917,10 @@ export function subqueryNeedsOuter(
           checkExpr(e.high, innerAliases, innerCols)
         );
       case 'inList':
-        return checkExpr(e.expr, innerAliases, innerCols) || e.list.some((it) => checkExpr(it, innerAliases, innerCols));
+        return (
+          checkExpr(e.expr, innerAliases, innerCols) ||
+          e.list.some((it) => checkExpr(it, innerAliases, innerCols))
+        );
       case 'inSubquery':
         return checkExpr(e.expr, innerAliases, innerCols) || checkStmt(e.query);
       case 'subquery':
@@ -712,8 +928,14 @@ export function subqueryNeedsOuter(
         return checkStmt(e.query);
       case 'case':
         return (
-          (e.baseExpr ? checkExpr(e.baseExpr, innerAliases, innerCols) : false) ||
-          e.whens.some((w) => checkExpr(w.cond, innerAliases, innerCols) || checkExpr(w.then, innerAliases, innerCols)) ||
+          (e.baseExpr
+            ? checkExpr(e.baseExpr, innerAliases, innerCols)
+            : false) ||
+          e.whens.some(
+            (w) =>
+              checkExpr(w.cond, innerAliases, innerCols) ||
+              checkExpr(w.then, innerAliases, innerCols),
+          ) ||
           (e.elseExpr ? checkExpr(e.elseExpr, innerAliases, innerCols) : false)
         );
       case 'rowValue':
@@ -725,8 +947,12 @@ export function subqueryNeedsOuter(
           e.args.some((a) => checkExpr(a, innerAliases, innerCols)) ||
           (e.filter ? checkExpr(e.filter, innerAliases, innerCols) : false) ||
           (e.over
-            ? e.over.partitionBy.some((p) => checkExpr(p, innerAliases, innerCols)) ||
-              e.over.orderBy.some((o) => checkExpr(o.expr, innerAliases, innerCols))
+            ? e.over.partitionBy.some((p) =>
+                checkExpr(p, innerAliases, innerCols),
+              ) ||
+              e.over.orderBy.some((o) =>
+                checkExpr(o.expr, innerAliases, innerCols),
+              )
             : false)
         );
       default:
@@ -740,7 +966,9 @@ export function subqueryNeedsOuter(
     if (s.items.some((it) => checkExpr(it.expr, aliases, cols))) return true;
     if (
       s.joins.some(
-        (j) => (j.table.subquery ? checkStmt(j.table.subquery) : false) || (j.on ? checkExpr(j.on, aliases, cols) : false)
+        (j) =>
+          (j.table.subquery ? checkStmt(j.table.subquery) : false) ||
+          (j.on ? checkExpr(j.on, aliases, cols) : false),
       )
     )
       return true;
@@ -760,7 +988,7 @@ export function subqueryNeedsOuter(
 export function collectSubqueryCols(
   stmt: SelectStatement,
   outerSources: CompiledSource[],
-  onCol: (ref: { srcIdx: number; colIdx: number }) => void
+  onCol: (ref: { srcIdx: number; colIdx: number }) => void,
 ): void {
   if (outerSources.length === 0) return;
   const innerAliases = new Set<string>();
@@ -825,14 +1053,18 @@ export function collectSubqueryCols(
         if (e.filter) walkExpr(e.filter);
         if (e.over) {
           e.over.partitionBy.forEach(walkExpr);
-          e.over.orderBy.forEach((o) => walkExpr(o.expr));
+          e.over.orderBy.forEach((o) => {
+            walkExpr(o.expr);
+          });
         }
         break;
     }
   };
   const walkStmt = (s: SelectStatement) => {
     if (s.from?.subquery) walkStmt(s.from.subquery);
-    s.items.forEach((it) => walkExpr(it.expr));
+    s.items.forEach((it) => {
+      walkExpr(it.expr);
+    });
     s.joins.forEach((j) => {
       if (j.table.subquery) walkStmt(j.table.subquery);
       if (j.on) walkExpr(j.on);
@@ -840,10 +1072,18 @@ export function collectSubqueryCols(
     if (s.where) walkExpr(s.where);
     s.groupBy.forEach(walkExpr);
     if (s.having) walkExpr(s.having);
-    s.orderBy.forEach((o) => walkExpr(o.expr));
-    s.unions?.forEach((u) => walkStmt(u.query));
-    s.compounds?.forEach((c) => walkStmt(c.query));
-    s.ctes?.defs.forEach((d) => walkStmt(d.query));
+    s.orderBy.forEach((o) => {
+      walkExpr(o.expr);
+    });
+    s.unions?.forEach((u) => {
+      walkStmt(u.query);
+    });
+    s.compounds?.forEach((c) => {
+      walkStmt(c.query);
+    });
+    s.ctes?.defs.forEach((d) => {
+      walkStmt(d.query);
+    });
   };
   walkStmt(stmt);
 }
@@ -852,7 +1092,7 @@ export function collectExprSources(
   expr: Expr,
   sources: CompiledSource[],
   out = new Set<number>(),
-  resolveSourceCols?: (tableName: string) => string[]
+  resolveSourceCols?: (tableName: string) => string[],
 ): Set<number> {
   switch (expr.kind) {
     case 'column': {
@@ -868,11 +1108,13 @@ export function collectExprSources(
       break;
     case 'inSubquery':
       collectExprSources(expr.expr, sources, out, resolveSourceCols);
-      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols)) out.add(-1);
+      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols))
+        out.add(-1);
       break;
     case 'subquery':
     case 'exists':
-      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols)) out.add(-1);
+      if (subqueryNeedsOuter(expr.query, sources, false, resolveSourceCols))
+        out.add(-1);
       break;
     case 'binary':
       collectExprSources(expr.left, sources, out);
@@ -906,8 +1148,10 @@ export function collectExprSources(
       for (const a of expr.args) collectExprSources(a, sources, out);
       if (expr.filter) collectExprSources(expr.filter, sources, out);
       if (expr.over) {
-        for (const p of expr.over.partitionBy) collectExprSources(p, sources, out);
-        for (const o of expr.over.orderBy) collectExprSources(o.expr, sources, out);
+        for (const p of expr.over.partitionBy)
+          collectExprSources(p, sources, out);
+        for (const o of expr.over.orderBy)
+          collectExprSources(o.expr, sources, out);
       }
       break;
   }
@@ -917,7 +1161,8 @@ export function collectExprSources(
 export function defaultColumnLabel(expr: Expr, idx: number): string {
   if (expr.kind === 'column') return expr.name;
   if (expr.kind === 'func') {
-    if (expr.name === 'COUNT' && expr.args[0]?.kind === 'star') return 'COUNT(*)';
+    if (expr.name === 'COUNT' && expr.args[0]?.kind === 'star')
+      return 'COUNT(*)';
     return `${expr.name}(...)`;
   }
   return `col_${idx + 1}`;

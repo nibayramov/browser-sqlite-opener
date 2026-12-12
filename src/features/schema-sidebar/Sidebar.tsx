@@ -1,4 +1,3 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +13,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import type { SchemaItem } from '../../lib/sqlite/core/types';
 import { useStore } from '../../stores/createStore';
 import { dbStore, dropSchemaObject } from '../../stores/dbStore';
@@ -63,57 +70,64 @@ const SchemaItemRow = memo(function SchemaItemRow({
   const hasColumns = Boolean(item.columns && item.columns.length > 0);
   const hasIndexDetails =
     item.type === 'index' &&
-    Boolean(item.tableName || (item.indexColumns && item.indexColumns.length > 0));
+    Boolean(
+      item.tableName || (item.indexColumns && item.indexColumns.length > 0),
+    );
   const isExpandable = hasColumns || hasIndexDetails;
   const dropKey = `${item.type}:${item.name}`;
 
   return (
     <li>
       <div
-        className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 border-l-2 pl-1.5 pr-2.5 transition-colors ${
+        className={`group flex h-7 items-center justify-between gap-1.5 border-l-2 pl-1.5 pr-2.5 transition-colors ${
           isSelected
             ? 'border-l-accent bg-accent-soft font-medium text-text'
             : 'border-l-transparent text-text hover:bg-bg-hover'
         }`}
-        onClick={() => {
-          if (browsable) {
-            selectSchemaObject(item.name);
-          } else if (item.sql) {
-            addSqlTab(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
-          }
-        }}
         title={item.sql ?? item.name}
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {isExpandable ? (
             <button
               type="button"
               className="icon-btn-tiny"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleExpand(item.name);
-              }}
+              onClick={() => onToggleExpand(item.name)}
               aria-label={`Toggle details for ${item.name}`}
             >
-              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {isExpanded ? (
+                <ChevronDown size={13} />
+              ) : (
+                <ChevronRight size={13} />
+              )}
             </button>
           ) : (
             <span className="w-[17px] shrink-0" />
           )}
-          <span
-            className={`inline-flex shrink-0 ${isSelected ? 'text-accent' : 'text-text-muted'}`}
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
+            onClick={() => {
+              if (browsable) {
+                selectSchemaObject(item.name);
+              } else if (item.sql) {
+                addSqlTab(
+                  `-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`,
+                );
+              }
+            }}
           >
-            {icon}
-          </span>
-          <span className="truncate font-mono text-xs">{item.name}</span>
+            <span
+              className={`inline-flex shrink-0 ${isSelected ? 'text-accent' : 'text-text-muted'}`}
+            >
+              {icon}
+            </span>
+            <span className="truncate font-mono text-xs">{item.name}</span>
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
           {sectionKind === 'table' && (
-            <div
-              className="hidden items-center gap-0.5 group-hover:inline-flex"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <div className="hidden items-center gap-0.5 group-hover:inline-flex">
               <button
                 type="button"
                 className="icon-btn-tiny"
@@ -143,10 +157,7 @@ const SchemaItemRow = memo(function SchemaItemRow({
             </div>
           )}
           {sectionKind === 'view' && (
-            <div
-              className="hidden items-center gap-0.5 group-hover:inline-flex"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <div className="hidden items-center gap-0.5 group-hover:inline-flex">
               <button
                 type="button"
                 className="icon-btn-tiny"
@@ -179,7 +190,6 @@ const SchemaItemRow = memo(function SchemaItemRow({
             <>
               <div
                 className={`${isConfirming ? 'inline-flex' : 'hidden group-hover:inline-flex'} items-center gap-0.5`}
-                onClick={(e) => e.stopPropagation()}
               >
                 {isConfirming ? (
                   <button
@@ -226,7 +236,9 @@ const SchemaItemRow = memo(function SchemaItemRow({
               className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
             >
               <span className="flex items-center gap-1 truncate font-mono text-text">
-                {col.pk && <KeyRound size={11} className="shrink-0 text-warning" />}
+                {col.pk && (
+                  <KeyRound size={11} className="shrink-0 text-warning" />
+                )}
                 {col.name}
               </span>
               <span className="flex shrink-0 items-center gap-1">
@@ -255,7 +267,9 @@ const SchemaItemRow = memo(function SchemaItemRow({
                   const key = item.tableName!.toLowerCase();
                   const canonical = dbStore
                     .getState()
-                    .schema.find((s) => s.type === 'table' && s.name.toLowerCase() === key)?.name;
+                    .schema.find(
+                      (s) => s.type === 'table' && s.name.toLowerCase() === key,
+                    )?.name;
                   selectSchemaObject(canonical ?? item.tableName!);
                 }}
                 title={`Jump to table ${item.tableName}`}
@@ -268,9 +282,9 @@ const SchemaItemRow = memo(function SchemaItemRow({
               </span>
             </li>
           )}
-          {item.indexColumns?.map((col, idx) => (
+          {item.indexColumns?.map((col) => (
             <li
-              key={`${col.name}-${idx}`}
+              key={`${col.name}-${col.order ?? ''}-${col.isExpression ? 'expr' : 'col'}`}
               className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
             >
               <span className="truncate font-mono text-text">{col.name}</span>
@@ -306,7 +320,9 @@ export const Sidebar = memo(function Sidebar() {
   const schema = useStore(dbStore, (s) => s.schema);
   const selectedObject = useStore(workspaceStore, (s) => s.selectedObject);
 
-  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
+  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>(
+    {},
+  );
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
   const deferredFilter = useDeferredValue(filterText);
@@ -357,20 +373,23 @@ export const Sidebar = memo(function Sidebar() {
     setExpandedItems((prev) => ({ ...prev, [name]: !prev[name] }));
   }, []);
 
-  const handleDrop = useCallback(async (kind: 'table' | 'view' | 'index', name: string) => {
-    setConfirmDrop(null);
-    const nextSchema = await dropSchemaObject(kind, name);
-    if (nextSchema) {
-      reconcileSelectedObject(nextSchema);
-    }
-  }, []);
+  const handleDrop = useCallback(
+    async (kind: 'table' | 'view' | 'index', name: string) => {
+      setConfirmDrop(null);
+      const nextSchema = await dropSchemaObject(kind, name);
+      if (nextSchema) {
+        reconcileSelectedObject(nextSchema);
+      }
+    },
+    [],
+  );
 
   const renderSection = (
     title: string,
     items: SchemaItem[],
     icon: React.ReactNode,
     browsable: boolean,
-    sectionKind: 'table' | 'view' | 'index' | 'other'
+    sectionKind: 'table' | 'view' | 'index' | 'other',
   ) => {
     if (items.length === 0) return null;
 
@@ -462,7 +481,9 @@ export const Sidebar = memo(function Sidebar() {
             No tables yet. Click <strong>+ Table</strong> to create one.
           </div>
         ) : totalMatches === 0 ? (
-          <div className="px-3 py-4 text-xs text-text-muted">No matching schema objects.</div>
+          <div className="px-3 py-4 text-xs text-text-muted">
+            No matching schema objects.
+          </div>
         ) : (
           <>
             {renderSection('Tables', tables, TABLE_ICON, true, 'table')}

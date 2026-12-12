@@ -1,11 +1,13 @@
-import { expect } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Database } from '../src/lib/sqlite/node';
 import type { CellValue, QueryResult } from '../src/lib/sqlite/core/types';
+import { Database } from '../src/lib/sqlite/node';
 
-export function loadPublicDbBytes(filename: 'northwind.db' | 'AllPrintings.sqlite'): Uint8Array {
+export function loadPublicDbBytes(
+  filename: 'northwind.db' | 'AllPrintings.sqlite',
+): Uint8Array {
   const dbPath = join(import.meta.dir, '..', 'public', filename);
   return new Uint8Array(readFileSync(dbPath));
 }
@@ -77,20 +79,48 @@ export function createSampleTestDbBytes(): Uint8Array {
   `);
 
   const insertUser = db.prepare(
-    `INSERT INTO users (username, email, role, is_active, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO users (username, email, role, is_active, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
   );
   for (const u of [
-    ['leyla_a', 'leyla@example.com', 'admin', 1, JSON.stringify({ team: 'Core', tz: 'Asia/Baku' }), '2026-01-12T09:15:00Z'],
-    ['murad_dev', 'murad@example.com', 'engineer', 1, JSON.stringify({ team: 'Platform', langs: ['ts', 'rust'] }), '2026-01-18T11:30:00Z'],
-    ['nigar_ux', 'nigar@example.com', 'designer', 1, JSON.stringify({ team: 'Product', figma: true }), '2026-02-02T14:20:00Z'],
-    ['rashad_k', 'rashad@example.com', 'engineer', 1, JSON.stringify({ team: 'Data', langs: ['sql', 'python'] }), '2026-02-19T08:45:00Z'],
+    [
+      'leyla_a',
+      'leyla@example.com',
+      'admin',
+      1,
+      JSON.stringify({ team: 'Core', tz: 'Asia/Baku' }),
+      '2026-01-12T09:15:00Z',
+    ],
+    [
+      'murad_dev',
+      'murad@example.com',
+      'engineer',
+      1,
+      JSON.stringify({ team: 'Platform', langs: ['ts', 'rust'] }),
+      '2026-01-18T11:30:00Z',
+    ],
+    [
+      'nigar_ux',
+      'nigar@example.com',
+      'designer',
+      1,
+      JSON.stringify({ team: 'Product', figma: true }),
+      '2026-02-02T14:20:00Z',
+    ],
+    [
+      'rashad_k',
+      'rashad@example.com',
+      'engineer',
+      1,
+      JSON.stringify({ team: 'Data', langs: ['sql', 'python'] }),
+      '2026-02-19T08:45:00Z',
+    ],
     ['aydan_m', 'aydan@example.com', 'viewer', 0, null, '2026-03-05T16:10:00Z'],
   ] as const) {
     insertUser.run(...u);
   }
 
   const insertProject = db.prepare(
-    `INSERT INTO projects (owner_id, name, status, budget, started_at) VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO projects (owner_id, name, status, budget, started_at) VALUES (?, ?, ?, ?, ?)`,
   );
   for (const p of [
     [1, 'SQLite Browser Lens', 'active', 18500.0, '2026-04-01'],
@@ -102,14 +132,22 @@ export function createSampleTestDbBytes(): Uint8Array {
   }
 
   const insertTask = db.prepare(
-    `INSERT INTO tasks (project_id, assignee_id, title, priority, status, estimated_hours, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tasks (project_id, assignee_id, title, priority, status, estimated_hours, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   for (const t of [
     [1, 2, 'Integrate sql.js WASM loader', 1, 'done', 6.5, '2026-04-10'],
     [1, 3, 'Design schema explorer sidebar', 2, 'done', 8.0, '2026-04-14'],
     [1, 2, 'Add CSV and JSON export', 2, 'in_progress', 4.0, '2026-04-22'],
     [1, 4, 'Implement SQL query history', 3, 'todo', 3.5, '2026-04-28'],
-    [2, 2, 'Benchmark Bun HTTP server throughput', 1, 'done', 12.0, '2026-03-29'],
+    [
+      2,
+      2,
+      'Benchmark Bun HTTP server throughput',
+      1,
+      'done',
+      12.0,
+      '2026-03-29',
+    ],
     [2, 4, 'Add Prometheus metrics endpoint', 2, 'review', 5.5, '2026-04-18'],
     [2, null, 'Write failover runbook', 3, 'todo', 4.0, null],
     [3, 3, 'Publish color tokens package', 1, 'done', 10.0, '2026-02-20'],
@@ -120,14 +158,39 @@ export function createSampleTestDbBytes(): Uint8Array {
   }
 
   const insertLog = db.prepare(
-    `INSERT INTO activity_logs (user_id, action, details, created_at) VALUES (?, ?, ?, ?)`
+    `INSERT INTO activity_logs (user_id, action, details, created_at) VALUES (?, ?, ?, ?)`,
   );
   for (const l of [
-    [1, 'project.created', 'Created project SQLite Browser Lens', '2026-04-01T10:00:00Z'],
-    [2, 'task.completed', 'Finished integrating sql.js WASM loader', '2026-04-10T17:42:00Z'],
-    [3, 'task.completed', 'Completed schema explorer design', '2026-04-14T15:18:00Z'],
-    [4, 'query.executed', 'Ran analytical aggregation on v_project_summary', '2026-04-16T09:05:00Z'],
-    [null, 'system.vacuum', 'Scheduled database maintenance completed', '2026-04-17T02:00:00Z'],
+    [
+      1,
+      'project.created',
+      'Created project SQLite Browser Lens',
+      '2026-04-01T10:00:00Z',
+    ],
+    [
+      2,
+      'task.completed',
+      'Finished integrating sql.js WASM loader',
+      '2026-04-10T17:42:00Z',
+    ],
+    [
+      3,
+      'task.completed',
+      'Completed schema explorer design',
+      '2026-04-14T15:18:00Z',
+    ],
+    [
+      4,
+      'query.executed',
+      'Ran analytical aggregation on v_project_summary',
+      '2026-04-16T09:05:00Z',
+    ],
+    [
+      null,
+      'system.vacuum',
+      'Scheduled database maintenance completed',
+      '2026-04-17T02:00:00Z',
+    ],
   ] as const) {
     insertLog.run(...l);
   }
@@ -170,7 +233,10 @@ export function createDualDb(setupSql?: string): {
   custom: Database;
   native: NativeBunSqlite;
   execBoth: (sql: string) => void;
-  assertQueryMatches: (sql: string, opts?: { unordered?: boolean; floatTolerance?: number }) => QueryResult;
+  assertQueryMatches: (
+    sql: string,
+    opts?: { unordered?: boolean; floatTolerance?: number },
+  ) => QueryResult;
   close: () => void;
 } {
   const custom = new Database(':memory:');
@@ -187,7 +253,7 @@ export function createDualDb(setupSql?: string): {
 
   const assertQueryMatches = (
     sql: string,
-    opts?: { unordered?: boolean; floatTolerance?: number }
+    opts?: { unordered?: boolean; floatTolerance?: number },
   ): QueryResult => {
     const customStmt = custom.prepare(sql);
     const customCols = customStmt.columnNames;
@@ -248,7 +314,9 @@ export function createDualDb(setupSql?: string): {
 export function verifyRoundTripIntegrity(custom: Database): NativeBunSqlite {
   const exported = custom.serialize();
   const nativeDb = NativeBunSqlite.deserialize(exported);
-  const integrity = nativeDb.query('PRAGMA integrity_check;').all() as { integrity_check: string }[];
+  const integrity = nativeDb.query('PRAGMA integrity_check;').all() as {
+    integrity_check: string;
+  }[];
   expect(integrity).toEqual([{ integrity_check: 'ok' }]);
   return nativeDb;
 }
@@ -262,6 +330,9 @@ export function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-export function assertCellRowsEqual(actual: CellValue[][], expected: CellValue[][]): void {
+export function assertCellRowsEqual(
+  actual: CellValue[][],
+  expected: CellValue[][],
+): void {
   expect(normalizeRows(actual)).toEqual(normalizeRows(expected));
 }

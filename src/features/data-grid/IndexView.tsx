@@ -1,4 +1,3 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -10,6 +9,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { SchemaItem } from '../../lib/sqlite/core/types';
 import { useStore } from '../../stores/createStore';
 import { dbStore, dropSchemaObject } from '../../stores/dbStore';
@@ -31,6 +31,7 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
   const [confirmDrop, setConfirmDrop] = useState(false);
 
   useEffect(() => {
+    void item.name;
     setCopied(false);
     setConfirmDrop(false);
   }, [item.name]);
@@ -47,7 +48,9 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
   const targetTable = useMemo(() => {
     if (!item.tableName) return undefined;
     const key = item.tableName.toLowerCase();
-    return schema.find((s) => s.type === 'table' && s.name.toLowerCase() === key);
+    return schema.find(
+      (s) => s.type === 'table' && s.name.toLowerCase() === key,
+    );
   }, [schema, item.tableName]);
 
   const targetColMap = useMemo(() => {
@@ -95,7 +98,9 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-elevated px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <ListTree size={16} className="shrink-0 text-accent" />
-          <h2 className="truncate font-mono text-sm font-semibold text-text">{item.name}</h2>
+          <h2 className="truncate font-mono text-sm font-semibold text-text">
+            {item.name}
+          </h2>
           {item.unique && (
             <span className="status-pill border-accent-border bg-accent-soft text-accent">
               UNIQUE
@@ -240,7 +245,7 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
                         : targetColMap.get(col.name.toLowerCase());
                       return (
                         <tr
-                          key={`${col.name}-${idx}`}
+                          key={`${col.name}-${col.order ?? ''}-${col.collation ?? ''}`}
                           className="border-b border-border-subtle last:border-b-0 hover:bg-bg-hover"
                         >
                           <td className="px-3.5 py-2 text-right tabular-nums text-text-subtle">
@@ -249,7 +254,10 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
                           <td className="px-3.5 py-2 text-text">
                             <span className="inline-flex items-center gap-1.5">
                               {tableCol?.pk && (
-                                <KeyRound size={11} className="shrink-0 text-warning" />
+                                <KeyRound
+                                  size={11}
+                                  className="shrink-0 text-warning"
+                                />
                               )}
                               <span>{col.name}</span>
                               {col.isExpression && (
@@ -265,7 +273,11 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
                             </span>
                           </td>
                           <td className="px-3.5 py-2 text-text-muted">
-                            {tableCol ? tableCol.type || 'ANY' : col.isExpression ? 'EXPR' : '—'}
+                            {tableCol
+                              ? tableCol.type || 'ANY'
+                              : col.isExpression
+                                ? 'EXPR'
+                                : '—'}
                           </td>
                           <td className="px-3.5 py-2">
                             <span
@@ -315,7 +327,11 @@ export const IndexView = memo(function IndexView({ item }: IndexViewProps) {
                   className="btn-secondary btn-xs"
                   onClick={() => void handleCopySql()}
                 >
-                  {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
+                  {copied ? (
+                    <Check size={12} className="text-success" />
+                  ) : (
+                    <Copy size={12} />
+                  )}
                   <span>{copied ? 'Copied' : 'Copy SQL'}</span>
                 </button>
               )}

@@ -11,7 +11,7 @@ export function selectTopKRowIndices(
   colIdx: number,
   desc: boolean,
   offset: number,
-  limit: number
+  limit: number,
 ): number[] {
   const total = sourceIndices ? sourceIndices.length : rows.length;
   const k = Math.min(total, offset + limit);
@@ -89,7 +89,12 @@ export class TopKRowidHeap {
     this.rowIndices = new Int32Array(alloc);
   }
 
-  private isWorse(va: CellValue, ia: number, vb: CellValue, ib: number): boolean {
+  private isWorse(
+    va: CellValue,
+    ia: number,
+    vb: CellValue,
+    ib: number,
+  ): boolean {
     if (va !== vb) {
       return compareCellForSort(va, vb, this.desc) > 0;
     }
@@ -126,7 +131,12 @@ export class TopKRowidHeap {
       const right = child + 1;
       if (
         right < this.size &&
-        this.isWorse(this.vals[right], this.rowIndices[right], this.vals[child], this.rowIndices[child])
+        this.isWorse(
+          this.vals[right],
+          this.rowIndices[right],
+          this.vals[child],
+          this.rowIndices[child],
+        )
       ) {
         child = right;
       }

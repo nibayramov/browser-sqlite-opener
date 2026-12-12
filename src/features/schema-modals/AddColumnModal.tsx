@@ -10,7 +10,10 @@ interface AddColumnModalProps {
   onClose: () => void;
 }
 
-export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
+export const AddColumnModal = memo(function AddColumnModal({
+  tableName,
+  onClose,
+}: AddColumnModalProps) {
   const [draft, setDraft] = useState<NewColumnDraft>({
     name: '',
     type: 'TEXT',
@@ -48,9 +51,15 @@ export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose 
       size="sm"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-3 overflow-y-auto p-3.5"
+      >
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="add-col-name" className="text-xs font-medium text-text">
+          <label
+            htmlFor="add-col-name"
+            className="text-xs font-medium text-text"
+          >
             Column Name
           </label>
           <input
@@ -60,13 +69,15 @@ export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose 
             placeholder="e.g. description"
             value={draft.name}
             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            autoFocus
           />
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="add-col-type" className="text-xs font-medium text-text">
+            <label
+              htmlFor="add-col-type"
+              className="text-xs font-medium text-text"
+            >
               Type
             </label>
             <select
@@ -84,7 +95,10 @@ export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose 
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="add-col-default" className="text-xs font-medium text-text">
+            <label
+              htmlFor="add-col-default"
+              className="text-xs font-medium text-text"
+            >
               Default Value (optional)
             </label>
             <input
@@ -93,20 +107,32 @@ export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose 
               className="form-input"
               placeholder="NULL"
               value={draft.dflt_value}
-              onChange={(e) => setDraft({ ...draft, dflt_value: e.target.value })}
+              onChange={(e) =>
+                setDraft({ ...draft, dflt_value: e.target.value })
+              }
             />
           </div>
         </div>
 
         {error && (
-          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">
+            {error}
+          </div>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={onClose}
+          >
             Cancel
           </button>
-          <button type="submit" className="btn-primary btn-sm" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn-primary btn-sm"
+            disabled={submitting}
+          >
             {submitting ? 'Adding...' : 'Add Column'}
           </button>
         </div>

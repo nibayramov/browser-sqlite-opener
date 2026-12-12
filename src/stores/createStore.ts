@@ -20,10 +20,7 @@ export function createStore<T extends object>(initialState: T): Store<T> {
 
       let changed = false;
       for (const key in patch) {
-        if (
-          Object.prototype.hasOwnProperty.call(patch, key) &&
-          !Object.is(state[key], patch[key])
-        ) {
+        if (Object.hasOwn(patch, key) && !Object.is(state[key], patch[key])) {
           changed = true;
           break;
         }
@@ -46,18 +43,23 @@ export function createStore<T extends object>(initialState: T): Store<T> {
 
 export function useStore<T extends object, U>(
   store: Store<T>,
-  selector: (state: T) => U
+  selector: (state: T) => U,
 ): U {
   return useSyncExternalStore(
     store.subscribe,
     () => selector(store.getState()),
-    () => selector(store.getState())
+    () => selector(store.getState()),
   );
 }
 
 function shallowEqual<U>(a: U, b: U): boolean {
   if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+  if (
+    typeof a !== 'object' ||
+    a === null ||
+    typeof b !== 'object' ||
+    b === null
+  ) {
     return false;
   }
   const keysA = Object.keys(a);
@@ -65,7 +67,7 @@ function shallowEqual<U>(a: U, b: U): boolean {
   if (keysA.length !== keysB.length) return false;
   for (let i = 0; i < keysA.length; i++) {
     const k = keysA[i] as keyof U;
-    if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) {
+    if (!Object.hasOwn(b, k) || !Object.is(a[k], b[k])) {
       return false;
     }
   }
@@ -74,7 +76,7 @@ function shallowEqual<U>(a: U, b: U): boolean {
 
 export function useStoreShallow<T extends object, U>(
   store: Store<T>,
-  selector: (state: T) => U
+  selector: (state: T) => U,
 ): U {
   const prevRef = useRef<{ hasValue: boolean; value: U }>({
     hasValue: false,

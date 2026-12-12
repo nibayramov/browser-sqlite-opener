@@ -1,6 +1,16 @@
-import type { CellValue, CollationName } from '../core/types';
-import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { bytesToHex, cleanFloat, compareValues, toSqliteNumber } from '../core/values';
+import type {
+  CellValue,
+  CollationName,
+  CompiledSource,
+  RowScope,
+  RowTuple,
+} from '../core/types';
+import {
+  bytesToHex,
+  cleanFloat,
+  compareValues,
+  toSqliteNumber,
+} from '../core/values';
 import type { Expr, WindowSpec } from '../sql/ast';
 import { compileTupleExpr } from './compiler';
 import {
@@ -10,9 +20,15 @@ import {
   inverseCustomAggregateState,
   stepCustomAggregateState,
 } from './customFunctions';
-import { getExprCollation, resolveColumnRef, type SubqueryExecutor } from './expressions';
+import {
+  getExprCollation,
+  resolveColumnRef,
+  type SubqueryExecutor,
+} from './expressions';
 
-export type WinExprNode = Extract<Expr, { kind: 'func' }> & { over: WindowSpec };
+export type WinExprNode = Extract<Expr, { kind: 'func' }> & {
+  over: WindowSpec;
+};
 
 export function hasWindowFunc(expr: Expr): boolean {
   switch (expr.kind) {
@@ -20,9 +36,17 @@ export function hasWindowFunc(expr: Expr): boolean {
       if (expr.over) return true;
       return expr.args.some(hasWindowFunc);
     case 'binary':
-      return hasWindowFunc(expr.left) || hasWindowFunc(expr.right) || (expr.escape ? hasWindowFunc(expr.escape) : false);
+      return (
+        hasWindowFunc(expr.left) ||
+        hasWindowFunc(expr.right) ||
+        (expr.escape ? hasWindowFunc(expr.escape) : false)
+      );
     case 'between':
-      return hasWindowFunc(expr.expr) || hasWindowFunc(expr.low) || hasWindowFunc(expr.high);
+      return (
+        hasWindowFunc(expr.expr) ||
+        hasWindowFunc(expr.low) ||
+        hasWindowFunc(expr.high)
+      );
     case 'unary':
     case 'isNull':
     case 'cast':
@@ -36,7 +60,9 @@ export function hasWindowFunc(expr: Expr): boolean {
     case 'case':
       return (
         (expr.baseExpr ? hasWindowFunc(expr.baseExpr) : false) ||
-        expr.whens.some((w) => hasWindowFunc(w.cond) || hasWindowFunc(w.then)) ||
+        expr.whens.some(
+          (w) => hasWindowFunc(w.cond) || hasWindowFunc(w.then),
+        ) ||
         (expr.elseExpr ? hasWindowFunc(expr.elseExpr) : false)
       );
     default:
@@ -97,13 +123,20 @@ export function evaluateWindowNodes(
   outerScope?: RowScope,
   neededRowRange?: [number, number],
   rawTuples?: RowTuple[],
-  singleTableRows?: CellValue[][]
+  singleTableRows?: CellValue[][],
 ): CellValue[][] {
-  const numRows = singleTableRows ? singleTableRows.length : rawTuples ? rawTuples.length : rows.length;
+  const numRows = singleTableRows
+    ? singleTableRows.length
+    : rawTuples
+      ? rawTuples.length
+      : rows.length;
   const numWins = winNodes.length;
   const rangeStart = neededRowRange ? Math.max(0, neededRowRange[0]) : 0;
-  const rangeEnd = neededRowRange ? Math.min(numRows, neededRowRange[1]) : numRows;
-  const hasRange = neededRowRange !== undefined && (rangeStart > 0 || rangeEnd < numRows);
+  const rangeEnd = neededRowRange
+    ? Math.min(numRows, neededRowRange[1])
+    : numRows;
+  const hasRange =
+    neededRowRange !== undefined && (rangeStart > 0 || rangeEnd < numRows);
   const out: CellValue[][] = new Array(numRows);
   for (let r = rangeStart; r < rangeEnd; r++) {
     out[r] = new Array<CellValue>(numWins).fill(null);
@@ -128,19 +161,38 @@ export function evaluateWindowNodes(
       const base = namedWindows?.get(spec.refName.toLowerCase());
       if (!base) throw new Error(`no such window: ${spec.refName}`);
       spec = {
-        partitionBy: spec.partitionBy.length > 0 ? spec.partitionBy : base.partitionBy,
+        partitionBy:
+          spec.partitionBy.length > 0 ? spec.partitionBy : base.partitionBy,
         orderBy: spec.orderBy.length > 0 ? spec.orderBy : base.orderBy,
         frame: spec.frame ?? base.frame,
       };
     }
 
     const partFns = spec.partitionBy.map((e) =>
-      compileTupleExpr(e, sources, undefined, undefined, execSubquery, outerScope)
+      compileTupleExpr(
+        e,
+        sources,
+        undefined,
+        undefined,
+        execSubquery,
+        outerScope,
+      ),
     );
     const ordSpecs = spec.orderBy.map((ord) => ({
-      fn: compileTupleExpr(ord.expr, sources, undefined, undefined, execSubquery, outerScope),
+      fn: compileTupleExpr(
+        ord.expr,
+        sources,
+        undefined,
+        undefined,
+        execSubquery,
+        outerScope,
+      ),
       direction: ord.direction,
-      collation: (ord.collation ?? (ord.nocase ? 'NOCASE' : getExprCollation(ord.expr, sources) ?? 'BINARY')) as CollationName,
+      collation: (ord.collation ??
+        (ord.nocase
+          ? 'NOCASE'
+          : (getExprCollation(ord.expr, sources) ??
+            'BINARY'))) as CollationName,
     }));
 
     // Group row indices into partitions (fast zero-string-alloc path for 0 or 1 partition column)
@@ -167,12 +219,22 @@ export function evaluateWindowNodes(
         if (pSrc >= 0 && singleTableRows) {
           for (let r = rangeStart; r < rangeEnd; r++) {
             const v = singleTableRows[r][pCol];
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             if (!map.has(key)) map.set(key, []);
           }
           for (let r = 0; r < numRows; r++) {
             const v = singleTableRows[r][pCol];
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             const bucket = map.get(key);
             if (bucket !== undefined) bucket.push(r);
           }
@@ -180,25 +242,45 @@ export function evaluateWindowNodes(
           for (let r = rangeStart; r < rangeEnd; r++) {
             const srcRow = getTuple(r)[pSrc];
             const v = srcRow !== null ? srcRow[pCol] : null;
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             if (!map.has(key)) map.set(key, []);
           }
           for (let r = 0; r < numRows; r++) {
             const srcRow = getTuple(r)[pSrc];
             const v = srcRow !== null ? srcRow[pCol] : null;
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             const bucket = map.get(key);
             if (bucket !== undefined) bucket.push(r);
           }
         } else {
           for (let r = rangeStart; r < rangeEnd; r++) {
             const v = pFn(getTuple(r), undefined, getAgg(r));
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             if (!map.has(key)) map.set(key, []);
           }
           for (let r = 0; r < numRows; r++) {
             const v = pFn(getTuple(r), undefined, getAgg(r));
-            const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+            const key: CellValue =
+              v instanceof Uint8Array
+                ? `__blob__:${bytesToHex(v)}`
+                : v === 0
+                  ? 0
+                  : v;
             const bucket = map.get(key);
             if (bucket !== undefined) bucket.push(r);
           }
@@ -206,7 +288,12 @@ export function evaluateWindowNodes(
       } else if (pSrc >= 0 && singleTableRows) {
         for (let r = 0; r < numRows; r++) {
           const v = singleTableRows[r][pCol];
-          const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+          const key: CellValue =
+            v instanceof Uint8Array
+              ? `__blob__:${bytesToHex(v)}`
+              : v === 0
+                ? 0
+                : v;
           let bucket = map.get(key);
           if (!bucket) {
             bucket = [r];
@@ -219,7 +306,12 @@ export function evaluateWindowNodes(
         for (let r = 0; r < numRows; r++) {
           const srcRow = getTuple(r)[pSrc];
           const v = srcRow !== null ? srcRow[pCol] : null;
-          const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+          const key: CellValue =
+            v instanceof Uint8Array
+              ? `__blob__:${bytesToHex(v)}`
+              : v === 0
+                ? 0
+                : v;
           let bucket = map.get(key);
           if (!bucket) {
             bucket = [r];
@@ -231,7 +323,12 @@ export function evaluateWindowNodes(
       } else {
         for (let r = 0; r < numRows; r++) {
           const v = pFn(getTuple(r), undefined, getAgg(r));
-          const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v === 0 ? 0 : v;
+          const key: CellValue =
+            v instanceof Uint8Array
+              ? `__blob__:${bytesToHex(v)}`
+              : v === 0
+                ? 0
+                : v;
           let bucket = map.get(key);
           if (!bucket) {
             bucket = [r];
@@ -250,7 +347,12 @@ export function evaluateWindowNodes(
         let key = '';
         for (let i = 0; i < partFns.length; i++) {
           const v = partFns[i](tuple, undefined, agg);
-          const seg = v === null ? 'N' : v instanceof Uint8Array ? 'B:' + bytesToHex(v) : typeof v + ':' + String(v);
+          const seg =
+            v === null
+              ? 'N'
+              : v instanceof Uint8Array
+                ? 'B:' + bytesToHex(v)
+                : typeof v + ':' + String(v);
           key = i === 0 ? seg : key + '\0' + seg;
         }
         let bucket = partitions.get(key);
@@ -265,20 +367,43 @@ export function evaluateWindowNodes(
 
     const arg0Fn =
       node.args.length > 0 && node.args[0].kind !== 'star'
-        ? compileTupleExpr(node.args[0], sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            node.args[0],
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
     const arg1Fn =
       node.args.length > 1
-        ? compileTupleExpr(node.args[1], sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            node.args[1],
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
     const arg2Fn =
       node.args.length > 2
-        ? compileTupleExpr(node.args[2], sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            node.args[2],
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
 
     const fnName = node.name;
     const customReg = getActiveCustomRegistry();
-    const customWinAgg = customReg ? customReg.findAggregate(fnName, node.args.length) : undefined;
+    const customWinAgg = customReg
+      ? customReg.findAggregate(fnName, node.args.length)
+      : undefined;
     if (customWinAgg && !customWinAgg.inverse) {
       throw new Error(`${fnName}() may not be used as a window function`);
     }
@@ -286,15 +411,30 @@ export function evaluateWindowNodes(
       ? node.args.map((a) =>
           a.kind === 'star'
             ? () => null
-            : compileTupleExpr(a, sources, undefined, undefined, execSubquery, outerScope)
+            : compileTupleExpr(
+                a,
+                sources,
+                undefined,
+                undefined,
+                execSubquery,
+                outerScope,
+              ),
         )
       : null;
     const hasOrderBy = ordSpecs.length > 0;
     const effectiveFrame =
       spec.frame ??
       (hasOrderBy
-        ? { mode: 'RANGE' as const, start: { type: 'UNBOUNDED_PRECEDING' as const }, end: { type: 'CURRENT_ROW' as const } }
-        : { mode: 'ROWS' as const, start: { type: 'UNBOUNDED_PRECEDING' as const }, end: { type: 'UNBOUNDED_FOLLOWING' as const } });
+        ? {
+            mode: 'RANGE' as const,
+            start: { type: 'UNBOUNDED_PRECEDING' as const },
+            end: { type: 'CURRENT_ROW' as const },
+          }
+        : {
+            mode: 'ROWS' as const,
+            start: { type: 'UNBOUNDED_PRECEDING' as const },
+            end: { type: 'UNBOUNDED_FOLLOWING' as const },
+          });
 
     const isUnboundedPrecedingToCurrent =
       effectiveFrame.start.type === 'UNBOUNDED_PRECEDING' &&
@@ -302,13 +442,20 @@ export function evaluateWindowNodes(
     const isRunningPrefixAgg =
       !customWinAgg &&
       isUnboundedPrecedingToCurrent &&
-      (fnName === 'SUM' || fnName === 'AVG' || fnName === 'COUNT' || fnName === 'TOTAL');
+      (fnName === 'SUM' ||
+        fnName === 'AVG' ||
+        fnName === 'COUNT' ||
+        fnName === 'TOTAL');
 
     // Direct column access for arg0 when it's a plain column
     let arg0Src = -1;
     let arg0Col = -1;
     if (node.args.length > 0 && node.args[0].kind === 'column') {
-      const ref = resolveColumnRef(node.args[0].table, node.args[0].name, sources);
+      const ref = resolveColumnRef(
+        node.args[0].table,
+        node.args[0].name,
+        sources,
+      );
       if (ref && ref.kind === 'source') {
         arg0Src = ref.srcIdx;
         arg0Col = ref.colIdx;
@@ -324,7 +471,10 @@ export function evaluateWindowNodes(
     let flatKey1: CellValue[] | null = null;
     if (hasOrderBy && ordSpecs.length <= 2) {
       const e0 = spec.orderBy[0].expr;
-      const ref0 = e0.kind === 'column' ? resolveColumnRef(e0.table, e0.name, sources) : null;
+      const ref0 =
+        e0.kind === 'column'
+          ? resolveColumnRef(e0.table, e0.name, sources)
+          : null;
       if (ref0 && ref0.kind === 'source') {
         ord0Src = ref0.srcIdx;
         ord0Col = ref0.colIdx;
@@ -337,7 +487,10 @@ export function evaluateWindowNodes(
       }
       if (ordSpecs.length === 2) {
         const e1 = spec.orderBy[1].expr;
-        const ref1 = e1.kind === 'column' ? resolveColumnRef(e1.table, e1.name, sources) : null;
+        const ref1 =
+          e1.kind === 'column'
+            ? resolveColumnRef(e1.table, e1.name, sources)
+            : null;
         if (ref1 && ref1.kind === 'source') {
           ord1Src = ref1.srcIdx;
           ord1Col = ref1.colIdx;
@@ -373,7 +526,11 @@ export function evaluateWindowNodes(
     const dir1 = ordSpecs[1]?.direction === 'DESC' ? -1 : 1;
     const col1 = ordSpecs[1]?.collation ?? 'BINARY';
 
-    const fastCmp = (a: CellValue, b: CellValue, col: CollationName): number => {
+    const fastCmp = (
+      a: CellValue,
+      b: CellValue,
+      col: CollationName,
+    ): number => {
       if (a === b) return 0;
       if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : 1;
       return compareValues(a, b, col);
@@ -385,7 +542,13 @@ export function evaluateWindowNodes(
       let ordKeys: CellValue[][] | null = null;
 
       // Exact O(P log M) partial-range ROW_NUMBER() fast path: avoid sorting whole partition when only M << P rows are needed
-      if (hasRange && fnName === 'ROW_NUMBER' && hasOrderBy && ordSpecs.length <= 2 && partLen > 32) {
+      if (
+        hasRange &&
+        fnName === 'ROW_NUMBER' &&
+        hasOrderBy &&
+        ordSpecs.length <= 2 &&
+        partLen > 32
+      ) {
         const needed: number[] = [];
         for (let p = 0; p < partLen; p++) {
           const ri = partIndices[p];
@@ -402,7 +565,9 @@ export function evaluateWindowNodes(
                 ka === kb
                   ? 0
                   : typeof ka === 'number' && typeof kb === 'number'
-                    ? ka < kb ? -1 : 1
+                    ? ka < kb
+                      ? -1
+                      : 1
                     : compareValues(ka, kb, col0);
               return c !== 0 ? c * dir0 : a - b;
             });
@@ -421,7 +586,9 @@ export function evaluateWindowNodes(
                   k0 === mk0
                     ? 0
                     : typeof k0 === 'number' && typeof mk0 === 'number'
-                      ? k0 < mk0 ? -1 : 1
+                      ? k0 < mk0
+                        ? -1
+                        : 1
                       : compareValues(k0, mk0, col0);
                 const sc = c !== 0 ? c * dir0 : ri - needed[mid];
                 if (sc < 0) hi = mid;
@@ -442,7 +609,9 @@ export function evaluateWindowNodes(
                 ka0 === kb0
                   ? 0
                   : typeof ka0 === 'number' && typeof kb0 === 'number'
-                    ? ka0 < kb0 ? -1 : 1
+                    ? ka0 < kb0
+                      ? -1
+                      : 1
                     : compareValues(ka0, kb0, col0);
               if (c0 !== 0) return c0 * dir0;
               const ka1 = getKey1(a);
@@ -451,7 +620,9 @@ export function evaluateWindowNodes(
                 ka1 === kb1
                   ? 0
                   : typeof ka1 === 'number' && typeof kb1 === 'number'
-                    ? ka1 < kb1 ? -1 : 1
+                    ? ka1 < kb1
+                      ? -1
+                      : 1
                     : compareValues(ka1, kb1, col1);
               return c1 !== 0 ? c1 * dir1 : a - b;
             });
@@ -475,7 +646,9 @@ export function evaluateWindowNodes(
                   k0 === mk0
                     ? 0
                     : typeof k0 === 'number' && typeof mk0 === 'number'
-                      ? k0 < mk0 ? -1 : 1
+                      ? k0 < mk0
+                        ? -1
+                        : 1
                       : compareValues(k0, mk0, col0);
                 let sc: number;
                 if (c0 !== 0) {
@@ -486,7 +659,9 @@ export function evaluateWindowNodes(
                     k1 === mk1
                       ? 0
                       : typeof k1 === 'number' && typeof mk1 === 'number'
-                        ? k1 < mk1 ? -1 : 1
+                        ? k1 < mk1
+                          ? -1
+                          : 1
                         : compareValues(k1, mk1, col1);
                   sc = c1 !== 0 ? c1 * dir1 : ri - needed[mid];
                 }
@@ -536,12 +711,15 @@ export function evaluateWindowNodes(
                 ka === kb
                   ? 0
                   : typeof ka === 'number' && typeof kb === 'number'
-                    ? ka < kb ? -1 : 1
+                    ? ka < kb
+                      ? -1
+                      : 1
                     : compareValues(ka, kb, col0);
               return cmp !== 0 ? cmp * dir0 : partIndices[a] - partIndices[b];
             });
             const orig = partIndices.slice();
-            for (let p = 0; p < partLen; p++) partIndices[p] = orig[localOrd[p]];
+            for (let p = 0; p < partLen; p++)
+              partIndices[p] = orig[localOrd[p]];
           }
         } else if (ordSpecs.length === 2) {
           if (partLen <= 16) {
@@ -578,7 +756,9 @@ export function evaluateWindowNodes(
                 ka0 === kb0
                   ? 0
                   : typeof ka0 === 'number' && typeof kb0 === 'number'
-                    ? ka0 < kb0 ? -1 : 1
+                    ? ka0 < kb0
+                      ? -1
+                      : 1
                     : compareValues(ka0, kb0, col0);
               if (c0 !== 0) return c0 * dir0;
               const ka1 = pKey1[a];
@@ -587,23 +767,33 @@ export function evaluateWindowNodes(
                 ka1 === kb1
                   ? 0
                   : typeof ka1 === 'number' && typeof kb1 === 'number'
-                    ? ka1 < kb1 ? -1 : 1
+                    ? ka1 < kb1
+                      ? -1
+                      : 1
                     : compareValues(ka1, kb1, col1);
               return c1 !== 0 ? c1 * dir1 : partIndices[a] - partIndices[b];
             });
             const orig = partIndices.slice();
-            for (let p = 0; p < partLen; p++) partIndices[p] = orig[localOrd[p]];
+            for (let p = 0; p < partLen; p++)
+              partIndices[p] = orig[localOrd[p]];
           }
         } else {
           ordKeys = new Array(partLen);
           const withKeys = partIndices.map((rowIdx) => ({
             rowIdx,
-            keys: ordSpecs.map((o) => o.fn(getTuple(rowIdx), undefined, getAgg(rowIdx))),
+            keys: ordSpecs.map((o) =>
+              o.fn(getTuple(rowIdx), undefined, getAgg(rowIdx)),
+            ),
           }));
           withKeys.sort((a, b) => {
             for (let i = 0; i < ordSpecs.length; i++) {
-              const cmp = compareValues(a.keys[i], b.keys[i], ordSpecs[i].collation);
-              if (cmp !== 0) return ordSpecs[i].direction === 'DESC' ? -cmp : cmp;
+              const cmp = compareValues(
+                a.keys[i],
+                b.keys[i],
+                ordSpecs[i].collation,
+              );
+              if (cmp !== 0)
+                return ordSpecs[i].direction === 'DESC' ? -cmp : cmp;
             }
             return a.rowIdx - b.rowIdx;
           });
@@ -613,7 +803,11 @@ export function evaluateWindowNodes(
           }
         }
       } else if (hasOrderBy && ordSpecs.length > 2) {
-        ordKeys = [ordSpecs.map((o) => o.fn(getTuple(partIndices[0]), undefined, getAgg(partIndices[0])))];
+        ordKeys = [
+          ordSpecs.map((o) =>
+            o.fn(getTuple(partIndices[0]), undefined, getAgg(partIndices[0])),
+          ),
+        ];
       }
 
       // Ultra-fast path for ROW_NUMBER()
@@ -628,7 +822,13 @@ export function evaluateWindowNodes(
       const keysEqual = (p1: number, p2: number): boolean => {
         if (!hasOrderBy) return true;
         if (ordSpecs.length === 1) {
-          return fastCmp(getKey0(partIndices[p1]), getKey0(partIndices[p2]), col0) === 0;
+          return (
+            fastCmp(
+              getKey0(partIndices[p1]),
+              getKey0(partIndices[p2]),
+              col0,
+            ) === 0
+          );
         }
         if (ordSpecs.length === 2) {
           const r1 = partIndices[p1];
@@ -641,7 +841,8 @@ export function evaluateWindowNodes(
         const k1 = ordKeys![p1];
         const k2 = ordKeys![p2];
         for (let i = 0; i < ordSpecs.length; i++) {
-          if (compareValues(k1[i], k2[i], ordSpecs[i].collation) !== 0) return false;
+          if (compareValues(k1[i], k2[i], ordSpecs[i].collation) !== 0)
+            return false;
         }
         return true;
       };
@@ -659,14 +860,16 @@ export function evaluateWindowNodes(
             } else {
               const v =
                 arg0Src >= 0
-                  ? (singleTableRows ? singleTableRows[rowIdx][arg0Col] : (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null))
+                  ? singleTableRows
+                    ? singleTableRows[rowIdx][arg0Col]
+                    : (getTuple(rowIdx)[arg0Src]?.[arg0Col] ?? null)
                   : arg0Fn(getTuple(rowIdx), undefined, getAgg(rowIdx));
               if (v !== null) {
                 const x = typeof v === 'number' ? v : toSqliteNumber(v);
                 const s = sum;
                 const t = s + x;
                 if (Number.isFinite(t)) {
-                  err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                  err += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
                 }
                 sum = t;
                 cnt++;
@@ -678,7 +881,9 @@ export function evaluateWindowNodes(
               if (fnName === 'COUNT') outRow[wIdx] = cnt;
               else if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
               else if (cnt === 0) outRow[wIdx] = null;
-              else outRow[wIdx] = fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
+              else
+                outRow[wIdx] =
+                  fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
             }
           }
         } else {
@@ -686,7 +891,8 @@ export function evaluateWindowNodes(
           let p = 0;
           while (p < partLen) {
             let groupEnd = p;
-            while (groupEnd + 1 < partLen && keysEqual(p, groupEnd + 1)) groupEnd++;
+            while (groupEnd + 1 < partLen && keysEqual(p, groupEnd + 1))
+              groupEnd++;
             for (let k = p; k <= groupEnd; k++) {
               const rIdx = partIndices[k];
               if (!arg0Fn) {
@@ -694,14 +900,16 @@ export function evaluateWindowNodes(
               } else {
                 const v =
                   arg0Src >= 0
-                    ? (singleTableRows ? singleTableRows[rIdx][arg0Col] : (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null))
+                    ? singleTableRows
+                      ? singleTableRows[rIdx][arg0Col]
+                      : (getTuple(rIdx)[arg0Src]?.[arg0Col] ?? null)
                     : arg0Fn(getTuple(rIdx), undefined, getAgg(rIdx));
                 if (v !== null) {
                   const x = typeof v === 'number' ? v : toSqliteNumber(v);
                   const s = sum;
                   const t = s + x;
                   if (Number.isFinite(t)) {
-                    err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                    err += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
                   }
                   sum = t;
                   cnt++;
@@ -713,7 +921,9 @@ export function evaluateWindowNodes(
               fnName === 'COUNT'
                 ? cnt
                 : fnName === 'TOTAL'
-                  ? cnt > 0 ? total : 0
+                  ? cnt > 0
+                    ? total
+                    : 0
                   : cnt === 0
                     ? null
                     : fnName === 'SUM'
@@ -792,21 +1002,39 @@ export function evaluateWindowNodes(
           if (fStart > fEnd) {
             const outRow = out[partIndices[p]];
             if (outRow !== undefined) {
-              outRow[wIdx] = finalizeCustomAggregateState(customReg, customWinAgg, initCustomAggregateState(customReg, customWinAgg));
+              outRow[wIdx] = finalizeCustomAggregateState(
+                customReg,
+                customWinAgg,
+                initCustomAggregateState(customReg, customWinAgg),
+              );
             }
             continue;
           }
           while (curEnd < fEnd) {
             curEnd++;
-            winAcc = stepCustomAggregateState(customReg, customWinAgg, winAcc, partArgVals[curEnd]);
+            winAcc = stepCustomAggregateState(
+              customReg,
+              customWinAgg,
+              winAcc,
+              partArgVals[curEnd],
+            );
           }
           while (curStart < fStart) {
-            winAcc = inverseCustomAggregateState(customReg, customWinAgg, winAcc, partArgVals[curStart]);
+            winAcc = inverseCustomAggregateState(
+              customReg,
+              customWinAgg,
+              winAcc,
+              partArgVals[curStart],
+            );
             curStart++;
           }
           const outRow = out[partIndices[p]];
           if (outRow !== undefined) {
-            outRow[wIdx] = finalizeCustomAggregateState(customReg, customWinAgg, winAcc);
+            outRow[wIdx] = finalizeCustomAggregateState(
+              customReg,
+              customWinAgg,
+              winAcc,
+            );
           }
         }
         continue;
@@ -834,23 +1062,34 @@ export function evaluateWindowNodes(
           continue;
         }
         if (fnName === 'NTILE') {
-          const nBuckets = arg0Vals ? Math.max(1, Math.trunc(Number(arg0Vals[p] ?? 1))) : 1;
+          const nBuckets = arg0Vals
+            ? Math.max(1, Math.trunc(Number(arg0Vals[p] ?? 1)))
+            : 1;
           const baseSize = Math.floor(partLen / nBuckets);
           const rem = partLen % nBuckets;
           const cutoff = rem * (baseSize + 1);
-          const tile = p < cutoff
-            ? Math.floor(p / (baseSize + 1)) + 1
-            : rem + Math.floor((p - cutoff) / Math.max(1, baseSize)) + 1;
+          const tile =
+            p < cutoff
+              ? Math.floor(p / (baseSize + 1)) + 1
+              : rem + Math.floor((p - cutoff) / Math.max(1, baseSize)) + 1;
           outRow[wIdx] = Math.min(nBuckets, tile);
           continue;
         }
         if (fnName === 'LAG' || fnName === 'LEAD') {
-          const offset = arg1Fn ? Math.trunc(Number(arg1Fn(getTuple(rowIdx), undefined, getAgg(rowIdx)) ?? 1)) : 1;
+          const offset = arg1Fn
+            ? Math.trunc(
+                Number(
+                  arg1Fn(getTuple(rowIdx), undefined, getAgg(rowIdx)) ?? 1,
+                ),
+              )
+            : 1;
           const targetP = fnName === 'LAG' ? p - offset : p + offset;
           if (targetP >= 0 && targetP < partLen) {
             outRow[wIdx] = arg0Vals ? arg0Vals[targetP] : null;
           } else {
-            outRow[wIdx] = arg2Fn ? arg2Fn(getTuple(rowIdx), undefined, getAgg(rowIdx)) : null;
+            outRow[wIdx] = arg2Fn
+              ? arg2Fn(getTuple(rowIdx), undefined, getAgg(rowIdx))
+              : null;
           }
           continue;
         }
@@ -904,9 +1143,16 @@ export function evaluateWindowNodes(
         } else if (fnName === 'LAST_VALUE') {
           outRow[wIdx] = arg0Vals ? arg0Vals[fEnd] : null;
         } else if (fnName === 'NTH_VALUE') {
-          const n = arg1Fn ? Math.trunc(Number(arg1Fn(getTuple(rowIdx), undefined, getAgg(rowIdx)) ?? 0)) : 0;
+          const n = arg1Fn
+            ? Math.trunc(
+                Number(
+                  arg1Fn(getTuple(rowIdx), undefined, getAgg(rowIdx)) ?? 0,
+                ),
+              )
+            : 0;
           const idx = fStart + n - 1;
-          outRow[wIdx] = n >= 1 && idx <= fEnd && arg0Vals ? arg0Vals[idx] : null;
+          outRow[wIdx] =
+            n >= 1 && idx <= fEnd && arg0Vals ? arg0Vals[idx] : null;
         } else if (fnName === 'COUNT') {
           if (!arg0Vals) {
             outRow[wIdx] = fEnd - fStart + 1;
@@ -929,7 +1175,7 @@ export function evaluateWindowNodes(
                 const s = sum;
                 const t = s + x;
                 if (Number.isFinite(t)) {
-                  err += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                  err += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
                 }
                 sum = t;
                 cnt++;
@@ -939,7 +1185,9 @@ export function evaluateWindowNodes(
           const total = cleanFloat(sum + err);
           if (fnName === 'TOTAL') outRow[wIdx] = cnt > 0 ? total : 0;
           else if (cnt === 0) outRow[wIdx] = null;
-          else outRow[wIdx] = fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
+          else
+            outRow[wIdx] =
+              fnName === 'SUM' ? total : cleanFloat((sum + err) / cnt);
         } else if (fnName === 'MIN' || fnName === 'MAX') {
           let best: CellValue = null;
           let hasBest = false;
@@ -947,7 +1195,12 @@ export function evaluateWindowNodes(
             for (let k = fStart; k <= fEnd; k++) {
               const v = arg0Vals[k];
               if (v === null) continue;
-              if (!hasBest || (fnName === 'MIN' ? compareValues(v, best) < 0 : compareValues(v, best) > 0)) {
+              if (
+                !hasBest ||
+                (fnName === 'MIN'
+                  ? compareValues(v, best) < 0
+                  : compareValues(v, best) > 0)
+              ) {
                 best = v;
                 hasBest = true;
               }

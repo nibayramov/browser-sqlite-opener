@@ -1,17 +1,21 @@
 import { parseSqliteHeader } from '../binary/header';
-import { countTableBTreeRows, findTableRowidExtreme, readSqliteMaster } from '../binary/tableBTree';
-import { readTableRowsDirect, type RowidTracker } from '../binary/tableScanner';
+import {
+  countTableBTreeRows,
+  findTableRowidExtreme,
+  readSqliteMaster,
+} from '../binary/tableBTree';
+import { type RowidTracker, readTableRowsDirect } from '../binary/tableScanner';
 import type { MasterRow, SqliteHeader } from '../binary/types';
 import {
+  type CachedTableLayout,
   findAutoIndexColumnGroups,
   preparePatchedLeafPages,
-  serializeSqliteDatabase,
-  serializeSqliteDatabaseWithMetadata,
-  tryPatchDatabaseInPlaceDetailed,
-  type CachedTableLayout,
   type ReusableTableSource,
   type SerializableTable,
+  serializeSqliteDatabase,
+  serializeSqliteDatabaseWithMetadata,
   type TablePatchSpec,
+  tryPatchDatabaseInPlaceDetailed,
 } from '../binary/writer';
 import { constants } from '../core/constants';
 import { SQLiteError, wrapSQLiteError } from '../core/error';
@@ -33,17 +37,31 @@ import type {
   UpdateHook,
 } from '../core/types';
 import {
-  popCustomRegistry,
-  pushCustomRegistry,
   type CustomAggregateFunction,
   type CustomFunctionRegistry,
   type CustomScalarFunction,
+  popCustomRegistry,
+  pushCustomRegistry,
 } from '../eval/customFunctions';
-import { parseDefaultLiteral, type SubqueryExecutor } from '../eval/expressions';
-import { getRowidAliasIndex, type TableConstraints } from '../schema/constraints';
-import { parseCreateTableColumns, parseIndexDetails, parseIndexLeadingColumn } from '../schema/ddlParser';
-import { formatColumnDefSql, splitTopLevelCommas, unquoteIdent } from '../schema/sqlFormat';
-import type { SelectStatement, Statement as AstStatement } from '../sql/ast';
+import {
+  parseDefaultLiteral,
+  type SubqueryExecutor,
+} from '../eval/expressions';
+import {
+  getRowidAliasIndex,
+  type TableConstraints,
+} from '../schema/constraints';
+import {
+  parseCreateTableColumns,
+  parseIndexDetails,
+  parseIndexLeadingColumn,
+} from '../schema/ddlParser';
+import {
+  formatColumnDefSql,
+  splitTopLevelCommas,
+  unquoteIdent,
+} from '../schema/sqlFormat';
+import type { Statement as AstStatement, SelectStatement } from '../sql/ast';
 import { bindSqlParams, scanSqlParams } from '../sql/params';
 import { SqlParser, tryParseFastLiteralInsert } from '../sql/parser';
 import { splitSqlStatements, tokenize } from '../sql/tokenizer';
@@ -54,6 +72,9 @@ import {
   dropColumn as ddlDropColumn,
   dropTable as ddlDropTable,
   dropView as ddlDropView,
+  renameColumn as ddlRenameColumn,
+  renameTable as ddlRenameTable,
+  updateView as ddlUpdateView,
   executeCreateIndex,
   executeCreateTable,
   executeCreateTrigger,
@@ -62,16 +83,13 @@ import {
   executeDropTable,
   executeDropTrigger,
   executeDropView,
-  renameColumn as ddlRenameColumn,
-  renameTable as ddlRenameTable,
-  updateView as ddlUpdateView,
 } from './ddlExecutor';
 import { executeDelete, executeInsert, executeUpdate } from './dmlExecutor';
 import {
+  type FastPageResult,
   readTablePageFast as fastReadTablePage,
   searchTablePageFast as fastSearchTablePage,
   sortTablePageFast as fastSortTablePage,
-  type FastPageResult,
 } from './fastPagination';
 import { executePragma } from './pragmaExecutor';
 import {
@@ -94,8 +112,8 @@ import type {
   LazyViewPlan,
   PkIndexEntry,
   PreparedSelectTuples,
-  SecondaryIndexEntry,
   SavepointEntry,
+  SecondaryIndexEntry,
   StreamingJoinViewPlan,
 } from './types';
 import { getViewColumnInfos, getViewColumnNames } from './viewPlanner';
@@ -121,11 +139,17 @@ const MAX_CACHED_SQL_BYTES = 64 * 1024;
 
 function isBinaryInput(val: unknown): val is ArrayBufferView | ArrayBufferLike {
   if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) return true;
-  if (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer) return true;
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    val instanceof SharedArrayBuffer
+  )
+    return true;
   return false;
 }
 
-function toUint8ArrayView(input: ArrayBufferView | ArrayBufferLike): Uint8Array {
+function toUint8ArrayView(
+  input: ArrayBufferView | ArrayBufferLike,
+): Uint8Array {
   if (input instanceof Uint8Array) {
     return input;
   }
@@ -146,9 +170,16 @@ interface ResolvedOpenOptions {
   strict: boolean;
 }
 
-function resolveOpenOptions(options?: number | DatabaseOptions): ResolvedOpenOptions {
+function resolveOpenOptions(
+  options?: number | DatabaseOptions,
+): ResolvedOpenOptions {
   if (options === undefined) {
-    return { readonly: false, create: true, safeIntegers: false, strict: false };
+    return {
+      readonly: false,
+      create: true,
+      safeIntegers: false,
+      strict: false,
+    };
   }
   if (typeof options === 'number') {
     const isRo = (options & constants.SQLITE_OPEN_READONLY) !== 0;
@@ -156,7 +187,7 @@ function resolveOpenOptions(options?: number | DatabaseOptions): ResolvedOpenOpt
     const isCreate = (options & constants.SQLITE_OPEN_CREATE) !== 0;
     if (isRo && (isRw || isCreate)) {
       throw new TypeError(
-        'Cannot combine SQLITE_OPEN_READONLY with SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE'
+        'Cannot combine SQLITE_OPEN_READONLY with SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE',
       );
     }
     return {
@@ -171,9 +202,12 @@ function resolveOpenOptions(options?: number | DatabaseOptions): ResolvedOpenOpt
   const hasReadwrite = options.readwrite !== undefined;
   const hasCreate = options.create !== undefined;
 
-  if (options.readonly === true && (options.create === true || options.readwrite === true)) {
+  if (
+    options.readonly === true &&
+    (options.create === true || options.readwrite === true)
+  ) {
     throw new TypeError(
-      'Cannot open database with readonly: true alongside create: true or readwrite: true'
+      'Cannot open database with readonly: true alongside create: true or readwrite: true',
     );
   }
 
@@ -208,7 +242,10 @@ function resolveOpenOptions(options?: number | DatabaseOptions): ResolvedOpenOpt
 function isWriteSqlStatement(sql: string): boolean {
   try {
     const parsed = scanSqlParams(sql);
-    const probe = bindSqlParams(sql, parsed, [], { strict: false, safeIntegers: false });
+    const probe = bindSqlParams(sql, parsed, [], {
+      strict: false,
+      safeIntegers: false,
+    });
     const ast = new SqlParser(tokenize(probe), probe).parseSingle();
     if (!ast) return false;
     switch (ast.kind) {
@@ -257,7 +294,10 @@ export class Database implements EngineContext, Disposable {
   savepoints: SavepointEntry[] = [];
 
   tableCache = new Map<string, TableData>();
-  projectedTableCache = new Map<string, { colMask: Uint8Array; rows: CellValue[][] }>();
+  projectedTableCache = new Map<
+    string,
+    { colMask: Uint8Array; rows: CellValue[][] }
+  >();
   viewCache = new Map<string, TableData>();
   lazyViewCache = new Map<string, LazyViewPlan>();
   streamingJoinViewCache = new Map<string, StreamingJoinViewPlan | null>();
@@ -271,7 +311,7 @@ export class Database implements EngineContext, Disposable {
     op: 'insert' | 'update' | 'delete',
     tableName: string,
     rowid: number | bigint,
-    schemaName: string
+    schemaName: string,
   ) => void;
 
   // bun:sqlite connection state
@@ -285,8 +325,14 @@ export class Database implements EngineContext, Disposable {
   private readonly queryCache = new Map<string, Statement<any, any>>();
   private readonly openStatements = new Set<Statement<any, any>>();
 
-  private readonly scalarFuncs = new Map<string, Map<number, CustomScalarFunction>>();
-  private readonly aggFuncs = new Map<string, Map<number, CustomAggregateFunction>>();
+  private readonly scalarFuncs = new Map<
+    string,
+    Map<number, CustomScalarFunction>
+  >();
+  private readonly aggFuncs = new Map<
+    string,
+    Map<number, CustomAggregateFunction>
+  >();
 
   private _onInsert: UpdateHook | null = null;
   private _onUpdate: UpdateHook | null = null;
@@ -297,7 +343,7 @@ export class Database implements EngineContext, Disposable {
 
   constructor(
     filename?: string | ArrayBufferView | ArrayBufferLike,
-    options?: number | DatabaseOptions
+    options?: number | DatabaseOptions,
   ) {
     this.handle = nextDatabaseHandle++;
 
@@ -319,7 +365,8 @@ export class Database implements EngineContext, Disposable {
       this._strict = opts.strict;
       this._safeIntegers = opts.safeIntegers;
 
-      const isMemory = rawName === '' || rawName === ':memory:' || rawName === undefined;
+      const isMemory =
+        rawName === '' || rawName === ':memory:' || rawName === undefined;
       if (isMemory) {
         this._filePath = null;
         initialBytes = createEmptyBytes();
@@ -328,7 +375,8 @@ export class Database implements EngineContext, Disposable {
         if (syncFileHooks) {
           if (syncFileHooks.existsSync(rawName)) {
             const diskBytes = syncFileHooks.readFileSync(rawName);
-            initialBytes = diskBytes.byteLength > 0 ? diskBytes : createEmptyBytes();
+            initialBytes =
+              diskBytes.byteLength > 0 ? diskBytes : createEmptyBytes();
           } else if (opts.create && !opts.readonly) {
             initialBytes = createEmptyBytes();
             syncFileHooks.writeFileSync(rawName, initialBytes);
@@ -336,7 +384,7 @@ export class Database implements EngineContext, Disposable {
             throw new SQLiteError(
               `unable to open database file: ${rawName}`,
               14,
-              'SQLITE_CANTOPEN'
+              'SQLITE_CANTOPEN',
             );
           }
         } else {
@@ -344,7 +392,7 @@ export class Database implements EngineContext, Disposable {
             throw new SQLiteError(
               `unable to open database file: ${rawName}`,
               14,
-              'SQLITE_CANTOPEN'
+              'SQLITE_CANTOPEN',
             );
           }
           initialBytes = createEmptyBytes();
@@ -365,12 +413,18 @@ export class Database implements EngineContext, Disposable {
     const self = this;
 
     this.funcRegistry = {
-      findScalar(name: string, argCount: number): CustomScalarFunction | undefined {
+      findScalar(
+        name: string,
+        argCount: number,
+      ): CustomScalarFunction | undefined {
         const byArity = self.scalarFuncs.get(name.toLowerCase());
         if (!byArity) return undefined;
         return byArity.get(argCount) ?? byArity.get(-1);
       },
-      findAggregate(name: string, argCount: number): CustomAggregateFunction | undefined {
+      findAggregate(
+        name: string,
+        argCount: number,
+      ): CustomAggregateFunction | undefined {
         const byArity = self.aggFuncs.get(name.toLowerCase());
         if (!byArity) return undefined;
         return byArity.get(argCount) ?? byArity.get(-1);
@@ -427,7 +481,11 @@ export class Database implements EngineContext, Disposable {
         return self._safeIntegers;
       },
       get hasRowHooks() {
-        return self._onInsert !== null || self._onUpdate !== null || self._onDelete !== null;
+        return (
+          self._onInsert !== null ||
+          self._onUpdate !== null ||
+          self._onDelete !== null
+        );
       },
       engineContext: self,
       assertUsable() {
@@ -460,15 +518,17 @@ export class Database implements EngineContext, Disposable {
 
   static deserialize(
     serialized: ArrayBufferView | ArrayBufferLike,
-    isReadOnly?: boolean
+    isReadOnly?: boolean,
   ): Database;
   static deserialize(
     serialized: ArrayBufferView | ArrayBufferLike,
-    options?: Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>
+    options?: Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>,
   ): Database;
   static deserialize(
     serialized: ArrayBufferView | ArrayBufferLike,
-    optionsOrReadOnly?: boolean | Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>
+    optionsOrReadOnly?:
+      | boolean
+      | Pick<DatabaseOptions, 'readonly' | 'strict' | 'safeIntegers'>,
   ): Database {
     const opts: DatabaseOptions =
       typeof optionsOrReadOnly === 'boolean'
@@ -502,13 +562,17 @@ export class Database implements EngineContext, Disposable {
   private invalidateDerivedCaches(): void {
     if (this.viewCache.size > 0) this.viewCache.clear();
     if (this.lazyViewCache.size > 0) this.lazyViewCache.clear();
-    if (this.streamingJoinViewCache.size > 0) this.streamingJoinViewCache.clear();
+    if (this.streamingJoinViewCache.size > 0)
+      this.streamingJoinViewCache.clear();
     if (this.tableRowCountCache.size > 0) this.tableRowCountCache.clear();
     if (this.projectedTableCache.size > 0) this.projectedTableCache.clear();
     this.tableIndexMap = null;
   }
 
-  private getEffectiveRowidAliasIndex(cols: ColumnInfo[], tableSql: string): number {
+  private getEffectiveRowidAliasIndex(
+    cols: ColumnInfo[],
+    tableSql: string,
+  ): number {
     let aliasIdx = getRowidAliasIndex(cols);
     if (
       aliasIdx >= 0 &&
@@ -524,12 +588,16 @@ export class Database implements EngineContext, Disposable {
     tableKey: string,
     tableSql: string,
     cols: ColumnInfo[],
-    effectiveRowidAliasIdx: number
+    effectiveRowidAliasIdx: number,
   ): Set<number> | 'all' {
     const indexed = new Set<number>();
     if (effectiveRowidAliasIdx >= 0) indexed.add(effectiveRowidAliasIdx);
 
-    const autoGroups = findAutoIndexColumnGroups(tableSql, cols, effectiveRowidAliasIdx);
+    const autoGroups = findAutoIndexColumnGroups(
+      tableSql,
+      cols,
+      effectiveRowidAliasIdx,
+    );
     for (let i = 0; i < autoGroups.length; i++) {
       const g = autoGroups[i];
       for (let j = 0; j < g.length; j++) indexed.add(g[j].colIdx);
@@ -542,12 +610,13 @@ export class Database implements EngineContext, Disposable {
       if (m.tbl_name.toLowerCase() !== tableKey) continue;
       if (/\bWHERE\b/i.test(m.sql)) return 'all';
       const match = m.sql.match(
-        /\bON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([\s\S]+)\)\s*;?\s*$/i
+        /\bON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([\s\S]+)\)\s*;?\s*$/i,
       );
       if (!match) return 'all';
       if (!colByLower) {
         colByLower = new Map<string, number>();
-        for (let c = 0; c < cols.length; c++) colByLower.set(cols[c].name.toLowerCase(), cols[c].cid);
+        for (let c = 0; c < cols.length; c++)
+          colByLower.set(cols[c].name.toLowerCase(), cols[c].cid);
       }
       const items = splitTopLevelCommas(match[1]);
       for (let k = 0; k < items.length; k++) {
@@ -563,7 +632,10 @@ export class Database implements EngineContext, Disposable {
     return indexed;
   }
 
-  private invalidateSecondaryIndexes(key: string, modifiedColIndices?: Set<number>): void {
+  private invalidateSecondaryIndexes(
+    key: string,
+    modifiedColIndices?: Set<number>,
+  ): void {
     if (!modifiedColIndices) {
       this.secondaryIndexCache.delete(key);
       return;
@@ -595,7 +667,7 @@ export class Database implements EngineContext, Disposable {
   markTableRowsPatched(
     tableName: string,
     rowIndices: number[],
-    modifiedColIndices: Set<number>
+    modifiedColIndices: Set<number>,
   ): void {
     const key = tableName.toLowerCase();
     this.dirtyTables.add(key);
@@ -605,7 +677,9 @@ export class Database implements EngineContext, Disposable {
 
     if (this.fullRebuildTables.has(key)) return;
 
-    const master = this.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+    const master = this.masterRows.find(
+      (r) => r.type === 'table' && r.name.toLowerCase() === key,
+    );
     if (!master || master.rootpage < 2 || !master.sql) {
       this.fullRebuildTables.add(key);
       this.patchedTableRows.delete(key);
@@ -615,7 +689,12 @@ export class Database implements EngineContext, Disposable {
 
     const cols = this.getTableColumns(master.name);
     const effectiveAlias = this.getEffectiveRowidAliasIndex(cols, master.sql);
-    const indexedCols = this.getIndexedColumnsForTable(key, master.sql, cols, effectiveAlias);
+    const indexedCols = this.getIndexedColumnsForTable(
+      key,
+      master.sql,
+      cols,
+      effectiveAlias,
+    );
     if (indexedCols === 'all') {
       this.fullRebuildTables.add(key);
       this.patchedTableRows.delete(key);
@@ -686,7 +765,11 @@ export class Database implements EngineContext, Disposable {
   private execSingleWithContext(sql: string, isWrite: boolean): QueryResult {
     this.assertNotBusy();
     if (isWrite && this._readonly) {
-      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+      throw new SQLiteError(
+        'attempt to write a readonly database',
+        8,
+        'SQLITE_READONLY',
+      );
     }
     pushCustomRegistry(this.funcRegistry);
     try {
@@ -709,10 +792,17 @@ export class Database implements EngineContext, Disposable {
     }
   }
 
-  private execAstWithContext(stmt: AstStatement, isWrite: boolean): QueryResult {
+  private execAstWithContext(
+    stmt: AstStatement,
+    isWrite: boolean,
+  ): QueryResult {
     this.assertNotBusy();
     if (isWrite && this._readonly) {
-      throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+      throw new SQLiteError(
+        'attempt to write a readonly database',
+        8,
+        'SQLITE_READONLY',
+      );
     }
     pushCustomRegistry(this.funcRegistry);
     try {
@@ -733,7 +823,9 @@ export class Database implements EngineContext, Disposable {
   // EngineContext Helpers
   // --------------------------------------------------------------------------
 
-  getActiveCte(name: string): { columns: string[]; rows: CellValue[][] } | undefined {
+  getActiveCte(
+    name: string,
+  ): { columns: string[]; rows: CellValue[][] } | undefined {
     const key = name.toLowerCase();
     for (let i = this.cteStack.length - 1; i >= 0; i--) {
       const hit = this.cteStack[i].get(key);
@@ -749,7 +841,7 @@ export class Database implements EngineContext, Disposable {
         if (r.type !== 'index' || r.rootpage <= 0) continue;
         const tblKey = r.tbl_name.toLowerCase();
         const tblMaster = this.masterRows.find(
-          (m) => m.type === 'table' && m.name.toLowerCase() === tblKey
+          (m) => m.type === 'table' && m.name.toLowerCase() === tblKey,
         );
         const leadCol = parseIndexLeadingColumn(r, tblMaster?.sql ?? null);
         if (!leadCol) continue;
@@ -764,7 +856,11 @@ export class Database implements EngineContext, Disposable {
         }
       }
     }
-    return this.tableIndexMap.get(tableName.toLowerCase())?.get(colName.toLowerCase()) ?? null;
+    return (
+      this.tableIndexMap
+        .get(tableName.toLowerCase())
+        ?.get(colName.toLowerCase()) ?? null
+    );
   }
 
   getCachedRowCount(name: string, rootpage: number): number {
@@ -773,7 +869,10 @@ export class Database implements EngineContext, Disposable {
     if (cached) return cached.rows.length;
     const cnt = this.tableRowCountCache.get(key);
     if (cnt !== undefined) return cnt;
-    const computed = rootpage > 0 ? countTableBTreeRows(this.rawBytes, this.header, rootpage) : 0;
+    const computed =
+      rootpage > 0
+        ? countTableBTreeRows(this.rawBytes, this.header, rootpage)
+        : 0;
     this.tableRowCountCache.set(key, computed);
     return computed;
   }
@@ -786,7 +885,9 @@ export class Database implements EngineContext, Disposable {
       return ['type', 'name', 'tbl_name', 'rootpage', 'sql'];
     }
     const master = this.masterRows.find(
-      (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+      (r) =>
+        (r.type === 'table' || r.type === 'view') &&
+        r.name.toLowerCase() === key,
     );
     if (!master) {
       throw new Error(`No such table or view: "${name}"`);
@@ -805,7 +906,7 @@ export class Database implements EngineContext, Disposable {
     const key = name.toLowerCase();
     if (key === 'sqlite_master' || key === 'sqlite_schema') return [];
     const master = this.masterRows.find(
-      (r) => r.type === 'table' && r.name.toLowerCase() === key
+      (r) => r.type === 'table' && r.name.toLowerCase() === key,
     );
     if (!master) return [];
     return this.getTableColumns(master.name).map((c) => c.collation);
@@ -821,9 +922,11 @@ export class Database implements EngineContext, Disposable {
     }
 
     const master = this.masterRows.find(
-      (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+      (r) =>
+        (r.type === 'table' || r.type === 'view') &&
+        r.name.toLowerCase() === key,
     );
-    if (!master || master.type !== 'table' || master.rootpage <= 0) {
+    if (master?.type !== 'table' || master.rootpage <= 0) {
       return this.readTableData(name).rows;
     }
 
@@ -870,24 +973,36 @@ export class Database implements EngineContext, Disposable {
       colCount,
       rowidAliasIdx,
       colMask,
-      maxNeededCol
+      maxNeededCol,
     );
     this.projectedTableCache.set(key, { colMask, rows });
     return rows;
   }
 
-  ensureMutableTable(tableName: string): { master: MasterRow; data: TableData; cols: ColumnInfo[] } {
+  ensureMutableTable(tableName: string): {
+    master: MasterRow;
+    data: TableData;
+    cols: ColumnInfo[];
+  } {
     const key = tableName.toLowerCase();
-    const master = this.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+    const master = this.masterRows.find(
+      (r) => r.type === 'table' && r.name.toLowerCase() === key,
+    );
     if (!master) {
-      throw new Error(`Table "${tableName}" does not exist (views are read-only).`);
+      throw new Error(
+        `Table "${tableName}" does not exist (views are read-only).`,
+      );
     }
     const data = this.readTableData(master.name);
     const cols = this.getTableColumns(master.name);
     return { master, data, cols };
   }
 
-  executeSelect(stmt: SelectStatement, start: number, outerScope?: RowScope): QueryResult {
+  executeSelect(
+    stmt: SelectStatement,
+    start: number,
+    outerScope?: RowScope,
+  ): QueryResult {
     return runSelect(this, stmt, start, outerScope);
   }
 
@@ -896,9 +1011,16 @@ export class Database implements EngineContext, Disposable {
     start: number,
     skipOrderAndLimit: boolean,
     externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
-    outerScope?: RowScope
+    outerScope?: RowScope,
   ): QueryResult {
-    return runSelectCore(this, stmt, start, skipOrderAndLimit, externalKeyFilters, outerScope);
+    return runSelectCore(
+      this,
+      stmt,
+      start,
+      skipOrderAndLimit,
+      externalKeyFilters,
+      outerScope,
+    );
   }
 
   prepareSelectTuples(
@@ -906,7 +1028,7 @@ export class Database implements EngineContext, Disposable {
     execSubquery: SubqueryExecutor,
     externalKeyFilters?: Map<number, ExternalKeyFilter[]>,
     projectedOutputIndices?: Set<number>,
-    outerScope?: RowScope
+    outerScope?: RowScope,
   ): PreparedSelectTuples {
     return planSelectTuples(
       this,
@@ -914,7 +1036,7 @@ export class Database implements EngineContext, Disposable {
       execSubquery,
       externalKeyFilters,
       projectedOutputIndices,
-      outerScope
+      outerScope,
     );
   }
 
@@ -979,16 +1101,53 @@ export class Database implements EngineContext, Disposable {
 
     if (key === 'sqlite_master' || key === 'sqlite_schema') {
       return [
-        { cid: 0, name: 'type', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
-        { cid: 1, name: 'name', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
-        { cid: 2, name: 'tbl_name', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
-        { cid: 3, name: 'rootpage', type: 'INTEGER', notnull: false, dflt_value: null, pk: false },
-        { cid: 4, name: 'sql', type: 'TEXT', notnull: false, dflt_value: null, pk: false },
+        {
+          cid: 0,
+          name: 'type',
+          type: 'TEXT',
+          notnull: false,
+          dflt_value: null,
+          pk: false,
+        },
+        {
+          cid: 1,
+          name: 'name',
+          type: 'TEXT',
+          notnull: false,
+          dflt_value: null,
+          pk: false,
+        },
+        {
+          cid: 2,
+          name: 'tbl_name',
+          type: 'TEXT',
+          notnull: false,
+          dflt_value: null,
+          pk: false,
+        },
+        {
+          cid: 3,
+          name: 'rootpage',
+          type: 'INTEGER',
+          notnull: false,
+          dflt_value: null,
+          pk: false,
+        },
+        {
+          cid: 4,
+          name: 'sql',
+          type: 'TEXT',
+          notnull: false,
+          dflt_value: null,
+          pk: false,
+        },
       ];
     }
 
     const master = this.masterRows.find(
-      (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+      (r) =>
+        (r.type === 'table' || r.type === 'view') &&
+        r.name.toLowerCase() === key,
     );
     if (!master) return [];
 
@@ -1007,7 +1166,7 @@ export class Database implements EngineContext, Disposable {
     name: string,
     offset: number,
     limit: number,
-    needTotalRows = true
+    needTotalRows = true,
   ): FastPageResult | null {
     return fastReadTablePage(this, name, offset, limit, needTotalRows);
   }
@@ -1016,7 +1175,7 @@ export class Database implements EngineContext, Disposable {
     name: string,
     searchTerm: string,
     offset: number,
-    limit: number
+    limit: number,
   ): FastPageResult | null {
     return fastSearchTablePage(this, name, searchTerm, offset, limit);
   }
@@ -1028,7 +1187,7 @@ export class Database implements EngineContext, Disposable {
     offset: number,
     limit: number,
     searchTerm?: string,
-    allowIndexOrder = false
+    allowIndexOrder = false,
   ): FastPageResult | null {
     return fastSortTablePage(
       this,
@@ -1038,7 +1197,7 @@ export class Database implements EngineContext, Disposable {
       offset,
       limit,
       searchTerm,
-      allowIndexOrder
+      allowIndexOrder,
     );
   }
 
@@ -1050,12 +1209,20 @@ export class Database implements EngineContext, Disposable {
     if (key === 'sqlite_master' || key === 'sqlite_schema') {
       return {
         columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'],
-        rows: this.masterRows.map((r) => [r.type, r.name, r.tbl_name, r.rootpage, r.sql]),
+        rows: this.masterRows.map((r) => [
+          r.type,
+          r.name,
+          r.tbl_name,
+          r.rootpage,
+          r.sql,
+        ]),
       };
     }
 
     const master = this.masterRows.find(
-      (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+      (r) =>
+        (r.type === 'table' || r.type === 'view') &&
+        r.name.toLowerCase() === key,
     );
     if (!master) {
       throw new Error(`No such table or view: "${name}"`);
@@ -1087,7 +1254,9 @@ export class Database implements EngineContext, Disposable {
       ? this.getEffectiveRowidAliasIndex(colInfos, master.sql)
       : rowidAliasIdx;
     const rowidTracker: RowidTracker | undefined =
-      master.rootpage > 0 && effectiveAlias < 0 ? { contiguous: true, rowids: null } : undefined;
+      master.rootpage > 0 && effectiveAlias < 0
+        ? { contiguous: true, rowids: null }
+        : undefined;
     const rows: CellValue[][] =
       master.rootpage > 0
         ? readTableRowsDirect(
@@ -1098,20 +1267,20 @@ export class Database implements EngineContext, Disposable {
             rowidAliasIdx,
             undefined,
             undefined,
-            rowidTracker
+            rowidTracker,
           )
         : [];
     if (rowidTracker) {
       this.tableBinaryRowids.set(
         key,
-        rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!
+        rowidTracker.contiguous ? 'contiguous' : rowidTracker.rowids!,
       );
     }
 
     const colNames =
       colInfos.length > 0
         ? colInfos.map((c) => c.name)
-        : rows[0]?.map((_, i) => `col_${i + 1}`) ?? [];
+        : (rows[0]?.map((_, i) => `col_${i + 1}`) ?? []);
 
     const tableData: TableData = { columns: colNames, rows };
     this.tableCache.set(key, tableData);
@@ -1123,7 +1292,12 @@ export class Database implements EngineContext, Disposable {
   // Direct UI Mutation Helpers
   // --------------------------------------------------------------------------
 
-  updateCell(tableName: string, rowIndex: number, colIndex: number, newValue: CellValue): void {
+  updateCell(
+    tableName: string,
+    rowIndex: number,
+    colIndex: number,
+    newValue: CellValue,
+  ): void {
     const { data } = this.ensureMutableTable(tableName);
     if (rowIndex < 0 || rowIndex >= data.rows.length) {
       throw new Error(`Row index ${rowIndex} out of range.`);
@@ -1148,7 +1322,10 @@ export class Database implements EngineContext, Disposable {
       return parseDefaultLiteral(col.dflt_value);
     });
 
-    if (rowidIdx >= 0 && (row[rowidIdx] === null || row[rowidIdx] === undefined)) {
+    if (
+      rowidIdx >= 0 &&
+      (row[rowidIdx] === null || row[rowidIdx] === undefined)
+    ) {
       let maxId = 0;
       for (const existing of data.rows) {
         const v = existing[rowidIdx];
@@ -1207,7 +1384,8 @@ export class Database implements EngineContext, Disposable {
     for (const part of rawParts) {
       const start = performance.now();
       const c0 = part.charCodeAt(0);
-      let stmt: AstStatement | null = c0 === 73 || c0 === 105 ? tryParseFastLiteralInsert(part) : null;
+      let stmt: AstStatement | null =
+        c0 === 73 || c0 === 105 ? tryParseFastLiteralInsert(part) : null;
       if (!stmt) {
         const tokens = tokenize(part);
         const parser = new SqlParser(tokens, part);
@@ -1234,19 +1412,44 @@ export class Database implements EngineContext, Disposable {
         return executeDelete(this, stmt, start);
       case 'begin':
         beginTransaction(this);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'commit':
         commitTransaction(this);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'rollback':
         rollbackTransaction(this, stmt.savepoint);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'savepoint':
         createSavepoint(this, stmt.name);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'release':
         releaseSavepoint(this, stmt.name);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'createTable':
         return executeCreateTable(this, stmt, start);
       case 'dropTable':
@@ -1257,35 +1460,85 @@ export class Database implements EngineContext, Disposable {
         return executeDropView(this, stmt, start);
       case 'alterAddColumn':
         addColumnFromSql(this, stmt.table, stmt.columnDefSql);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'alterRenameTable':
         ddlRenameTable(this, stmt.table, stmt.newName);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'alterRenameColumn':
         ddlRenameColumn(this, stmt.table, stmt.oldCol, stmt.newCol);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'alterDropColumn':
         ddlDropColumn(this, stmt.table, stmt.column);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'createIndex':
         executeCreateIndex(this, stmt);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'dropIndex':
         executeDropIndex(this, stmt);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'createTrigger':
         executeCreateTrigger(this, stmt);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'dropTrigger':
         executeDropTrigger(this, stmt);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'vacuum':
         this.exportBytes(true);
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
       case 'reindex':
       case 'analyze':
         this.tableIndexMap = null;
-        return { columns: [], values: [], executionTimeMs: performance.now() - start, rowsAffected: 0 };
+        return {
+          columns: [],
+          values: [],
+          executionTimeMs: performance.now() - start,
+          rowsAffected: 0,
+        };
     }
   }
 
@@ -1319,7 +1572,10 @@ export class Database implements EngineContext, Disposable {
     this._onDelete = hook ?? null;
   }
 
-  run<ParamsType extends SQLQueryBindings[]>(sql: string, ...bindings: ParamsType): Changes {
+  run<ParamsType extends SQLQueryBindings[]>(
+    sql: string,
+    ...bindings: ParamsType
+  ): Changes {
     this.assertOpen();
     const parts = splitSqlStatements(sql);
     let totalChanges = 0;
@@ -1345,7 +1601,11 @@ export class Database implements EngineContext, Disposable {
           }
         }
         if (this._readonly && isWriteSqlStatement(partSql)) {
-          throw new SQLiteError('attempt to write a readonly database', 8, 'SQLITE_READONLY');
+          throw new SQLiteError(
+            'attempt to write a readonly database',
+            8,
+            'SQLITE_READONLY',
+          );
         }
         const results = this.execRaw(partSql);
         for (let r = 0; r < results.length; r++) {
@@ -1362,33 +1622,53 @@ export class Database implements EngineContext, Disposable {
     }
 
     const rawRowid = this.lastInsertRowid;
-    const lastInsertRowid = this._safeIntegers ? BigInt(Math.trunc(rawRowid)) : rawRowid;
+    const lastInsertRowid = this._safeIntegers
+      ? BigInt(Math.trunc(rawRowid))
+      : rawRowid;
     return { changes: totalChanges, lastInsertRowid };
   }
 
-  exec<ParamsType extends SQLQueryBindings[]>(sql: string, ...bindings: ParamsType): Changes {
+  exec<ParamsType extends SQLQueryBindings[]>(
+    sql: string,
+    ...bindings: ParamsType
+  ): Changes {
     return this.run(sql, ...bindings);
   }
 
-  prepare<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
+  prepare<
+    ReturnType = unknown,
+    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+  >(
     sql: string,
-    params?: ParamsType
-  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+    params?: ParamsType,
+  ): Statement<
+    ReturnType,
+    ParamsType extends any[] ? ParamsType : [ParamsType]
+  > {
     this.assertOpen();
     const initialParams =
-      params === undefined ? undefined : Array.isArray(params) ? [params] : [params];
-    const stmt = new Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]>(
-      this.stmtHost,
-      sql,
-      initialParams
-    );
+      params === undefined
+        ? undefined
+        : Array.isArray(params)
+          ? [params]
+          : [params];
+    const stmt = new Statement<
+      ReturnType,
+      ParamsType extends any[] ? ParamsType : [ParamsType]
+    >(this.stmtHost, sql, initialParams);
     this.openStatements.add(stmt);
     return stmt;
   }
 
-  query<ReturnType = unknown, ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[]>(
-    sql: string
-  ): Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]> {
+  query<
+    ReturnType = unknown,
+    ParamsType extends SQLQueryBindings | SQLQueryBindings[] = any[],
+  >(
+    sql: string,
+  ): Statement<
+    ReturnType,
+    ParamsType extends any[] ? ParamsType : [ParamsType]
+  > {
     this.assertOpen();
     const cached = this.queryCache.get(sql);
     if (cached && !cached.isFinalized) {
@@ -1400,10 +1680,10 @@ export class Database implements EngineContext, Disposable {
       >;
     }
 
-    const stmt = new Statement<ReturnType, ParamsType extends any[] ? ParamsType : [ParamsType]>(
-      this.stmtHost,
-      sql
-    );
+    const stmt = new Statement<
+      ReturnType,
+      ParamsType extends any[] ? ParamsType : [ParamsType]
+    >(this.stmtHost, sql);
 
     const maxCache = Math.max(0, Database.MAX_QUERY_CACHE_SIZE);
     if (maxCache > 0 && sql.length <= MAX_CACHED_SQL_BYTES) {
@@ -1429,7 +1709,7 @@ export class Database implements EngineContext, Disposable {
   }
 
   transaction<A extends any[], T>(
-    insideTransaction: (...args: A) => T
+    insideTransaction: (...args: A) => T,
   ): {
     (...args: A): T;
     deferred: (...args: A) => T;
@@ -1516,11 +1796,15 @@ export class Database implements EngineContext, Disposable {
   }
 
   function(name: string, fn: (...args: any[]) => SQLFunctionResult): this;
-  function(name: string, options: FunctionOptions, fn: (...args: any[]) => SQLFunctionResult): this;
+  function(
+    name: string,
+    options: FunctionOptions,
+    fn: (...args: any[]) => SQLFunctionResult,
+  ): this;
   function(
     name: string,
     optionsOrFn: FunctionOptions | ((...args: any[]) => SQLFunctionResult),
-    maybeFn?: (...args: any[]) => SQLFunctionResult
+    maybeFn?: (...args: any[]) => SQLFunctionResult,
   ): this {
     this.assertOpen();
     let opts: FunctionOptions;
@@ -1581,11 +1865,15 @@ export class Database implements EngineContext, Disposable {
   }
 
   fileControl(op: number, arg?: ArrayBufferView | number | null): number;
-  fileControl(zDbName: string, op: number, arg?: ArrayBufferView | number | null): number;
+  fileControl(
+    zDbName: string,
+    op: number,
+    arg?: ArrayBufferView | number | null,
+  ): number;
   fileControl(
     _zDbNameOrOp: string | number,
     _opOrArg?: number | ArrayBufferView | null,
-    _arg?: ArrayBufferView | number | null
+    _arg?: ArrayBufferView | number | null,
   ): number {
     this.assertOpen();
     return 12;
@@ -1596,7 +1884,7 @@ export class Database implements EngineContext, Disposable {
     throw new SQLiteError(
       `SQLite extensions are not supported in pure-JS runtime (attempted to load "${extension}")`,
       1,
-      'SQLITE_ERROR'
+      'SQLITE_ERROR',
     );
   }
 
@@ -1604,7 +1892,10 @@ export class Database implements EngineContext, Disposable {
   // Serialization & Incremental Export
   // --------------------------------------------------------------------------
 
-  private buildTablePatchSpec(key: string, master: MasterRow): TablePatchSpec | null {
+  private buildTablePatchSpec(
+    key: string,
+    master: MasterRow,
+  ): TablePatchSpec | null {
     if (master.rootpage < 2 || !master.sql) return null;
     if (this.fullRebuildTables.has(key)) return null;
     const patchedIndices = this.patchedTableRows.get(key);
@@ -1614,7 +1905,8 @@ export class Database implements EngineContext, Disposable {
 
     const cols = this.getTableColumns(master.name);
     const effectiveAlias = this.getEffectiveRowidAliasIndex(cols, master.sql);
-    const binaryRowids = effectiveAlias < 0 ? this.tableBinaryRowids.get(key) : undefined;
+    const binaryRowids =
+      effectiveAlias < 0 ? this.tableBinaryRowids.get(key) : undefined;
     if (effectiveAlias < 0 && !binaryRowids) return null;
 
     const patchRows: { rowid: number; values: CellValue[] }[] = [];
@@ -1646,7 +1938,7 @@ export class Database implements EngineContext, Disposable {
   exportDelta(
     forceFullRebuildOrOptions:
       | boolean
-      | { forceFullRebuild?: boolean; mutateInPlace?: boolean } = false
+      | { forceFullRebuild?: boolean; mutateInPlace?: boolean } = false,
   ): {
     kind: 'clean' | 'pages' | 'full';
     bytes: Uint8Array;
@@ -1658,12 +1950,17 @@ export class Database implements EngineContext, Disposable {
         ? forceFullRebuildOrOptions
         : Boolean(forceFullRebuildOrOptions.forceFullRebuild);
     const mutateInPlace =
-      typeof forceFullRebuildOrOptions === 'object' && forceFullRebuildOrOptions !== null
+      typeof forceFullRebuildOrOptions === 'object' &&
+      forceFullRebuildOrOptions !== null
         ? Boolean(forceFullRebuildOrOptions.mutateInPlace)
         : false;
 
     if (!this.isDirty && !forceFullRebuild) {
-      return { kind: 'clean', bytes: this.rawBytes, totalBytes: this.rawBytes.byteLength };
+      return {
+        kind: 'clean',
+        bytes: this.rawBytes,
+        totalBytes: this.rawBytes.byteLength,
+      };
     }
 
     const canReuseBinaryPages =
@@ -1672,7 +1969,11 @@ export class Database implements EngineContext, Disposable {
       this.header.reservedSpace === 0 &&
       this.header.textEncoding === 'UTF-8';
 
-    if (canReuseBinaryPages && !this.schemaDirty && this.dirtyTables.size === 0) {
+    if (
+      canReuseBinaryPages &&
+      !this.schemaDirty &&
+      this.dirtyTables.size === 0
+    ) {
       const out = mutateInPlace ? this.rawBytes : this.rawBytes.slice();
       const hv = new DataView(out.buffer, out.byteOffset, 100);
       const nextCounter = (hv.getUint32(24, false) + 1) >>> 0;
@@ -1701,7 +2002,7 @@ export class Database implements EngineContext, Disposable {
       let allPatchable = true;
       for (const dirtyKey of this.dirtyTables) {
         const master = this.masterRows.find(
-          (r) => r.type === 'table' && r.name.toLowerCase() === dirtyKey
+          (r) => r.type === 'table' && r.name.toLowerCase() === dirtyKey,
         );
         const spec = master ? this.buildTablePatchSpec(dirtyKey, master) : null;
         if (!spec) {
@@ -1716,7 +2017,7 @@ export class Database implements EngineContext, Disposable {
           patchSpecs,
           this.userVersion,
           this.applicationId,
-          mutateInPlace
+          mutateInPlace,
         );
         if (patched !== null) {
           this.rawBytes = patched.bytes;
@@ -1764,7 +2065,9 @@ export class Database implements EngineContext, Disposable {
         existingSeqMap = new Map<string, number>();
         const seqMaster = this.masterRows.find(
           (r) =>
-            r.type === 'table' && r.name.toLowerCase() === 'sqlite_sequence' && r.rootpage >= 2
+            r.type === 'table' &&
+            r.name.toLowerCase() === 'sqlite_sequence' &&
+            r.rootpage >= 2,
         );
         if (seqMaster) {
           const seqRows = readTableRowsDirect(
@@ -1772,7 +2075,7 @@ export class Database implements EngineContext, Disposable {
             this.header,
             seqMaster.rootpage,
             2,
-            -1
+            -1,
           );
           for (let i = 0; i < seqRows.length; i++) {
             const nm = seqRows[i][0];
@@ -1787,12 +2090,20 @@ export class Database implements EngineContext, Disposable {
     };
 
     const collectIndexEntries = (
-      key: string
+      key: string,
     ): { name: string; rootPage: number; sql: string | null }[] => {
-      const indexEntries: { name: string; rootPage: number; sql: string | null }[] = [];
+      const indexEntries: {
+        name: string;
+        rootPage: number;
+        sql: string | null;
+      }[] = [];
       for (let i = 0; i < this.masterRows.length; i++) {
         const m = this.masterRows[i];
-        if (m.type === 'index' && m.rootpage >= 2 && m.tbl_name.toLowerCase() === key) {
+        if (
+          m.type === 'index' &&
+          m.rootpage >= 2 &&
+          m.tbl_name.toLowerCase() === key
+        ) {
           indexEntries.push({ name: m.name, rootPage: m.rootpage, sql: m.sql });
         }
       }
@@ -1814,22 +2125,33 @@ export class Database implements EngineContext, Disposable {
       return false;
     };
 
-    const collectUserIndexes = (key: string): { name: string; sql: string }[] => {
+    const collectUserIndexes = (
+      key: string,
+    ): { name: string; sql: string }[] => {
       const result: { name: string; sql: string }[] = [];
       for (let i = 0; i < this.masterRows.length; i++) {
         const m = this.masterRows[i];
-        if (m.type === 'index' && m.sql !== null && m.tbl_name.toLowerCase() === key) {
+        if (
+          m.type === 'index' &&
+          m.sql !== null &&
+          m.tbl_name.toLowerCase() === key
+        ) {
           result.push({ name: m.name, sql: m.sql });
         }
       }
       return result;
     };
 
-    const resolveAutoIncSeq = (key: string, row: MasterRow): number | undefined => {
+    const resolveAutoIncSeq = (
+      key: string,
+      row: MasterRow,
+    ): number | undefined => {
       if (!row.sql || !/\bAUTOINCREMENT\b/i.test(row.sql)) return undefined;
       const tracked = this.autoIncSeq.get(key) ?? 0;
       const fromSeqTable = getExistingSeq(row.name);
-      const extreme = findTableRowidExtreme(this.rawBytes, this.header, row.rootpage, true) ?? 0;
+      const extreme =
+        findTableRowidExtreme(this.rawBytes, this.header, row.rootpage, true) ??
+        0;
       const seqVal = Math.max(tracked, fromSeqTable, extreme);
       return seqVal > 0 ? seqVal : undefined;
     };
@@ -1910,13 +2232,17 @@ export class Database implements EngineContext, Disposable {
     if (rebuiltTableKeys.size > 0) {
       this.masterRows = this.masterRows.filter(
         (r) =>
-          !(r.type === 'index' && r.sql === null && rebuiltTableKeys.has(r.tbl_name.toLowerCase()))
+          !(
+            r.type === 'index' &&
+            r.sql === null &&
+            rebuiltTableKeys.has(r.tbl_name.toLowerCase())
+          ),
       );
       for (const key of rebuiltTableKeys) {
         const master = this.masterRows.find(
-          (r) => r.type === 'table' && r.name.toLowerCase() === key
+          (r) => r.type === 'table' && r.name.toLowerCase() === key,
         );
-        if (master && master.sql) {
+        if (master?.sql) {
           const cols = this.getTableColumns(master.name);
           if (this.getEffectiveRowidAliasIndex(cols, master.sql) < 0) {
             this.tableBinaryRowids.set(key, 'contiguous');

@@ -106,7 +106,7 @@ describe('SQL extended scalar, math, string, date/time, and aggregate functions'
       FROM ext_fn_data
       ORDER BY id;
     `,
-      { floatTolerance: 1e-9 }
+      { floatTolerance: 1e-9 },
     );
   });
 
@@ -127,7 +127,7 @@ describe('SQL extended scalar, math, string, date/time, and aggregate functions'
       FROM ext_fn_data
       ORDER BY id;
     `,
-      { floatTolerance: 1e-6 }
+      { floatTolerance: 1e-6 },
     );
 
     const kwVals = dual.custom

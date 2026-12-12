@@ -18,7 +18,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
       assertQueryMatches(
         `WITH eng AS (SELECT id, name, salary FROM emp WHERE dept = 'Eng'),
               high_eng AS (SELECT name, salary FROM eng WHERE salary >= 120)
-         SELECT name, salary FROM high_eng ORDER BY salary DESC`
+         SELECT name, salary FROM high_eng ORDER BY salary DESC`,
       );
 
       // CTE with explicit column list
@@ -26,7 +26,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
         `WITH summary(d, total_sal) AS (
            SELECT dept, SUM(salary) FROM emp GROUP BY dept
          )
-         SELECT d, total_sal FROM summary ORDER BY total_sal DESC`
+         SELECT d, total_sal FROM summary ORDER BY total_sal DESC`,
       );
 
       // Recursive CTE: number sequence
@@ -36,7 +36,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
            UNION ALL
            SELECT x + 1 FROM cnt WHERE x < 5
          )
-         SELECT x FROM cnt`
+         SELECT x FROM cnt`,
       );
 
       // Recursive CTE: org hierarchy with UNION ALL
@@ -48,7 +48,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
            FROM emp e
            JOIN tree t ON e.manager_id = t.id
          )
-         SELECT id, name, lvl FROM tree ORDER BY lvl, id`
+         SELECT id, name, lvl FROM tree ORDER BY lvl, id`,
       );
     } finally {
       close();
@@ -68,7 +68,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
         `SELECT sub.cust_id, sub.tot
          FROM (SELECT cust_id, SUM(amount) AS tot FROM orders GROUP BY cust_id) AS sub
          WHERE sub.tot > 40
-         ORDER BY sub.cust_id`
+         ORDER BY sub.cust_id`,
       );
 
       assertQueryMatches(
@@ -76,7 +76,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
          FROM customers c
          LEFT JOIN (SELECT cust_id, SUM(amount) AS tot FROM orders GROUP BY cust_id) s
            ON c.id = s.cust_id
-         ORDER BY c.id`
+         ORDER BY c.id`,
       );
     } finally {
       close();
@@ -93,21 +93,29 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
 
     try {
       // CROSS JOIN & comma join
-      assertQueryMatches(`SELECT t1.id, t2.id AS id2 FROM t1 CROSS JOIN t2 ORDER BY t1.id, t2.id`);
-      assertQueryMatches(`SELECT t1.id, t2.id AS id2 FROM t1, t2 WHERE t1.id < t2.id ORDER BY t1.id, t2.id`);
+      assertQueryMatches(
+        `SELECT t1.id, t2.id AS id2 FROM t1 CROSS JOIN t2 ORDER BY t1.id, t2.id`,
+      );
+      assertQueryMatches(
+        `SELECT t1.id, t2.id AS id2 FROM t1, t2 WHERE t1.id < t2.id ORDER BY t1.id, t2.id`,
+      );
 
       // RIGHT JOIN and FULL OUTER JOIN
-      assertQueryMatches(`SELECT t1.id AS id1, t1.a, t2.id AS id2, t2.b FROM t1 RIGHT JOIN t2 ON t1.id = t2.id ORDER BY t2.id`);
+      assertQueryMatches(
+        `SELECT t1.id AS id1, t1.a, t2.id AS id2, t2.b FROM t1 RIGHT JOIN t2 ON t1.id = t2.id ORDER BY t2.id`,
+      );
       assertQueryMatches(
         `SELECT t1.id AS id1, t1.a, t2.id AS id2, t2.b
          FROM t1 FULL OUTER JOIN t2 ON t1.id = t2.id
-         ORDER BY COALESCE(t1.id, t2.id)`
+         ORDER BY COALESCE(t1.id, t2.id)`,
       );
 
       // JOIN ... USING and NATURAL JOIN (including SELECT * column coalescing)
       assertQueryMatches(`SELECT * FROM t1 JOIN t2 USING (id) ORDER BY id`);
       assertQueryMatches(`SELECT * FROM t1 NATURAL JOIN t2 ORDER BY id`);
-      assertQueryMatches(`SELECT * FROM t1 LEFT JOIN t2 USING (id) ORDER BY id`);
+      assertQueryMatches(
+        `SELECT * FROM t1 LEFT JOIN t2 USING (id) ORDER BY id`,
+      );
     } finally {
       close();
     }
@@ -122,11 +130,17 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
     `);
 
     try {
-      assertQueryMatches(`SELECT v FROM a INTERSECT SELECT v FROM b ORDER BY v`);
+      assertQueryMatches(
+        `SELECT v FROM a INTERSECT SELECT v FROM b ORDER BY v`,
+      );
       assertQueryMatches(`SELECT v FROM a EXCEPT SELECT v FROM b ORDER BY v`);
       assertQueryMatches(`VALUES (1, 'one'), (2, 'two'), (3, 'three')`);
-      assertQueryMatches(`SELECT column1 AS num, column2 AS lbl FROM (VALUES (10, 'a'), (20, 'b')) ORDER BY num DESC`);
-      assertQueryMatches(`WITH v(num, lbl) AS (VALUES (10, 'a'), (20, 'b')) SELECT * FROM v ORDER BY num DESC`);
+      assertQueryMatches(
+        `SELECT column1 AS num, column2 AS lbl FROM (VALUES (10, 'a'), (20, 'b')) ORDER BY num DESC`,
+      );
+      assertQueryMatches(
+        `WITH v(num, lbl) AS (VALUES (10, 'a'), (20, 'b')) SELECT * FROM v ORDER BY num DESC`,
+      );
     } finally {
       close();
     }
@@ -153,7 +167,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
                 DENSE_RANK() OVER (PARTITION BY dept ORDER BY amt DESC) AS drnk,
                 NTILE(2) OVER (PARTITION BY dept ORDER BY id) AS tile
          FROM sales
-         ORDER BY id`
+         ORDER BY id`,
       );
 
       // LAG, LEAD, FIRST_VALUE, LAST_VALUE, NTH_VALUE
@@ -165,7 +179,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
                 LAST_VALUE(emp) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_emp,
                 NTH_VALUE(emp, 2) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS second_emp
          FROM sales
-         ORDER BY id`
+         ORDER BY id`,
       );
 
       // Running sum & sliding window frame + named WINDOW
@@ -176,7 +190,7 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
                 COUNT(*) OVER (PARTITION BY dept) AS dept_cnt
          FROM sales
          WINDOW w AS (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-         ORDER BY id`
+         ORDER BY id`,
       );
     } finally {
       close();
@@ -202,14 +216,14 @@ describe('SQL advanced SELECT: CTEs, derived tables, joins, set ops, VALUES, win
                 COALESCE(SUM(amt) FILTER (WHERE kind = 'credit'), 0) AS credit_sum
          FROM tx
          GROUP BY cat
-         ORDER BY cat`
+         ORDER BY cat`,
       );
 
       // Un-grouped FILTER
       assertQueryMatches(
         `SELECT COUNT(*) FILTER (WHERE amt >= 20) AS big_cnt,
                 SUM(amt) FILTER (WHERE cat = 'Food') AS food_sum
-         FROM tx`
+         FROM tx`,
       );
     } finally {
       close();

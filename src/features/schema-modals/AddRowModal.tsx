@@ -1,5 +1,5 @@
-import { memo, useCallback, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { memo, useCallback, useState } from 'react';
 import type { ColumnInfo } from '../../lib/sqlite/core/types';
 import { coerceInsertFieldValue } from '../../services/cellCodec';
 import { insertRowInDb } from '../../stores/dbStore';
@@ -33,7 +33,9 @@ const AddRowField = memo(function AddRowField({
           className="flex items-center gap-1.5 text-xs font-medium text-text"
         >
           <code>{col.name}</code>{' '}
-          <span className="font-mono text-[11px] text-text-muted">{col.type || 'ANY'}</span>
+          <span className="font-mono text-[11px] text-text-muted">
+            {col.type || 'ANY'}
+          </span>
           {col.pk && (
             <span className="rounded bg-warning-bg px-1.5 py-0.5 text-[11px] font-semibold leading-none text-warning">
               PK
@@ -95,11 +97,11 @@ export const AddRowModal = memo(function AddRowModal({
         return trimmed;
       }
       return '';
-    })
+    }),
   );
 
   const [nullFlags, setNullFlags] = useState<boolean[]>(() =>
-    columns.map((c) => c.pk && c.type.toUpperCase() === 'INTEGER')
+    columns.map((c) => c.pk && c.type.toUpperCase() === 'INTEGER'),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +120,7 @@ export const AddRowModal = memo(function AddRowModal({
     setError(null);
     try {
       const values = columns.map((col, idx) =>
-        coerceInsertFieldValue(fieldValues[idx], nullFlags[idx], col)
+        coerceInsertFieldValue(fieldValues[idx], nullFlags[idx], col),
       );
       await insertRowInDb({ tableName, columns, values });
       onClose();
@@ -138,7 +140,10 @@ export const AddRowModal = memo(function AddRowModal({
       size="lg"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-3 overflow-y-auto p-3.5"
+      >
         <div className="flex max-h-[55vh] flex-col gap-2.5 overflow-y-auto pr-1">
           {columns.map((col, idx) => (
             <AddRowField
@@ -154,14 +159,24 @@ export const AddRowModal = memo(function AddRowModal({
         </div>
 
         {error && (
-          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">{error}</div>
+          <div className="rounded-md bg-danger-bg px-2.5 py-2 text-xs text-danger">
+            {error}
+          </div>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={onClose}
+          >
             Cancel
           </button>
-          <button type="submit" className="btn-primary btn-sm" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn-primary btn-sm"
+            disabled={submitting}
+          >
             <Plus size={14} />
             {submitting ? 'Inserting...' : 'Insert Row'}
           </button>

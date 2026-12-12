@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from '../src/lib/sqlite/node';
 import { loadPublicDbBytes } from './helpers';
 
@@ -30,8 +30,12 @@ describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
   });
 
   function assertSqlMatches(sql: string) {
-    const customRows = normalizeParityRows(memCustom.query(sql).values() as unknown[][]);
-    const nativeRows = normalizeParityRows(memNative.query(sql).values() as unknown[][]);
+    const customRows = normalizeParityRows(
+      memCustom.query(sql).values() as unknown[][],
+    );
+    const nativeRows = normalizeParityRows(
+      memNative.query(sql).values() as unknown[][],
+    );
     expect(customRows).toEqual(nativeRows);
   }
 
@@ -125,7 +129,9 @@ describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
     test('table-less SELECT with WHERE 0 returns 0 rows and aggregates return SQLite defaults', () => {
       assertSqlMatches(`SELECT 1 AS v WHERE 0`);
       assertSqlMatches(`SELECT 1 AS v WHERE 1`);
-      assertSqlMatches(`SELECT SUM(v), AVG(v), TOTAL(v), MIN(v), MAX(v), COUNT(v), COUNT(*) FROM (SELECT 1 AS v WHERE 0)`);
+      assertSqlMatches(
+        `SELECT SUM(v), AVG(v), TOTAL(v), MIN(v), MAX(v), COUNT(v), COUNT(*) FROM (SELECT 1 AS v WHERE 0)`,
+      );
     });
 
     test('SUM, AVG, TOTAL coerce non-numeric text to 0 across ungrouped, GROUP BY, and window paths', () => {
@@ -172,8 +178,12 @@ describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
       memCustom.exec(setup);
       memNative.exec(setup);
 
-      assertSqlMatches(`SELECT SUM(val), AVG(val), TOTAL(val), COUNT(val), COUNT(*) FROM agg_t`);
-      assertSqlMatches(`SELECT grp, SUM(val), AVG(val), COUNT(val) FROM agg_t GROUP BY grp ORDER BY grp`);
+      assertSqlMatches(
+        `SELECT SUM(val), AVG(val), TOTAL(val), COUNT(val), COUNT(*) FROM agg_t`,
+      );
+      assertSqlMatches(
+        `SELECT grp, SUM(val), AVG(val), COUNT(val) FROM agg_t GROUP BY grp ORDER BY grp`,
+      );
     });
   });
 
@@ -194,27 +204,43 @@ describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
     ]);
 
     test('all 17 Northwind views match bun:sqlite', () => {
-      const views = (nwNative
-        .query(`SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name`)
-        .values() as [string][]).map(([name]) => name);
+      const views = (
+        nwNative
+          .query(
+            `SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name`,
+          )
+          .values() as [string][]
+      ).map(([name]) => name);
 
       expect(views.length).toBe(17);
 
       for (const viewName of views) {
         if (unorderedGroupViews.has(viewName)) {
-          const nativeAll = normalizeParityRows(nwNative.query(`SELECT * FROM "${viewName}"`).values() as unknown[][])
+          const nativeAll = normalizeParityRows(
+            nwNative
+              .query(`SELECT * FROM "${viewName}"`)
+              .values() as unknown[][],
+          )
             .map((r) => JSON.stringify(r))
             .sort();
-          const customAll = normalizeParityRows(nwCustom.query(`SELECT * FROM "${viewName}"`).values() as unknown[][])
+          const customAll = normalizeParityRows(
+            nwCustom
+              .query(`SELECT * FROM "${viewName}"`)
+              .values() as unknown[][],
+          )
             .map((r) => JSON.stringify(r))
             .sort();
           expect(customAll).toEqual(nativeAll);
         } else {
           const nativeRows = normalizeParityRows(
-            nwNative.query(`SELECT * FROM "${viewName}" LIMIT 20`).values() as unknown[][]
+            nwNative
+              .query(`SELECT * FROM "${viewName}" LIMIT 20`)
+              .values() as unknown[][],
           );
           const customRows = normalizeParityRows(
-            nwCustom.query(`SELECT * FROM "${viewName}" LIMIT 20`).values() as unknown[][]
+            nwCustom
+              .query(`SELECT * FROM "${viewName}" LIMIT 20`)
+              .values() as unknown[][],
           );
           expect(customRows).toEqual(nativeRows);
         }
@@ -222,7 +248,9 @@ describe('SQLite3 differential parity suite (Database vs bun:sqlite)', () => {
     });
 
     test('Invoices view returns valid Salesperson names (no NaN or 0)', () => {
-      const vals = nwCustom.query(`SELECT Salesperson FROM Invoices LIMIT 10`).values();
+      const vals = nwCustom
+        .query(`SELECT Salesperson FROM Invoices LIMIT 10`)
+        .values();
       expect(vals.length).toBe(10);
       for (const [salesperson] of vals) {
         expect(typeof salesperson).toBe('string');

@@ -35,15 +35,23 @@ describe('SQL SELECT clauses, sorting, pagination, and compound queries', () => 
 
   test('SELECT *, table.*, column aliases, and expressions', () => {
     dual.assertQueryMatches(`SELECT * FROM products ORDER BY id;`);
-    dual.assertQueryMatches(`SELECT p.id, p.name AS product_name, p.price * 2 AS double_price FROM products p ORDER BY p.id;`);
-    const aliasStmt = dual.custom.query(`SELECT name n, price p FROM products ORDER BY id LIMIT 1;`);
+    dual.assertQueryMatches(
+      `SELECT p.id, p.name AS product_name, p.price * 2 AS double_price FROM products p ORDER BY p.id;`,
+    );
+    const aliasStmt = dual.custom.query(
+      `SELECT name n, price p FROM products ORDER BY id LIMIT 1;`,
+    );
     expect(aliasStmt.columnNames).toEqual(['n', 'p']);
     expect(aliasStmt.values()).toEqual([['Apple', 1.5]]);
   });
 
   test('DISTINCT single and multi-column', () => {
-    dual.assertQueryMatches(`SELECT DISTINCT category FROM products ORDER BY category ASC;`);
-    dual.assertQueryMatches(`SELECT DISTINCT price, stock FROM products ORDER BY price ASC, stock ASC;`);
+    dual.assertQueryMatches(
+      `SELECT DISTINCT category FROM products ORDER BY category ASC;`,
+    );
+    dual.assertQueryMatches(
+      `SELECT DISTINCT price, stock FROM products ORDER BY price ASC, stock ASC;`,
+    );
   });
 
   test('ORDER BY multi-column, ASC/DESC, NULLs, and alias/expression', () => {
@@ -66,11 +74,21 @@ describe('SQL SELECT clauses, sorting, pagination, and compound queries', () => 
   });
 
   test('LIMIT and OFFSET variations', () => {
-    dual.assertQueryMatches(`SELECT id, name FROM products ORDER BY id LIMIT 3;`);
-    dual.assertQueryMatches(`SELECT id, name FROM products ORDER BY id LIMIT 3 OFFSET 2;`);
-    dual.assertQueryMatches(`SELECT id, name FROM products ORDER BY id LIMIT 2, 3;`);
-    dual.assertQueryMatches(`SELECT id, name FROM products ORDER BY id LIMIT 0;`);
-    dual.assertQueryMatches(`SELECT id, name FROM products ORDER BY id LIMIT 5 OFFSET 100;`);
+    dual.assertQueryMatches(
+      `SELECT id, name FROM products ORDER BY id LIMIT 3;`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, name FROM products ORDER BY id LIMIT 3 OFFSET 2;`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, name FROM products ORDER BY id LIMIT 2, 3;`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, name FROM products ORDER BY id LIMIT 0;`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, name FROM products ORDER BY id LIMIT 5 OFFSET 100;`,
+    );
   });
 
   test('UNION and UNION ALL with ORDER BY and LIMIT', () => {
@@ -90,16 +108,20 @@ describe('SQL SELECT clauses, sorting, pagination, and compound queries', () => 
   });
 
   test('queries sqlite_master and sqlite_schema', () => {
-    const masterVals = dual.custom.query(`
+    const masterVals = dual.custom
+      .query(`
       SELECT type, name FROM sqlite_master WHERE type = 'table' ORDER BY name;
-    `).values();
+    `)
+      .values();
     expect(masterVals).toEqual([
       ['table', 'archived_products'],
       ['table', 'products'],
     ]);
-    const schemaVals = dual.custom.query(`
+    const schemaVals = dual.custom
+      .query(`
       SELECT name FROM sqlite_schema ORDER BY name;
-    `).values();
+    `)
+      .values();
     expect(schemaVals).toEqual([['archived_products'], ['products']]);
   });
 });

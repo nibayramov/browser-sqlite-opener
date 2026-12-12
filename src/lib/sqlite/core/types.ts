@@ -76,7 +76,7 @@ export type CompiledExprFn = (
   tuple: RowTuple,
   outVals?: CellValue[],
   aggVals?: CellValue[],
-  winVals?: CellValue[]
+  winVals?: CellValue[],
 ) => CellValue;
 
 export type TypedArrayLike =
@@ -114,8 +114,7 @@ export type SQLFunctionResult =
   | number
   | boolean
   | null
-  | undefined
-  | void;
+  | undefined;
 
 export interface DatabaseOptions {
   readonly?: boolean | undefined;
@@ -139,8 +138,11 @@ export interface FunctionOptions {
 
 export interface AggregateOptions<T = any> extends FunctionOptions {
   start?: T | (() => T) | undefined;
-  step: (accumulator: T, ...args: any[]) => T | void;
-  inverse?: ((accumulator: T, ...args: any[]) => T | void) | null | undefined;
+  step: (accumulator: T, ...args: any[]) => T | undefined;
+  inverse?:
+    | ((accumulator: T, ...args: any[]) => T | undefined)
+    | null
+    | undefined;
   result?: ((accumulator: T) => SQLFunctionResult) | null | undefined;
 }
 
@@ -149,7 +151,13 @@ export type UpdateHook = (
   database: Database,
   tableName: string,
   rowid: number | bigint,
-  schemaName: string
+  schemaName: string,
 ) => void;
 
-export type ColumnTypeName = 'INTEGER' | 'FLOAT' | 'TEXT' | 'BLOB' | 'NULL' | null;
+export type ColumnTypeName =
+  | 'INTEGER'
+  | 'FLOAT'
+  | 'TEXT'
+  | 'BLOB'
+  | 'NULL'
+  | null;

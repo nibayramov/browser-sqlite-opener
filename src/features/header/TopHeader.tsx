@@ -1,4 +1,3 @@
-import { memo, useCallback, useState } from 'react';
 import {
   CheckCircle2,
   Code2,
@@ -15,6 +14,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
+import { memo, useCallback, useState } from 'react';
 import { supportsFileSystemAccess } from '../../services/localFileSync';
 import { formatBytes } from '../../services/sqlBuilder';
 import { useStore } from '../../stores/createStore';
@@ -31,7 +31,10 @@ const THEME_STORAGE_KEY = 'sqlite-lens-theme';
 const FS_ACCESS_SUPPORTED = supportsFileSystemAccess();
 
 function getInitialTheme(): 'dark' | 'light' {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light') {
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.theme === 'light'
+  ) {
     return 'light';
   }
   return 'dark';
@@ -111,7 +114,11 @@ const SyncStatusPill = memo(function SyncStatusPill() {
   );
 });
 
-const ModeTabs = memo(function ModeTabs({ onPrefetchSql }: { onPrefetchSql: () => void }) {
+const ModeTabs = memo(function ModeTabs({
+  onPrefetchSql,
+}: {
+  onPrefetchSql: () => void;
+}) {
   const activeMode = useStore(workspaceStore, (s) => s.activeMode);
 
   return (
@@ -172,7 +179,10 @@ const SaveControls = memo(function SaveControls() {
               : 'Auto-sync to local file is OFF (click to enable)'
           }
         >
-          <RefreshCw size={13} className={autoSync ? 'text-success' : 'text-text-muted'} />
+          <RefreshCw
+            size={13}
+            className={autoSync ? 'text-success' : 'text-text-muted'}
+          />
           {autoSync ? 'Auto-sync: On' : 'Auto-sync: Off'}
         </button>
       )}
@@ -242,8 +252,12 @@ const ThemeToggle = memo(function ThemeToggle() {
       type="button"
       className="btn-secondary btn-sm px-2"
       onClick={toggleTheme}
-      title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-      aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+      title={
+        theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
+      }
+      aria-label={
+        theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
+      }
     >
       {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
     </button>
@@ -313,11 +327,19 @@ export const TopHeader = memo(function TopHeader({
             <SaveControls />
           </>
         )}
-        <button type="button" className="btn-secondary btn-sm" onClick={onCreateNewDb}>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          onClick={onCreateNewDb}
+        >
           <FilePlus2 size={14} />
           New DB
         </button>
-        <button type="button" className="btn-primary btn-sm" onClick={onChooseFile}>
+        <button
+          type="button"
+          className="btn-primary btn-sm"
+          onClick={onChooseFile}
+        >
           <FolderOpen size={14} />
           Open File
         </button>

@@ -103,7 +103,11 @@ describe('SQL literals, BLOBs, CAST, and type affinity', () => {
     `);
 
     const nativeRt = verifyRoundTripIntegrity(dual.custom);
-    const rtRows = nativeRt.query('SELECT id, c_int, c_text, HEX(c_blob) AS h FROM affinity_test ORDER BY id').all();
+    const rtRows = nativeRt
+      .query(
+        'SELECT id, c_int, c_text, HEX(c_blob) AS h FROM affinity_test ORDER BY id',
+      )
+      .all();
     expect(rtRows.length).toBe(4);
     nativeRt.close();
   });

@@ -11,15 +11,17 @@ import {
 import { workspaceStore } from '../../stores/workspaceStore';
 
 const CreateTableModal = lazy(() =>
-  import('./CreateTableModal').then((m) => ({ default: m.CreateTableModal }))
+  import('./CreateTableModal').then((m) => ({ default: m.CreateTableModal })),
 );
 const AddColumnModal = lazy(() =>
-  import('./AddColumnModal').then((m) => ({ default: m.AddColumnModal }))
+  import('./AddColumnModal').then((m) => ({ default: m.AddColumnModal })),
 );
 const AddRowModal = lazy(() =>
-  import('./AddRowModal').then((m) => ({ default: m.AddRowModal }))
+  import('./AddRowModal').then((m) => ({ default: m.AddRowModal })),
 );
-const ViewModal = lazy(() => import('./ViewModal').then((m) => ({ default: m.ViewModal })));
+const ViewModal = lazy(() =>
+  import('./ViewModal').then((m) => ({ default: m.ViewModal })),
+);
 
 export const ModalHost = memo(function ModalHost() {
   const showCreateTable = useStore(uiStore, (s) => s.showCreateTable);
@@ -31,13 +33,15 @@ export const ModalHost = memo(function ModalHost() {
   const selectedObject = useStore(workspaceStore, (s) => s.selectedObject);
 
   const selectedSchemaItem = useMemo(
-    () => (showAddRow ? schema.find((s) => s.name === selectedObject) : undefined),
-    [showAddRow, schema, selectedObject]
+    () =>
+      showAddRow ? schema.find((s) => s.name === selectedObject) : undefined,
+    [showAddRow, schema, selectedObject],
   );
 
   const defaultTable = useMemo(
-    () => (viewModalState ? schema.find((s) => s.type === 'table')?.name : undefined),
-    [viewModalState, schema]
+    () =>
+      viewModalState ? schema.find((s) => s.type === 'table')?.name : undefined,
+    [viewModalState, schema],
   );
 
   if (!showCreateTable && !addColumnTarget && !showAddRow && !viewModalState) {
@@ -49,7 +53,10 @@ export const ModalHost = memo(function ModalHost() {
       {showCreateTable && <CreateTableModal onClose={closeCreateTableModal} />}
 
       {addColumnTarget && (
-        <AddColumnModal tableName={addColumnTarget} onClose={closeAddColumnModal} />
+        <AddColumnModal
+          tableName={addColumnTarget}
+          onClose={closeAddColumnModal}
+        />
       )}
 
       {showAddRow && selectedObject && selectedSchemaItem?.columns && (
@@ -63,8 +70,12 @@ export const ModalHost = memo(function ModalHost() {
       {viewModalState && (
         <ViewModal
           mode={viewModalState.mode}
-          initialName={viewModalState.mode === 'edit' ? viewModalState.name : ''}
-          initialFullSql={viewModalState.mode === 'edit' ? viewModalState.sql : null}
+          initialName={
+            viewModalState.mode === 'edit' ? viewModalState.name : ''
+          }
+          initialFullSql={
+            viewModalState.mode === 'edit' ? viewModalState.sql : null
+          }
           defaultTable={defaultTable}
           onClose={closeViewModal}
         />

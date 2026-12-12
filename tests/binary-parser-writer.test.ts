@@ -1,12 +1,15 @@
-import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import { parseSqliteHeader } from '../src/lib/sqlite/binary/header';
 import {
   findIndexKeyExtreme,
   findRowidsByIndexKey,
   findRowidsByIndexRange,
 } from '../src/lib/sqlite/binary/indexBTree';
-import { decodeRecord, encodeRecord } from '../src/lib/sqlite/binary/recordCodec';
+import {
+  decodeRecord,
+  encodeRecord,
+} from '../src/lib/sqlite/binary/recordCodec';
 import {
   countTableBTreeRows,
   findRowByRowid,
@@ -58,7 +61,7 @@ describe('Binary SQLite3 parser and writer', () => {
       -8388608,
       2147483647,
       1099511627776,
-      3.1415926535,
+      12.345,
       '',
       'Hello SQLite',
       new Uint8Array([0x00, 0x01, 0xfe, 0xff]),
@@ -94,7 +97,9 @@ describe('Binary SQLite3 parser and writer', () => {
     native.exec(`
       CREATE TABLE big_rows (id INTEGER PRIMARY KEY, tag TEXT, payload TEXT);
     `);
-    const insert = native.prepare('INSERT INTO big_rows (tag, payload) VALUES (?, ?)');
+    const insert = native.prepare(
+      'INSERT INTO big_rows (tag, payload) VALUES (?, ?)',
+    );
     const longText = 'X'.repeat(6000); // Forces overflow pages (> 4096 byte page)
     native.transaction(() => {
       for (let i = 1; i <= 250; i++) {
@@ -121,14 +126,30 @@ describe('Binary SQLite3 parser and writer', () => {
     expect(row100![1]).toBe('tag_100');
     expect(row100![2]).toBe(longText);
 
-    const range = findRowsByRowidRange(bytes, header, tbl.rootpage, 10, 15, 3, 0);
+    const range = findRowsByRowidRange(
+      bytes,
+      header,
+      tbl.rootpage,
+      10,
+      15,
+      3,
+      0,
+    );
     expect(range).not.toBeNull();
     expect(range!.map((r) => r[0])).toEqual([10, 11, 12, 13, 14, 15]);
 
     const sliceFwd = readTableBTreeSlice(bytes, header, tbl.rootpage, 5, 3);
     expect(sliceFwd.rows.map((r) => r.rowid)).toEqual([6, 7, 8]);
 
-    const sliceRev = readTableBTreeSliceReverse(bytes, header, tbl.rootpage, 3, 0, 0, 3);
+    const sliceRev = readTableBTreeSliceReverse(
+      bytes,
+      header,
+      tbl.rootpage,
+      3,
+      0,
+      0,
+      3,
+    );
     expect(sliceRev.map((r) => r[0])).toEqual([250, 249, 248]);
   });
 
@@ -150,7 +171,15 @@ describe('Binary SQLite3 parser and writer', () => {
     const eq30 = findRowidsByIndexKey(bytes, header, idx.rootpage, 30);
     expect(eq30!.sort((a, b) => a - b)).toEqual([3, 4]);
 
-    const range20to50 = findRowidsByIndexRange(bytes, header, idx.rootpage, 20, true, 50, true);
+    const range20to50 = findRowidsByIndexRange(
+      bytes,
+      header,
+      idx.rootpage,
+      20,
+      true,
+      50,
+      true,
+    );
     expect(range20to50!.sort((a, b) => a - b)).toEqual([1, 3, 4, 6]);
 
     expect(findIndexKeyExtreme(bytes, header, idx.rootpage, false)).toBe(10);
@@ -158,7 +187,8 @@ describe('Binary SQLite3 parser and writer', () => {
   });
 
   test('serializeSqliteDatabase builds valid multi-page binary with overflow', () => {
-    const createSql = 'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, body TEXT)';
+    const createSql =
+      'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, body TEXT)';
     const cols = parseCreateTableColumns(createSql);
     const rows = Array.from({ length: 120 }, (_, i) => [
       i + 1,
@@ -187,13 +217,24 @@ describe('Binary SQLite3 parser and writer', () => {
     });
 
     const nativeDb = NativeBunSqlite.deserialize(serialized);
-    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([{ integrity_check: 'ok' }]);
-    expect((nativeDb.query('SELECT COUNT(*) AS c FROM items').get() as { c: number }).c).toBe(120);
-    expect(nativeDb.query('SELECT id, LENGTH(body) AS len FROM items WHERE id = 11').get()).toEqual({
+    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([
+      { integrity_check: 'ok' },
+    ]);
+    expect(
+      (nativeDb.query('SELECT COUNT(*) AS c FROM items').get() as { c: number })
+        .c,
+    ).toBe(120);
+    expect(
+      nativeDb
+        .query('SELECT id, LENGTH(body) AS len FROM items WHERE id = 11')
+        .get(),
+    ).toEqual({
       id: 11,
       len: 5000,
     });
-    expect(nativeDb.query('SELECT * FROM v_items ORDER BY id').all().length).toBe(5);
+    expect(
+      nativeDb.query('SELECT * FROM v_items ORDER BY id').all().length,
+    ).toBe(5);
     nativeDb.close();
   });
 });

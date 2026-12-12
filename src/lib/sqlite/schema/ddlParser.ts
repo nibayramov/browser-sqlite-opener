@@ -1,11 +1,17 @@
-import type { ColumnInfo } from '../core/types';
 import type { MasterRow } from '../binary/types';
-import { findMatchingParen, splitTopLevelCommas, unquoteIdent } from './sqlFormat';
+import type { ColumnInfo } from '../core/types';
+import {
+  findMatchingParen,
+  splitTopLevelCommas,
+  unquoteIdent,
+} from './sqlFormat';
 
 /**
  * Parses column definitions from a CREATE TABLE statement.
  */
-export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] {
+export function parseCreateTableColumns(
+  createSql: string | null,
+): ColumnInfo[] {
   if (!createSql) return [];
 
   const cleaned = createSql
@@ -41,14 +47,16 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
       continue;
     }
 
-    const nameMatch = part.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*([\s\S]*)$/);
+    const nameMatch = part.match(
+      /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*([\s\S]*)$/,
+    );
     if (!nameMatch) continue;
 
     const colName = unquoteIdent(nameMatch[1]);
     const rest = (nameMatch[2] ?? '').trim();
 
     const typeMatch = rest.match(
-      /^([A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)?(?:\s*\([^)]*\))?)?/i
+      /^([A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)?(?:\s*\([^)]*\))?)?/i,
     );
     let colType = '';
     const constraintKeywords = new Set([
@@ -65,7 +73,7 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
       'CONSTRAINT',
     ]);
 
-    if (typeMatch && typeMatch[1]) {
+    if (typeMatch?.[1]) {
       const tokens = typeMatch[1].trim().split(/\s+/);
       const validTokens: string[] = [];
       for (const tok of tokens) {
@@ -82,10 +90,15 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
     let dflt: string | null = null;
     const defaultKwMatch = /\bDEFAULT\s+/i.exec(rest);
     if (defaultKwMatch) {
-      const afterDef = rest.slice(defaultKwMatch.index + defaultKwMatch[0].length);
+      const afterDef = rest.slice(
+        defaultKwMatch.index + defaultKwMatch[0].length,
+      );
       if (afterDef.startsWith('(')) {
         const endParen = findMatchingParen(afterDef, 0);
-        dflt = endParen !== -1 ? afterDef.slice(0, endParen + 1) : afterDef.split(/\s+/)[0];
+        dflt =
+          endParen !== -1
+            ? afterDef.slice(0, endParen + 1)
+            : afterDef.split(/\s+/)[0];
       } else {
         const m = afterDef.match(/^('(?:''|[^'])*'|[^\s,]+)/);
         if (m) dflt = m[1];
@@ -100,13 +113,18 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
       const parenEnd = findMatchingParen(rest, parenStart);
       if (parenEnd !== -1) {
         generatedExpr = rest.slice(parenStart + 1, parenEnd).trim();
-        const tail = rest.slice(parenEnd + 1).trim().toUpperCase();
+        const tail = rest
+          .slice(parenEnd + 1)
+          .trim()
+          .toUpperCase();
         generatedStored = tail.startsWith('STORED');
       }
     }
 
     const restNoStrings = rest.replace(/'(?:''|[^'])*'/g, "''");
-    const collateMatch = restNoStrings.match(/\bCOLLATE\s+(BINARY|NOCASE|RTRIM)\b/i);
+    const collateMatch = restNoStrings.match(
+      /\bCOLLATE\s+(BINARY|NOCASE|RTRIM)\b/i,
+    );
     const colInfo: ColumnInfo = {
       cid: columns.length,
       name: colName,
@@ -116,7 +134,8 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
       pk,
     };
     if (collateMatch) {
-      colInfo.collation = collateMatch[1].toUpperCase() as ColumnInfo['collation'];
+      colInfo.collation =
+        collateMatch[1].toUpperCase() as ColumnInfo['collation'];
     }
     if (autoincrement) colInfo.autoincrement = true;
     if (generatedExpr !== undefined) {
@@ -143,7 +162,7 @@ export function parseCreateTableColumns(createSql: string | null): ColumnInfo[] 
  */
 export function parseIndexLeadingColumn(
   indexRow: MasterRow,
-  tableSql: string | null
+  tableSql: string | null,
 ): string | null {
   if (indexRow.sql) {
     const cleaned = indexRow.sql
@@ -157,7 +176,9 @@ export function parseIndexLeadingColumn(
     if (parts.length === 0) return null;
     const first = parts[0].trim();
     if (/\bDESC\b/i.test(first) || /\bCOLLATE\b/i.test(first)) return null;
-    const m = first.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+ASC)?$/i);
+    const m = first.match(
+      /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+ASC)?$/i,
+    );
     if (!m) return null;
     return unquoteIdent(m[1]);
   }
@@ -176,8 +197,11 @@ export function parseIndexLeadingColumn(
       const pkMatch = part.match(/PRIMARY\s+KEY\s*\(([^)]+)\)/i);
       if (pkMatch) {
         const firstCol = pkMatch[1].split(',')[0].trim();
-        if (/\bDESC\b/i.test(firstCol) || /\bCOLLATE\b/i.test(firstCol)) return null;
-        const m = firstCol.match(/^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+ASC)?$/i);
+        if (/\bDESC\b/i.test(firstCol) || /\bCOLLATE\b/i.test(firstCol))
+          return null;
+        const m = firstCol.match(
+          /^("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+ASC)?$/i,
+        );
         return m ? unquoteIdent(m[1]) : null;
       }
     }
@@ -202,14 +226,19 @@ export function parseIndexSql(sql: string): {
 } {
   const unique = /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(sql);
   const m = sql.match(
-    /\bINDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+ON\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([^)]+)\)/i
+    /\bINDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+ON\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*\(([^)]+)\)/i,
   );
   if (!m) return { unique, name: '', table: '', columns: [] };
   const cols = m[3]
     .split(',')
     .map((part) => unquoteIdent(part.trim().split(/\s+/)[0]))
     .filter(Boolean);
-  return { unique, name: unquoteIdent(m[1]), table: unquoteIdent(m[2]), columns: cols };
+  return {
+    unique,
+    name: unquoteIdent(m[1]),
+    table: unquoteIdent(m[2]),
+    columns: cols,
+  };
 }
 
 function stripSqlCommentsOutsideQuotes(sql: string): string {
@@ -308,7 +337,8 @@ function stripSqlCommentsOutsideQuotes(sql: string): string {
     if (ch === '/' && next === '*') {
       out += ' ';
       i += 2;
-      while (i < len && !(sql[i] === '*' && i + 1 < len && sql[i + 1] === '/')) i++;
+      while (i < len && !(sql[i] === '*' && i + 1 < len && sql[i + 1] === '/'))
+        i++;
       if (i < len) i += 2;
       continue;
     }
@@ -338,7 +368,7 @@ export function parseIndexDetails(sql: string | null): {
 
   const headerMatch =
     /\bINDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(.]+)\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s+ON\s+(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s*\(/i.exec(
-      cleaned
+      cleaned,
     );
   if (!headerMatch) return { unique, columns: [] };
 
@@ -365,16 +395,19 @@ export function parseIndexDetails(sql: string | null): {
       }
 
       let collation: string | undefined;
-      const collateMatch = /\s+COLLATE\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z0-9_]+)\s*$/i.exec(
-        part
-      );
+      const collateMatch =
+        /\s+COLLATE\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z0-9_]+)\s*$/i.exec(
+          part,
+        );
       if (collateMatch) {
         collation = unquoteIdent(collateMatch[1]).toUpperCase();
         part = part.slice(0, collateMatch.index).trim();
       }
 
       const isSimpleIdent =
-        /^(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)$/.test(part);
+        /^(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)$/.test(
+          part,
+        );
       const name = isSimpleIdent ? unquoteIdent(part) : part;
 
       return {

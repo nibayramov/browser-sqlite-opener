@@ -1,4 +1,3 @@
-import type { CellValue } from '../core/types';
 import { readIndexBTreeSlice } from '../binary/indexBTree';
 import {
   findRowByRowid,
@@ -12,13 +11,16 @@ import {
   sortTableRowsPageDirect,
 } from '../binary/tableScanner';
 import { TopKRowidHeap } from '../core/topKHeap';
-import type { CompiledSource, RowTuple } from '../core/types';
+import type { CellValue, CompiledSource, RowTuple } from '../core/types';
 import { resolveColumnRef } from '../eval/expressions';
 import { getRowidAliasIndex } from '../schema/constraints';
 import { SqlParser } from '../sql/parser';
 import { tokenize } from '../sql/tokenizer';
 import type { EngineContext, ExternalKeyFilter } from './types';
-import { getOrBuildLazyViewPlan, getOrBuildStreamingJoinViewPlan } from './viewPlanner';
+import {
+  getOrBuildLazyViewPlan,
+  getOrBuildStreamingJoinViewPlan,
+} from './viewPlanner';
 
 export interface FastPageResult {
   columns: string[];
@@ -31,7 +33,7 @@ function tryReadGroupedLeftJoinViewPage(
   ctx: EngineContext,
   sql: string,
   offset: number,
-  limit: number
+  limit: number,
 ): FastPageResult | null {
   if (offset < 0 || limit <= 0 || limit > 256) return null;
   const asMatch = sql.match(/\bAS\s+([\s\S]+)$/i);
@@ -39,8 +41,7 @@ function tryReadGroupedLeftJoinViewPage(
   const selectSql = asMatch[1].trim().replace(/;+\s*$/, '');
   const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
   if (
-    !stmt ||
-    stmt.kind !== 'select' ||
+    stmt?.kind !== 'select' ||
     !stmt.from ||
     stmt.from.subquery ||
     stmt.joins.length !== 1 ||
@@ -60,7 +61,12 @@ function tryReadGroupedLeftJoinViewPage(
   }
 
   const on = stmt.joins[0].on;
-  if (!on || on.kind !== 'binary' || on.op !== '=' || on.left.kind !== 'column' || on.right.kind !== 'column') {
+  if (
+    on?.kind !== 'binary' ||
+    on.op !== '=' ||
+    on.left.kind !== 'column' ||
+    on.right.kind !== 'column'
+  ) {
     return null;
   }
   const gExpr = stmt.groupBy[0];
@@ -68,9 +74,19 @@ function tryReadGroupedLeftJoinViewPage(
 
   const baseKey = stmt.from.name.toLowerCase();
   const rightKey = stmt.joins[0].table.name.toLowerCase();
-  const baseMaster = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === baseKey);
-  const rightMaster = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === rightKey);
-  if (!baseMaster || baseMaster.rootpage <= 0 || !rightMaster || rightMaster.rootpage <= 0) return null;
+  const baseMaster = ctx.masterRows.find(
+    (r) => r.type === 'table' && r.name.toLowerCase() === baseKey,
+  );
+  const rightMaster = ctx.masterRows.find(
+    (r) => r.type === 'table' && r.name.toLowerCase() === rightKey,
+  );
+  if (
+    !baseMaster ||
+    baseMaster.rootpage <= 0 ||
+    !rightMaster ||
+    rightMaster.rootpage <= 0
+  )
+    return null;
 
   const baseCount = ctx.getCachedRowCount(baseMaster.name, baseMaster.rootpage);
   if (baseCount > 10000) return null;
@@ -78,19 +94,41 @@ function tryReadGroupedLeftJoinViewPage(
   const baseCols = ctx.getSourceColumnNames(baseMaster.name);
   const rightCols = ctx.getSourceColumnNames(rightMaster.name);
   const baseColMap = new Map<string, number>();
-  baseCols.forEach((c, i) => baseColMap.set(c.toLowerCase(), i));
+  baseCols.forEach((c, i) => {
+    baseColMap.set(c.toLowerCase(), i);
+  });
   const rightColMap = new Map<string, number>();
-  rightCols.forEach((c, i) => rightColMap.set(c.toLowerCase(), i));
+  rightCols.forEach((c, i) => {
+    rightColMap.set(c.toLowerCase(), i);
+  });
 
   const sources: CompiledSource[] = [
-    { alias: (stmt.from.alias ?? stmt.from.name).toLowerCase(), tableName: baseMaster.name, columns: baseCols, colMap: baseColMap },
-    { alias: (stmt.joins[0].table.alias ?? stmt.joins[0].table.name).toLowerCase(), tableName: rightMaster.name, columns: rightCols, colMap: rightColMap },
+    {
+      alias: (stmt.from.alias ?? stmt.from.name).toLowerCase(),
+      tableName: baseMaster.name,
+      columns: baseCols,
+      colMap: baseColMap,
+    },
+    {
+      alias: (
+        stmt.joins[0].table.alias ?? stmt.joins[0].table.name
+      ).toLowerCase(),
+      tableName: rightMaster.name,
+      columns: rightCols,
+      colMap: rightColMap,
+    },
   ];
 
   const lRef = resolveColumnRef(on.left.table, on.left.name, sources);
   const rRef = resolveColumnRef(on.right.table, on.right.name, sources);
   const gRef = resolveColumnRef(gExpr.table, gExpr.name, sources);
-  if (!lRef || lRef.kind !== 'source' || !rRef || rRef.kind !== 'source' || !gRef || gRef.kind !== 'source') {
+  if (
+    lRef?.kind !== 'source' ||
+    !rRef ||
+    rRef.kind !== 'source' ||
+    !gRef ||
+    gRef.kind !== 'source'
+  ) {
     return null;
   }
 
@@ -116,7 +154,10 @@ function tryReadGroupedLeftJoinViewPage(
     ctx.getIndexRootPage(rightMaster.name, rightCols[rightJoinCol]) !== null;
   if (!rightHasIndex) return null;
 
-  const baseRows = ctx.readTableRowsForQuery(baseMaster.name, new Set([baseJoinCol]));
+  const baseRows = ctx.readTableRowsForQuery(
+    baseMaster.name,
+    new Set([baseJoinCol]),
+  );
   const distinctKeys: CellValue[] = [];
   const seenKeys = new Set<CellValue>();
   for (let i = 0; i < baseRows.length; i++) {
@@ -134,7 +175,18 @@ function tryReadGroupedLeftJoinViewPage(
       stmt,
       performance.now(),
       true,
-      new Map([[0, [{ colIdx: baseJoinCol, colName: baseCols[baseJoinCol], allowedKeys: new Set<CellValue>() }]]])
+      new Map([
+        [
+          0,
+          [
+            {
+              colIdx: baseJoinCol,
+              colName: baseCols[baseJoinCol],
+              allowedKeys: new Set<CellValue>(),
+            },
+          ],
+        ],
+      ]),
     ).columns;
     return { columns: cols, rows: [], rowIndices: [], totalRows };
   }
@@ -142,9 +194,17 @@ function tryReadGroupedLeftJoinViewPage(
   const allowedKeys = new Set<CellValue>(pageKeys);
   const externalKeyFilters = new Map<number, ExternalKeyFilter[]>([
     [0, [{ colIdx: baseJoinCol, colName: baseCols[baseJoinCol], allowedKeys }]],
-    [1, [{ colIdx: rightJoinCol, colName: rightCols[rightJoinCol], allowedKeys }]],
+    [
+      1,
+      [{ colIdx: rightJoinCol, colName: rightCols[rightJoinCol], allowedKeys }],
+    ],
   ]);
-  const res = ctx.executeSelectCore(stmt, performance.now(), true, externalKeyFilters);
+  const res = ctx.executeSelectCore(
+    stmt,
+    performance.now(),
+    true,
+    externalKeyFilters,
+  );
   const rowIndices = new Array<number>(res.values.length);
   for (let i = 0; i < res.values.length; i++) rowIndices[i] = offset + i;
   return {
@@ -164,11 +224,12 @@ export function readTablePageFast(
   name: string,
   offset: number,
   limit: number,
-  needTotalRows = true
+  needTotalRows = true,
 ): FastPageResult | null {
   const key = name.toLowerCase();
   const master = ctx.masterRows.find(
-    (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+    (r) =>
+      (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key,
   );
   if (!master) return null;
 
@@ -178,11 +239,20 @@ export function readTablePageFast(
       const rows = cachedView.rows.slice(offset, offset + limit);
       const rowIndices = new Array<number>(rows.length);
       for (let i = 0; i < rows.length; i++) rowIndices[i] = offset + i;
-      return { columns: cachedView.columns, rows, rowIndices, totalRows: cachedView.rows.length };
+      return {
+        columns: cachedView.columns,
+        rows,
+        rowIndices,
+        totalRows: cachedView.rows.length,
+      };
     }
     if (!master.sql) return null;
 
-    const streamPlan = getOrBuildStreamingJoinViewPlan(ctx, master.name, master.sql);
+    const streamPlan = getOrBuildStreamingJoinViewPlan(
+      ctx,
+      master.name,
+      master.sql,
+    );
     if (streamPlan) {
       const countTotal = needTotalRows && streamPlan.totalRows === null;
       const { rows: factRows, totalMatched } = scanTableRowsPaginatedJoin(
@@ -199,7 +269,7 @@ export function readTablePageFast(
         limit,
         countTotal,
         streamPlan.factColMask,
-        streamPlan.factMaxNeededCol
+        streamPlan.factMaxNeededCol,
       );
       if (countTotal) {
         streamPlan.totalRows = totalMatched;
@@ -268,16 +338,18 @@ export function readTablePageFast(
     master.rootpage,
     offset,
     limit,
-    needTotalRows
+    needTotalRows,
   );
 
   const colNames =
     colInfos.length > 0
       ? colInfos.map((c) => c.name)
-      : btreeRows[0]?.values.map((_, i) => `col_${i + 1}`) ?? [];
+      : (btreeRows[0]?.values.map((_, i) => `col_${i + 1}`) ?? []);
 
   const rows: CellValue[][] = btreeRows.map((r) => {
-    const vals = colNames.map((_, i) => (i < r.values.length ? r.values[i] : null));
+    const vals = colNames.map((_, i) =>
+      i < r.values.length ? r.values[i] : null,
+    );
     if (rowidAliasIdx >= 0 && vals[rowidAliasIdx] === null) {
       vals[rowidAliasIdx] = r.rowid;
     }
@@ -293,14 +365,15 @@ export function searchTablePageFast(
   name: string,
   searchTerm: string,
   offset: number,
-  limit: number
+  limit: number,
 ): FastPageResult | null {
   const key = name.toLowerCase();
   const queryLower = searchTerm.toLowerCase();
   const canMatchNumber = /^[0-9.+\-e]+$/.test(queryLower);
 
   const master = ctx.masterRows.find(
-    (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+    (r) =>
+      (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key,
   );
   if (!master) return null;
 
@@ -312,8 +385,10 @@ export function searchTablePageFast(
 
     const cellMatches = (val: CellValue): boolean => {
       if (val === null) return false;
-      if (typeof val === 'number') return canMatchNumber && String(val).includes(queryLower);
-      if (typeof val === 'string') return val.toLowerCase().includes(queryLower);
+      if (typeof val === 'number')
+        return canMatchNumber && String(val).includes(queryLower);
+      if (typeof val === 'string')
+        return val.toLowerCase().includes(queryLower);
       return false;
     };
 
@@ -361,7 +436,8 @@ export function searchTablePageFast(
     const factNumericLen = factNumericFns.length;
     const factOtherFns = plan.factOtherFns;
     const factOtherLen = factOtherFns.length;
-    const needEvalFactFns = factOtherLen > 0 || (canMatchNumber && factNumericLen > 0);
+    const needEvalFactFns =
+      factOtherLen > 0 || (canMatchNumber && factNumericLen > 0);
     const factKeyCol0 = plan.factKeyCol0;
     const factSrcIdx = plan.factSrcIdx;
     const uniqueLeft = plan.uniqueLeft;
@@ -390,7 +466,8 @@ export function searchTablePageFast(
 
         const curRowIdx = viewRowIdx++;
         let matched =
-          matchedLeftKeys.has(k0) || (postDim !== undefined && matchedPostDimKeys.has(k1));
+          matchedLeftKeys.has(k0) ||
+          (postDim !== undefined && matchedPostDimKeys.has(k1));
 
         if (!matched) {
           for (let i = 0; i < factDirectLen; i++) {
@@ -437,7 +514,8 @@ export function searchTablePageFast(
           const mIdx = totalMatched++;
           if (mIdx >= offset && mIdx < endOffset) {
             if (!tupleReady) {
-              for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
+              for (let s = 0; s < leftTuple.length; s++)
+                curTuple[s] = leftTuple[s];
               curTuple[factSrcIdx] = factRow;
               if (postDim) curTuple[postDim.srcIdx] = postRow!;
             }
@@ -451,7 +529,7 @@ export function searchTablePageFast(
         }
       },
       plan.factColMask,
-      plan.factMaxNeededCol
+      plan.factMaxNeededCol,
     );
 
     return {
@@ -476,7 +554,7 @@ export function searchTablePageFast(
     rowidAliasIdx,
     queryLower,
     offset,
-    limit
+    limit,
   );
   return {
     columns: colInfos.map((c) => c.name),
@@ -494,7 +572,7 @@ export function sortTablePageFast(
   offset: number,
   limit: number,
   searchTerm?: string,
-  allowIndexOrder = false
+  allowIndexOrder = false,
 ): FastPageResult | null {
   const key = name.toLowerCase();
   const sortColLower = sortColumn.toLowerCase();
@@ -504,7 +582,8 @@ export function sortTablePageFast(
   const canMatchNumber = hasSearch ? /^[0-9.+\-e]+$/.test(queryLower) : false;
 
   const master = ctx.masterRows.find(
-    (r) => (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key
+    (r) =>
+      (r.type === 'table' || r.type === 'view') && r.name.toLowerCase() === key,
   );
   if (!master) return null;
 
@@ -513,12 +592,19 @@ export function sortTablePageFast(
     const plan = getOrBuildStreamingJoinViewPlan(ctx, master.name, master.sql);
     if (!plan) return null;
 
-    const sortColIdx = plan.columns.findIndex((c) => c.toLowerCase() === sortColLower);
+    const sortColIdx = plan.columns.findIndex(
+      (c) => c.toLowerCase() === sortColLower,
+    );
     if (sortColIdx === -1) return null;
 
     const k = offset + limit;
     if (k <= 0 && !hasSearch) {
-      return { columns: plan.columns, rows: [], rowIndices: [], totalRows: plan.totalRows ?? 0 };
+      return {
+        columns: plan.columns,
+        rows: [],
+        rowIndices: [],
+        totalRows: plan.totalRows ?? 0,
+      };
     }
 
     const sortKind = plan.itemKinds[sortColIdx];
@@ -528,8 +614,10 @@ export function sortTablePageFast(
 
     const cellMatches = (val: CellValue): boolean => {
       if (val === null) return false;
-      if (typeof val === 'number') return canMatchNumber && String(val).includes(queryLower);
-      if (typeof val === 'string') return val.toLowerCase().includes(queryLower);
+      if (typeof val === 'number')
+        return canMatchNumber && String(val).includes(queryLower);
+      if (typeof val === 'string')
+        return val.toLowerCase().includes(queryLower);
       return false;
     };
 
@@ -599,11 +687,15 @@ export function sortTablePageFast(
     const factNumericLen = factNumericFns.length;
     const factOtherFns = plan.factOtherFns;
     const factOtherLen = factOtherFns.length;
-    const needEvalFactFns = factOtherLen > 0 || (canMatchNumber && factNumericLen > 0);
+    const needEvalFactFns =
+      factOtherLen > 0 || (canMatchNumber && factNumericLen > 0);
 
     let scanColMask = plan.factColMask;
     let scanMaxNeeded = plan.factMaxNeededCol;
-    if (!hasSearch && (sortKind === 'left' || sortKind === 'post' || sortKind === 'factCol')) {
+    if (
+      !hasSearch &&
+      (sortKind === 'left' || sortKind === 'post' || sortKind === 'factCol')
+    ) {
       const m = new Uint8Array(plan.factColCount);
       m[factKeyCol0] = 1;
       let mx = factKeyCol0;
@@ -642,7 +734,8 @@ export function sortTablePageFast(
 
         if (hasSearch) {
           let matched =
-            matchedLeftKeys!.has(k0) || (postDim !== undefined && matchedPostDimKeys!.has(k1));
+            matchedLeftKeys!.has(k0) ||
+            (postDim !== undefined && matchedPostDimKeys!.has(k1));
           if (!matched) {
             for (let i = 0; i < factDirectLen; i++) {
               const cell = factRow[factDirectCols[i]];
@@ -661,7 +754,8 @@ export function sortTablePageFast(
             }
           }
           if (!matched && needEvalFactFns) {
-            for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
+            for (let s = 0; s < leftTuple.length; s++)
+              curTuple[s] = leftTuple[s];
             curTuple[factSrcIdx] = factRow;
             if (postDim) curTuple[postDim.srcIdx] = postRow!;
             tupleReady = true;
@@ -695,7 +789,8 @@ export function sortTablePageFast(
           val = factRow[sortFactCol];
         } else {
           if (!tupleReady) {
-            for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
+            for (let s = 0; s < leftTuple.length; s++)
+              curTuple[s] = leftTuple[s];
             curTuple[factSrcIdx] = factRow;
             if (postDim) curTuple[postDim.srcIdx] = postRow!;
           }
@@ -705,7 +800,7 @@ export function sortTablePageFast(
         heap.push(val, rowid, rIdx);
       },
       scanColMask,
-      scanMaxNeeded
+      scanMaxNeeded,
     );
 
     if (!hasSearch) {
@@ -730,7 +825,7 @@ export function sortTablePageFast(
         plan.factColCount,
         plan.factRowidAliasIdx,
         plan.factColMask,
-        plan.factMaxNeededCol
+        plan.factMaxNeededCol,
       );
       if (!factRow) {
         rows[i] = new Array<CellValue>(numCols).fill(null);
@@ -739,7 +834,10 @@ export function sortTablePageFast(
       const leftTuple = uniqueLeft.get(factRow[factKeyCol0])!;
       for (let s = 0; s < leftTuple.length; s++) curTuple[s] = leftTuple[s];
       curTuple[factSrcIdx] = factRow;
-      if (postDim) curTuple[postDim.srcIdx] = postDim.uniqueRight.get(factRow[postDim.factKeyCol])!;
+      if (postDim)
+        curTuple[postDim.srcIdx] = postDim.uniqueRight.get(
+          factRow[postDim.factKeyCol],
+        )!;
 
       const vals = new Array<CellValue>(numCols);
       for (let c = 0; c < numCols; c++) {
@@ -757,7 +855,9 @@ export function sortTablePageFast(
   const colInfos = ctx.getTableColumns(master.name);
   if (colInfos.length === 0) return null;
   const colNames = colInfos.map((c) => c.name);
-  const sortColIdx = colNames.findIndex((c) => c.toLowerCase() === sortColLower);
+  const sortColIdx = colNames.findIndex(
+    (c) => c.toLowerCase() === sortColLower,
+  );
   if (sortColIdx === -1) return null;
 
   const rowidAliasIdx = getRowidAliasIndex(colInfos);
@@ -770,11 +870,14 @@ export function sortTablePageFast(
         ctx.header,
         master.rootpage,
         offset,
-        limit
+        limit,
       );
       const rows = btreeRows.map((r) => {
-        const vals = colNames.map((_, i) => (i < r.values.length ? r.values[i] : null));
-        if (rowidAliasIdx >= 0 && vals[rowidAliasIdx] === null) vals[rowidAliasIdx] = r.rowid;
+        const vals = colNames.map((_, i) =>
+          i < r.values.length ? r.values[i] : null,
+        );
+        if (rowidAliasIdx >= 0 && vals[rowidAliasIdx] === null)
+          vals[rowidAliasIdx] = r.rowid;
         return vals;
       });
       const rowIndices = rows.map((_, i) => offset + i);
@@ -787,7 +890,7 @@ export function sortTablePageFast(
         colInfos.length,
         rowidAliasIdx,
         offset,
-        limit
+        limit,
       );
       const rowIndices = rows.map((_, i) => totalRows - 1 - (offset + i));
       return { columns: colNames, rows, rowIndices, totalRows };
@@ -803,7 +906,7 @@ export function sortTablePageFast(
         idxRoot,
         desc,
         offset,
-        limit
+        limit,
       );
       if (rowids !== null) {
         const rows: CellValue[][] = [];
@@ -815,7 +918,7 @@ export function sortTablePageFast(
             master.rootpage,
             rowids[i],
             colInfos.length,
-            rowidAliasIdx
+            rowidAliasIdx,
           );
           if (row !== null) {
             rows.push(row);
@@ -838,7 +941,7 @@ export function sortTablePageFast(
     desc,
     offset,
     limit,
-    hasSearch ? queryLower : undefined
+    hasSearch ? queryLower : undefined,
   );
   return {
     columns: colNames,

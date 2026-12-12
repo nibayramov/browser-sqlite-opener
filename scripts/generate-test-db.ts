@@ -1,11 +1,11 @@
-import { Database } from "bun:sqlite";
-import { mkdirSync, existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
-const publicDir = join(import.meta.dir, "..", "public");
+const publicDir = join(import.meta.dir, '..', 'public');
 mkdirSync(publicDir, { recursive: true });
 
-const dbPath = join(publicDir, "test.sqlite");
+const dbPath = join(publicDir, 'test.sqlite');
 if (existsSync(dbPath)) {
   rmSync(dbPath);
 }
@@ -82,11 +82,39 @@ const insertUser = db.prepare(`
 `);
 
 const users = [
-  ["leyla_a", "leyla@example.com", "admin", 1, JSON.stringify({ team: "Core", tz: "Asia/Baku" }), "2026-01-12T09:15:00Z"],
-  ["murad_dev", "murad@example.com", "engineer", 1, JSON.stringify({ team: "Platform", langs: ["ts", "rust"] }), "2026-01-18T11:30:00Z"],
-  ["nigar_ux", "nigar@example.com", "designer", 1, JSON.stringify({ team: "Product", figma: true }), "2026-02-02T14:20:00Z"],
-  ["rashad_k", "rashad@example.com", "engineer", 1, JSON.stringify({ team: "Data", langs: ["sql", "python"] }), "2026-02-19T08:45:00Z"],
-  ["aydan_m", "aydan@example.com", "viewer", 0, null, "2026-03-05T16:10:00Z"],
+  [
+    'leyla_a',
+    'leyla@example.com',
+    'admin',
+    1,
+    JSON.stringify({ team: 'Core', tz: 'Asia/Baku' }),
+    '2026-01-12T09:15:00Z',
+  ],
+  [
+    'murad_dev',
+    'murad@example.com',
+    'engineer',
+    1,
+    JSON.stringify({ team: 'Platform', langs: ['ts', 'rust'] }),
+    '2026-01-18T11:30:00Z',
+  ],
+  [
+    'nigar_ux',
+    'nigar@example.com',
+    'designer',
+    1,
+    JSON.stringify({ team: 'Product', figma: true }),
+    '2026-02-02T14:20:00Z',
+  ],
+  [
+    'rashad_k',
+    'rashad@example.com',
+    'engineer',
+    1,
+    JSON.stringify({ team: 'Data', langs: ['sql', 'python'] }),
+    '2026-02-19T08:45:00Z',
+  ],
+  ['aydan_m', 'aydan@example.com', 'viewer', 0, null, '2026-03-05T16:10:00Z'],
 ] as const;
 
 for (const u of users) {
@@ -99,10 +127,10 @@ const insertProject = db.prepare(`
 `);
 
 const projects = [
-  [1, "SQLite Browser Lens", "active", 18500.0, "2026-04-01"],
-  [2, "Edge Cache Gateway", "active", 42000.5, "2026-03-15"],
-  [3, "Design System v3", "completed", 12800.0, "2026-01-25"],
-  [4, "Telemetry Pipeline", "planning", 27500.0, null],
+  [1, 'SQLite Browser Lens', 'active', 18500.0, '2026-04-01'],
+  [2, 'Edge Cache Gateway', 'active', 42000.5, '2026-03-15'],
+  [3, 'Design System v3', 'completed', 12800.0, '2026-01-25'],
+  [4, 'Telemetry Pipeline', 'planning', 27500.0, null],
 ] as const;
 
 for (const p of projects) {
@@ -115,16 +143,16 @@ const insertTask = db.prepare(`
 `);
 
 const tasks = [
-  [1, 2, "Integrate sql.js WASM loader", 1, "done", 6.5, "2026-04-10"],
-  [1, 3, "Design schema explorer sidebar", 2, "done", 8.0, "2026-04-14"],
-  [1, 2, "Add CSV and JSON export", 2, "in_progress", 4.0, "2026-04-22"],
-  [1, 4, "Implement SQL query history", 3, "todo", 3.5, "2026-04-28"],
-  [2, 2, "Benchmark Bun HTTP server throughput", 1, "done", 12.0, "2026-03-29"],
-  [2, 4, "Add Prometheus metrics endpoint", 2, "review", 5.5, "2026-04-18"],
-  [2, null, "Write failover runbook", 3, "todo", 4.0, null],
-  [3, 3, "Publish color tokens package", 1, "done", 10.0, "2026-02-20"],
-  [3, 1, "Audit WCAG AA contrast ratios", 2, "done", 6.0, "2026-03-01"],
-  [4, 4, "Draft ingestion schema RFC", 1, "in_progress", 7.5, "2026-05-05"],
+  [1, 2, 'Integrate sql.js WASM loader', 1, 'done', 6.5, '2026-04-10'],
+  [1, 3, 'Design schema explorer sidebar', 2, 'done', 8.0, '2026-04-14'],
+  [1, 2, 'Add CSV and JSON export', 2, 'in_progress', 4.0, '2026-04-22'],
+  [1, 4, 'Implement SQL query history', 3, 'todo', 3.5, '2026-04-28'],
+  [2, 2, 'Benchmark Bun HTTP server throughput', 1, 'done', 12.0, '2026-03-29'],
+  [2, 4, 'Add Prometheus metrics endpoint', 2, 'review', 5.5, '2026-04-18'],
+  [2, null, 'Write failover runbook', 3, 'todo', 4.0, null],
+  [3, 3, 'Publish color tokens package', 1, 'done', 10.0, '2026-02-20'],
+  [3, 1, 'Audit WCAG AA contrast ratios', 2, 'done', 6.0, '2026-03-01'],
+  [4, 4, 'Draft ingestion schema RFC', 1, 'in_progress', 7.5, '2026-05-05'],
 ] as const;
 
 for (const t of tasks) {
@@ -137,11 +165,36 @@ const insertLog = db.prepare(`
 `);
 
 const logs = [
-  [1, "project.created", "Created project SQLite Browser Lens", "2026-04-01T10:00:00Z"],
-  [2, "task.completed", "Finished integrating sql.js WASM loader", "2026-04-10T17:42:00Z"],
-  [3, "task.completed", "Completed schema explorer design", "2026-04-14T15:18:00Z"],
-  [4, "query.executed", "Ran analytical aggregation on v_project_summary", "2026-04-16T09:05:00Z"],
-  [null, "system.vacuum", "Scheduled database maintenance completed", "2026-04-17T02:00:00Z"],
+  [
+    1,
+    'project.created',
+    'Created project SQLite Browser Lens',
+    '2026-04-01T10:00:00Z',
+  ],
+  [
+    2,
+    'task.completed',
+    'Finished integrating sql.js WASM loader',
+    '2026-04-10T17:42:00Z',
+  ],
+  [
+    3,
+    'task.completed',
+    'Completed schema explorer design',
+    '2026-04-14T15:18:00Z',
+  ],
+  [
+    4,
+    'query.executed',
+    'Ran analytical aggregation on v_project_summary',
+    '2026-04-16T09:05:00Z',
+  ],
+  [
+    null,
+    'system.vacuum',
+    'Scheduled database maintenance completed',
+    '2026-04-17T02:00:00Z',
+  ],
 ] as const;
 
 for (const l of logs) {

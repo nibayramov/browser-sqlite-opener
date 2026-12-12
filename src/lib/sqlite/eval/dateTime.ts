@@ -1,6 +1,9 @@
 import type { CellValue } from '../core/types';
 
-export function evalSqliteDateBase(val: CellValue, modifiers: CellValue[] = []): Date | null {
+export function evalSqliteDateBase(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): Date | null {
   if (val === null || val === undefined) return null;
   const modStrs = modifiers
     .filter((m) => m !== null && m !== undefined)
@@ -8,7 +11,10 @@ export function evalSqliteDateBase(val: CellValue, modifiers: CellValue[] = []):
   const hasUnixEpochMod = modStrs.includes('unixepoch');
 
   let d: Date;
-  if (hasUnixEpochMod && (typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(String(val).trim()))) {
+  if (
+    hasUnixEpochMod &&
+    (typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(String(val).trim()))
+  ) {
     d = new Date(Number(val) * 1000);
   } else if (typeof val === 'number') {
     d = new Date((val - 2440587.5) * 86400000);
@@ -60,12 +66,16 @@ export function evalSqliteDateBase(val: CellValue, modifiers: CellValue[] = []):
       d.setUTCDate(d.getUTCDate() + diff);
       continue;
     }
-    const deltaMatch = mod.match(/^([+-]?\d+(?:\.\d+)?)\s+(year|years|month|months|day|days|hour|hours|minute|minutes|second|seconds)$/);
+    const deltaMatch = mod.match(
+      /^([+-]?\d+(?:\.\d+)?)\s+(year|years|month|months|day|days|hour|hours|minute|minutes|second|seconds)$/,
+    );
     if (deltaMatch) {
       const amt = Number(deltaMatch[1]);
       const unit = deltaMatch[2].replace(/s$/, '');
-      if (unit === 'year') d.setUTCFullYear(d.getUTCFullYear() + Math.trunc(amt));
-      else if (unit === 'month') d.setUTCMonth(d.getUTCMonth() + Math.trunc(amt));
+      if (unit === 'year')
+        d.setUTCFullYear(d.getUTCFullYear() + Math.trunc(amt));
+      else if (unit === 'month')
+        d.setUTCMonth(d.getUTCMonth() + Math.trunc(amt));
       else if (unit === 'day') d = new Date(d.getTime() + amt * 86400000);
       else if (unit === 'hour') d = new Date(d.getTime() + amt * 3600000);
       else if (unit === 'minute') d = new Date(d.getTime() + amt * 60000);
@@ -85,32 +95,51 @@ function formatUtcTime(d: Date): string {
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
-export function evalSqliteDateTime(val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteDateTime(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   const d = evalSqliteDateBase(val, modifiers);
   return d ? `${formatUtcDate(d)} ${formatUtcTime(d)}` : null;
 }
 
-export function evalSqliteDate(val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteDate(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   const d = evalSqliteDateBase(val, modifiers);
   return d ? formatUtcDate(d) : null;
 }
 
-export function evalSqliteTime(val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteTime(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   const d = evalSqliteDateBase(val, modifiers);
   return d ? formatUtcTime(d) : null;
 }
 
-export function evalSqliteUnixEpoch(val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteUnixEpoch(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   const d = evalSqliteDateBase(val, modifiers);
   return d ? Math.trunc(d.getTime() / 1000) : null;
 }
 
-export function evalSqliteJulianDay(val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteJulianDay(
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   const d = evalSqliteDateBase(val, modifiers);
   return d ? d.getTime() / 86400000 + 2440587.5 : null;
 }
 
-export function evalSqliteStrftime(fmt: CellValue, val: CellValue, modifiers: CellValue[] = []): CellValue {
+export function evalSqliteStrftime(
+  fmt: CellValue,
+  val: CellValue,
+  modifiers: CellValue[] = [],
+): CellValue {
   if (fmt === null || val === null) return null;
   const dt = evalSqliteDateBase(val, modifiers);
   if (!dt) return null;

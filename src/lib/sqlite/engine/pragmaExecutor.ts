@@ -4,7 +4,11 @@ import type { PragmaStatement } from '../sql/ast';
 import { getTableConstraints } from './constraintsEnforcer';
 import type { EngineContext } from './types';
 
-export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: number): QueryResult {
+export function executePragma(
+  ctx: EngineContext,
+  stmt: PragmaStatement,
+  start: number,
+): QueryResult {
   if (stmt.name === 'foreign_keys') {
     const rawVal = stmt.value ?? stmt.arg;
     if (rawVal !== undefined) {
@@ -44,10 +48,17 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
   }
 
   if (stmt.name === 'table_list') {
-    const items = ctx.masterRows.filter((r) => r.type === 'table' || r.type === 'view');
+    const items = ctx.masterRows.filter(
+      (r) => r.type === 'table' || r.type === 'view',
+    );
     return {
       columns: ['schema', 'name', 'type', 'ncol'],
-      values: items.map((r) => ['main', r.name, r.type, ctx.getTableColumns(r.name).length]),
+      values: items.map((r) => [
+        'main',
+        r.name,
+        r.type,
+        ctx.getTableColumns(r.name).length,
+      ]),
       executionTimeMs: performance.now() - start,
     };
   }
@@ -55,14 +66,22 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
   if (stmt.name === 'index_list' && stmt.arg) {
     const tblKey = stmt.arg.toLowerCase();
     const idxs = ctx.masterRows.filter(
-      (r) => r.type === 'index' && r.tbl_name.toLowerCase() === tblKey
+      (r) => r.type === 'index' && r.tbl_name.toLowerCase() === tblKey,
     );
     return {
       columns: ['seq', 'name', 'unique', 'origin', 'partial'],
       values: idxs.map((r, seq) => {
-        const isUnique = r.sql ? /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(r.sql) : false;
+        const isUnique = r.sql
+          ? /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(r.sql)
+          : false;
         const isPartial = r.sql ? /\bWHERE\b/i.test(r.sql) : false;
-        return [seq, r.name, isUnique ? 1 : 0, r.sql ? 'c' : 'u', isPartial ? 1 : 0];
+        return [
+          seq,
+          r.name,
+          isUnique ? 1 : 0,
+          r.sql ? 'c' : 'u',
+          isPartial ? 1 : 0,
+        ];
       }),
       executionTimeMs: performance.now() - start,
     };
@@ -71,10 +90,14 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
   if (stmt.name === 'index_info' && stmt.arg) {
     const idxKey = stmt.arg.toLowerCase();
     const idxRow = ctx.masterRows.find(
-      (r) => r.type === 'index' && r.name.toLowerCase() === idxKey
+      (r) => r.type === 'index' && r.name.toLowerCase() === idxKey,
     );
-    if (!idxRow || !idxRow.sql) {
-      return { columns: ['seqno', 'cid', 'name'], values: [], executionTimeMs: performance.now() - start };
+    if (!idxRow?.sql) {
+      return {
+        columns: ['seqno', 'cid', 'name'],
+        values: [],
+        executionTimeMs: performance.now() - start,
+      };
     }
     const parsed = parseIndexDetails(idxRow.sql);
     const tblCols = ctx.getTableColumns(idxRow.tbl_name);
@@ -84,7 +107,9 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
         if (col.isExpression) {
           return [seqno, -2, null];
         }
-        const cid = tblCols.findIndex((c) => c.name.toLowerCase() === col.name.toLowerCase());
+        const cid = tblCols.findIndex(
+          (c) => c.name.toLowerCase() === col.name.toLowerCase(),
+        );
         return [seqno, cid, cid >= 0 ? tblCols[cid].name : col.name];
       }),
       executionTimeMs: performance.now() - start,
@@ -113,7 +138,16 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
       });
     });
     return {
-      columns: ['id', 'seq', 'table', 'from', 'to', 'on_update', 'on_delete', 'match'],
+      columns: [
+        'id',
+        'seq',
+        'table',
+        'from',
+        'to',
+        'on_update',
+        'on_delete',
+        'match',
+      ],
       values: rows,
       executionTimeMs: performance.now() - start,
     };
@@ -124,7 +158,11 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
     if (rawVal !== undefined) {
       ctx.userVersion = Math.trunc(Number(rawVal)) || 0;
       ctx.markSchemaDirty();
-      return { columns: [], values: [], executionTimeMs: performance.now() - start };
+      return {
+        columns: [],
+        values: [],
+        executionTimeMs: performance.now() - start,
+      };
     }
     return {
       columns: ['user_version'],
@@ -138,7 +176,11 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
     if (rawVal !== undefined) {
       ctx.applicationId = Math.trunc(Number(rawVal)) || 0;
       ctx.markSchemaDirty();
-      return { columns: [], values: [], executionTimeMs: performance.now() - start };
+      return {
+        columns: [],
+        values: [],
+        executionTimeMs: performance.now() - start,
+      };
     }
     return {
       columns: ['application_id'],
@@ -182,6 +224,6 @@ export function executePragma(ctx: EngineContext, stmt: PragmaStatement, start: 
   }
 
   throw new Error(
-    `Unsupported PRAGMA "${stmt.name}". Supported: table_info, table_list, header, foreign_keys, index_list, index_info, foreign_key_list, user_version, application_id, page_size, page_count, integrity_check.`
+    `Unsupported PRAGMA "${stmt.name}". Supported: table_info, table_list, header, foreign_keys, index_list, index_info, foreign_key_list, user_version, application_id, page_size, page_count, integrity_check.`,
   );
 }

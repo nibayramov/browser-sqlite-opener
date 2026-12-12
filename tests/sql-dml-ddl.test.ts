@@ -22,7 +22,9 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
     dual.execBoth(`
       INSERT INTO accounts (owner, balance) VALUES ('Alice', 100.5), ('Bob', 250);
     `);
-    dual.assertQueryMatches(`SELECT id, owner, balance, active FROM accounts ORDER BY id;`);
+    dual.assertQueryMatches(
+      `SELECT id, owner, balance, active FROM accounts ORDER BY id;`,
+    );
 
     dual.execBoth(`
       CREATE TABLE temp_drop (x INTEGER);
@@ -30,7 +32,9 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
       DROP TABLE temp_drop;
       DROP TABLE IF EXISTS temp_drop;
     `);
-    const tables = dual.custom.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+    const tables = dual.custom
+      .query("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as { name: string }[];
     expect(tables.some((s) => s.name === 'temp_drop')).toBe(false);
   });
 
@@ -80,14 +84,28 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
       DROP VIEW v_rich_accounts;
       DROP VIEW IF EXISTS v_rich_accounts;
     `);
-    const views = dual.custom.query("SELECT name FROM sqlite_master WHERE type = 'view'").all() as { name: string }[];
+    const views = dual.custom
+      .query("SELECT name FROM sqlite_master WHERE type = 'view'")
+      .all() as { name: string }[];
     expect(views.some((s) => s.name === 'v_rich_accounts')).toBe(false);
   });
 
   test('PRAGMA table_info, table_list, and header', () => {
     const infoStmt = dual.custom.query(`PRAGMA table_info(accounts);`);
-    expect(infoStmt.columnNames).toEqual(['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk']);
-    expect(infoStmt.values().map((r) => r[1])).toEqual(['id', 'owner', 'balance', 'active']);
+    expect(infoStmt.columnNames).toEqual([
+      'cid',
+      'name',
+      'type',
+      'notnull',
+      'dflt_value',
+      'pk',
+    ]);
+    expect(infoStmt.values().map((r) => r[1])).toEqual([
+      'id',
+      'owner',
+      'balance',
+      'active',
+    ]);
 
     const listStmt = dual.custom.query(`PRAGMA table_list;`);
     expect(listStmt.columnNames).toEqual(['schema', 'name', 'type', 'ncol']);
@@ -100,7 +118,9 @@ describe('SQL DML, DDL, Views, and PRAGMAs', () => {
 
   test('exports valid SQLite binary readable by native bun:sqlite after DDL/DML', () => {
     const nativeRt = verifyRoundTripIntegrity(dual.custom);
-    const rows = nativeRt.query('SELECT id, owner, balance, active FROM accounts ORDER BY id').all();
+    const rows = nativeRt
+      .query('SELECT id, owner, balance, active FROM accounts ORDER BY id')
+      .all();
     expect(rows).toEqual([
       { id: 1, owner: 'Alice', balance: 100.5, active: 1 },
       { id: 2, owner: 'Bob', balance: 250, active: 1 },

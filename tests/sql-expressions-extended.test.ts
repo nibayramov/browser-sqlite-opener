@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { createDualDb } from './helpers';
 import { Database } from '../src/lib/sqlite/node';
+import { createDualDb } from './helpers';
 
 describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row values', () => {
   test('NULL-safe IS, IS NOT, IS DISTINCT FROM, IS NOT DISTINCT FROM', () => {
@@ -100,9 +100,27 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
         (4, NULL);
     `);
 
-    expect(db.query(`SELECT id FROM items WHERE code REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`).values()).toEqual([[1]]);
-    expect(db.query(`SELECT id FROM items WHERE code NOT REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`).values()).toEqual([[2], [3]]);
-    expect(db.query(`SELECT 'abc' REGEXP 'b', 'abc' REGEXP '^b', NULL REGEXP 'a', 'a' REGEXP NULL`).values()).toEqual([[1, 0, null, null]]);
+    expect(
+      db
+        .query(
+          `SELECT id FROM items WHERE code REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`,
+        )
+        .values(),
+    ).toEqual([[1]]);
+    expect(
+      db
+        .query(
+          `SELECT id FROM items WHERE code NOT REGEXP '^[A-Z]+-[0-9]+$' ORDER BY id`,
+        )
+        .values(),
+    ).toEqual([[2], [3]]);
+    expect(
+      db
+        .query(
+          `SELECT 'abc' REGEXP 'b', 'abc' REGEXP '^b', NULL REGEXP 'a', 'a' REGEXP NULL`,
+        )
+        .values(),
+    ).toEqual([[1, 0, null, null]]);
 
     db.close();
   });
@@ -131,13 +149,23 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
     `);
 
     // WHERE with COLLATE
-    dual.assertQueryMatches(`SELECT id FROM words WHERE w = 'apple' COLLATE NOCASE ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM words WHERE w = 'banana' COLLATE RTRIM ORDER BY id`);
+    dual.assertQueryMatches(
+      `SELECT id FROM words WHERE w = 'apple' COLLATE NOCASE ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM words WHERE w = 'banana' COLLATE RTRIM ORDER BY id`,
+    );
 
     // ORDER BY with COLLATE
-    dual.assertQueryMatches(`SELECT id, w FROM words ORDER BY w COLLATE NOCASE ASC, id ASC`);
-    dual.assertQueryMatches(`SELECT id, w FROM words ORDER BY w COLLATE RTRIM ASC, id ASC`);
-    dual.assertQueryMatches(`SELECT id, w FROM words ORDER BY w COLLATE BINARY ASC, id ASC`);
+    dual.assertQueryMatches(
+      `SELECT id, w FROM words ORDER BY w COLLATE NOCASE ASC, id ASC`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, w FROM words ORDER BY w COLLATE RTRIM ASC, id ASC`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id, w FROM words ORDER BY w COLLATE BINARY ASC, id ASC`,
+    );
 
     // GROUP BY with COLLATE
     dual.assertQueryMatches(`
@@ -160,10 +188,18 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
         (3, 'Bob', 'ops');
     `);
 
-    dual.assertQueryMatches(`SELECT id FROM users WHERE username = 'ALICE' ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM users WHERE tag = 'dev' ORDER BY id`);
-    dual.assertQueryMatches(`SELECT COUNT(*) FROM users GROUP BY username ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM users ORDER BY username ASC, id ASC`);
+    dual.assertQueryMatches(
+      `SELECT id FROM users WHERE username = 'ALICE' ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM users WHERE tag = 'dev' ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT COUNT(*) FROM users GROUP BY username ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM users ORDER BY username ASC, id ASC`,
+    );
 
     dual.close();
   });
@@ -199,12 +235,24 @@ describe('SQL extended expressions: IS/IS NOT, bitwise, REGEXP, COLLATE, row val
         (1, NULL) IS NOT (1, 2) AS is_not_null_pair
     `);
 
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) = (1, 2) ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) < (2, 0) ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) IN ((1, 2), (2, 1)) ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) NOT IN ((1, 2), (2, 1)) ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) IN (SELECT x, y FROM targets) ORDER BY id`);
-    dual.assertQueryMatches(`SELECT id FROM pairs WHERE (a, b) = (SELECT x, y FROM targets WHERE x = 2) ORDER BY id`);
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) = (1, 2) ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) < (2, 0) ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) IN ((1, 2), (2, 1)) ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) NOT IN ((1, 2), (2, 1)) ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) IN (SELECT x, y FROM targets) ORDER BY id`,
+    );
+    dual.assertQueryMatches(
+      `SELECT id FROM pairs WHERE (a, b) = (SELECT x, y FROM targets WHERE x = 2) ORDER BY id`,
+    );
 
     dual.close();
   });

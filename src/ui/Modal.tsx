@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { memo, useEffect, useRef } from 'react';
 
 interface ModalProps {
   title: React.ReactNode;
@@ -40,16 +40,19 @@ export const Modal = memo(function Modal({
   }, []);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-5"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-5">
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Close modal"
+        className="fixed inset-0 cursor-default border-0 bg-transparent p-0"
+        onClick={onClose}
+      />
       <div
         ref={cardRef}
         role="dialog"
         aria-modal="true"
-        className={`flex max-h-[85vh] w-full flex-col rounded-[10px] border border-border bg-bg-elevated shadow-[var(--shadow-modal)] ${SIZE_CLASSES[size]}`}
-        onClick={(e) => e.stopPropagation()}
+        className={`relative z-10 flex max-h-[85vh] w-full flex-col rounded-[10px] border border-border bg-bg-elevated shadow-[var(--shadow-modal)] ${SIZE_CLASSES[size]}`}
       >
         <div className="flex items-center justify-between gap-2.5 border-b border-border px-3.5 py-2.5">
           <div className="flex items-center gap-2 font-semibold">{title}</div>

@@ -1,5 +1,9 @@
 import { PersistentSqliteDatabase } from './persistentDatabase';
-import type { OpenPersistentOptions, PageWrite, SqliteStorageAdapter } from './types';
+import type {
+  OpenPersistentOptions,
+  PageWrite,
+  SqliteStorageAdapter,
+} from './types';
 
 interface OpfsWritableStreamLike {
   write(data: BufferSource): Promise<void>;
@@ -22,7 +26,10 @@ interface OpfsFileHandleLike {
 }
 
 export interface OpfsDirectoryHandleLike {
-  getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFileHandleLike>;
+  getFileHandle(
+    name: string,
+    options?: { create?: boolean },
+  ): Promise<OpfsFileHandleLike>;
   removeEntry(name: string): Promise<void>;
 }
 
@@ -31,8 +38,12 @@ interface WebLockManagerLike {
 }
 
 function getWebLocks(): WebLockManagerLike | null {
-  const nav = globalThis.navigator as { locks?: WebLockManagerLike } | undefined;
-  return nav?.locks && typeof nav.locks.request === 'function' ? nav.locks : null;
+  const nav = globalThis.navigator as
+    | { locks?: WebLockManagerLike }
+    | undefined;
+  return nav?.locks && typeof nav.locks.request === 'function'
+    ? nav.locks
+    : null;
 }
 
 function withWebLock<T>(lockName: string, fn: () => Promise<T>): Promise<T> {
@@ -56,7 +67,9 @@ function defaultOpfsRoot(): Promise<OpfsDirectoryHandleLike> {
     | undefined;
   if (!nav?.storage?.getDirectory) {
     return Promise.reject(
-      new Error('Origin Private File System (OPFS) is not available in this runtime.')
+      new Error(
+        'Origin Private File System (OPFS) is not available in this runtime.',
+      ),
     );
   }
   return nav.storage.getDirectory();
@@ -70,7 +83,10 @@ export class OpfsStorageAdapter implements SqliteStorageAdapter {
   readonly fileName: string;
   private readonly getRoot: () => Promise<OpfsDirectoryHandleLike>;
 
-  constructor(fileName: string, getRoot?: () => Promise<OpfsDirectoryHandleLike>) {
+  constructor(
+    fileName: string,
+    getRoot?: () => Promise<OpfsDirectoryHandleLike>,
+  ) {
     this.fileName = fileName;
     this.getRoot = getRoot ?? defaultOpfsRoot;
   }
@@ -131,18 +147,23 @@ export class OpfsSyncStorageAdapter implements SqliteStorageAdapter {
   readonly fileName: string;
   private readonly getRoot: () => Promise<OpfsDirectoryHandleLike>;
 
-  constructor(fileName: string, getRoot?: () => Promise<OpfsDirectoryHandleLike>) {
+  constructor(
+    fileName: string,
+    getRoot?: () => Promise<OpfsDirectoryHandleLike>,
+  ) {
     this.fileName = fileName;
     this.getRoot = getRoot ?? defaultOpfsRoot;
   }
 
-  private async openSyncHandle(create: boolean): Promise<OpfsSyncAccessHandleLike | null> {
+  private async openSyncHandle(
+    create: boolean,
+  ): Promise<OpfsSyncAccessHandleLike | null> {
     const root = await this.getRoot();
     try {
       const handle = await root.getFileHandle(this.fileName, { create });
       if (typeof handle.createSyncAccessHandle !== 'function') {
         throw new Error(
-          'FileSystemSyncAccessHandle is only available inside a Dedicated Web Worker.'
+          'FileSystemSyncAccessHandle is only available inside a Dedicated Web Worker.',
         );
       }
       return await handle.createSyncAccessHandle();
@@ -177,16 +198,21 @@ export class OpfsSyncStorageAdapter implements SqliteStorageAdapter {
     }
   }
 
-  async savePages(writes: PageWrite[], expectedTotalBytes: number): Promise<void> {
+  async savePages(
+    writes: PageWrite[],
+    expectedTotalBytes: number,
+  ): Promise<void> {
     const access = await this.openSyncHandle(false);
     if (!access) {
-      throw new Error(`OPFS file does not exist for page-level write: ${this.fileName}`);
+      throw new Error(
+        `OPFS file does not exist for page-level write: ${this.fileName}`,
+      );
     }
     try {
       const size = access.getSize();
       if (size !== expectedTotalBytes) {
         throw new Error(
-          `OPFS page-level save size mismatch: disk=${size}, expected=${expectedTotalBytes}`
+          `OPFS page-level save size mismatch: disk=${size}, expected=${expectedTotalBytes}`,
         );
       }
       for (let i = 0; i < writes.length; i++) {
@@ -264,7 +290,8 @@ export class IndexedDbStorageAdapter implements SqliteStorageAdapter {
         }
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
+      req.onerror = () =>
+        reject(req.error ?? new Error('Failed to open IndexedDB.'));
     });
   }
 
@@ -285,7 +312,8 @@ export class IndexedDbStorageAdapter implements SqliteStorageAdapter {
             resolve(null);
           }
         };
-        req.onerror = () => reject(req.error ?? new Error('Failed to read from IndexedDB.'));
+        req.onerror = () =>
+          reject(req.error ?? new Error('Failed to read from IndexedDB.'));
       });
     } finally {
       db.close();
@@ -301,9 +329,11 @@ export class IndexedDbStorageAdapter implements SqliteStorageAdapter {
         const tx = db.transaction(this.storeName, 'readwrite');
         const store = tx.objectStore(this.storeName);
         const req = store.put(copy, this.key);
-        req.onerror = () => reject(req.error ?? new Error('Failed to write to IndexedDB.'));
+        req.onerror = () =>
+          reject(req.error ?? new Error('Failed to write to IndexedDB.'));
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('IndexedDB transaction failed.'));
       });
     } finally {
       db.close();
@@ -326,9 +356,11 @@ export class IndexedDbStorageAdapter implements SqliteStorageAdapter {
         const tx = db.transaction(this.storeName, 'readwrite');
         const store = tx.objectStore(this.storeName);
         const req = store.delete(this.key);
-        req.onerror = () => reject(req.error ?? new Error('Failed to delete from IndexedDB.'));
+        req.onerror = () =>
+          reject(req.error ?? new Error('Failed to delete from IndexedDB.'));
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete transaction failed.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('IndexedDB delete transaction failed.'));
       });
     } finally {
       db.close();
@@ -354,7 +386,7 @@ export function isOpfsAvailable(): boolean {
  */
 export function createBrowserStorageAdapter(
   name: string,
-  options: BrowserStorageOptions = {}
+  options: BrowserStorageOptions = {},
 ): SqliteStorageAdapter {
   const prefer = options.prefer ?? 'opfs';
   if (prefer === 'opfs-sync' && (options.opfsRoot || isOpfsAvailable())) {
@@ -371,7 +403,7 @@ export function createBrowserStorageAdapter(
  */
 export async function openBrowserDatabase(
   name: string,
-  options: OpenPersistentOptions & BrowserStorageOptions = {}
+  options: OpenPersistentOptions & BrowserStorageOptions = {},
 ): Promise<PersistentSqliteDatabase> {
   const adapter = createBrowserStorageAdapter(name, options);
   return PersistentSqliteDatabase.open(adapter, options);

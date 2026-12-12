@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Check, Download, Upload } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CellValue, ColumnInfo } from '../../lib/sqlite/core/types';
 import {
   bytesToSpacedHex,
@@ -32,7 +32,7 @@ interface CellInspectorModalProps {
   onSave?: (
     originalRowIndex: number,
     colIndex: number,
-    newValue: CellValue
+    newValue: CellValue,
   ) => Promise<void> | void;
 }
 
@@ -57,12 +57,12 @@ export const CellInspectorModal = memo(function CellInspectorModal({
   const [isNull, setIsNull] = useState<boolean>(() => inspected.value === null);
   const modalType: ValueEditType = isNull ? 'NULL' : primaryType;
   const [modalBlob, setModalBlob] = useState<Uint8Array | null>(() =>
-    inspected.value instanceof Uint8Array ? inspected.value : null
+    inspected.value instanceof Uint8Array ? inspected.value : null,
   );
   const [hexLoaded, setHexLoaded] = useState<boolean>(() =>
     inspected.value instanceof Uint8Array
       ? inspected.value.byteLength <= INLINE_HEX_EDIT_LIMIT
-      : true
+      : true,
   );
   const [modalDraft, setModalDraft] = useState<string>(() => {
     if (inspected.value === null) return '';
@@ -76,7 +76,9 @@ export const CellInspectorModal = memo(function CellInspectorModal({
   const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const imageBytes = modalBlob ?? (inspected.value instanceof Uint8Array ? inspected.value : null);
+  const imageBytes =
+    modalBlob ??
+    (inspected.value instanceof Uint8Array ? inspected.value : null);
   const [blobImageUrl, setBlobImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -104,7 +106,8 @@ export const CellInspectorModal = memo(function CellInspectorModal({
     if (inspected.value === null) return 'NULL';
     if (inspected.value instanceof Uint8Array) {
       const hex = bytesToSpacedHex(inspected.value, HEX_PREVIEW_BYTES);
-      const suffix = inspected.value.byteLength > HEX_PREVIEW_BYTES ? ' ...' : '';
+      const suffix =
+        inspected.value.byteLength > HEX_PREVIEW_BYTES ? ' ...' : '';
       return `BLOB (${inspected.value.byteLength.toLocaleString()} bytes)\n\nHex preview:\n${hex}${suffix}`;
     }
     if (typeof inspected.value === 'string') {
@@ -134,7 +137,9 @@ export const CellInspectorModal = memo(function CellInspectorModal({
       await onSave(inspected.originalRowIndex, inspected.colIndex, nextVal);
       onClose();
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Failed to save cell.');
+      setModalError(
+        err instanceof Error ? err.message : 'Failed to save cell.',
+      );
       setSaving(false);
     }
   };
@@ -153,7 +158,6 @@ export const CellInspectorModal = memo(function CellInspectorModal({
     >
       {editable && onSave ? (
         <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
-
           {modalType === 'NULL' ? (
             <div className="rounded-md border border-dashed border-border bg-bg p-5 text-center text-text-muted">
               This cell will be saved as SQL <code>NULL</code>.
@@ -173,14 +177,21 @@ export const CellInspectorModal = memo(function CellInspectorModal({
                 <div className="flex flex-col gap-2 rounded-md border border-dashed border-border bg-bg p-3 text-text-muted">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span>
-                      Binary BLOB ({modalBlob.byteLength.toLocaleString()} bytes) — showing first{' '}
-                      {Math.min(HEX_PREVIEW_BYTES, modalBlob.byteLength).toLocaleString()} bytes
+                      Binary BLOB ({modalBlob.byteLength.toLocaleString()}{' '}
+                      bytes) — showing first{' '}
+                      {Math.min(
+                        HEX_PREVIEW_BYTES,
+                        modalBlob.byteLength,
+                      ).toLocaleString()}{' '}
+                      bytes
                     </span>
                     <button
                       type="button"
                       className="chip-btn"
                       onClick={() => {
-                        setModalDraft(bytesToSpacedHex(modalBlob, modalBlob.byteLength));
+                        setModalDraft(
+                          bytesToSpacedHex(modalBlob, modalBlob.byteLength),
+                        );
                         setHexLoaded(true);
                       }}
                     >
@@ -213,7 +224,6 @@ export const CellInspectorModal = memo(function CellInspectorModal({
               rows={8}
               value={modalDraft}
               onChange={(e) => setModalDraft(e.target.value)}
-              autoFocus
               spellCheck={false}
             />
           )}
@@ -262,11 +272,14 @@ export const CellInspectorModal = memo(function CellInspectorModal({
                       const file = e.target.files?.[0];
                       if (!file) return;
                       const buf = new Uint8Array(await file.arrayBuffer());
-                      const canLoadInline = buf.byteLength <= INLINE_HEX_EDIT_LIMIT;
+                      const canLoadInline =
+                        buf.byteLength <= INLINE_HEX_EDIT_LIMIT;
                       setModalBlob(buf);
                       setHexLoaded(canLoadInline);
                       setModalDraft(
-                        canLoadInline ? bytesToSpacedHex(buf, INLINE_HEX_EDIT_LIMIT) : ''
+                        canLoadInline
+                          ? bytesToSpacedHex(buf, INLINE_HEX_EDIT_LIMIT)
+                          : '',
                       );
                       setModalError(null);
                     }}
@@ -286,7 +299,7 @@ export const CellInspectorModal = memo(function CellInspectorModal({
                       onClick={() =>
                         downloadBinaryBytes(
                           modalBlob,
-                          `${inspected.column}_row${inspected.displayRowNumber}.bin`
+                          `${inspected.column}_row${inspected.displayRowNumber}.bin`,
                         )
                       }
                     >
@@ -298,7 +311,11 @@ export const CellInspectorModal = memo(function CellInspectorModal({
               )}
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" className="btn-secondary btn-sm" onClick={onClose}>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={onClose}
+              >
                 Cancel
               </button>
               <button
@@ -334,7 +351,7 @@ export const CellInspectorModal = memo(function CellInspectorModal({
               onClick={() =>
                 downloadBinaryBytes(
                   inspected.value as Uint8Array,
-                  `${inspected.column}_row${inspected.displayRowNumber}.bin`
+                  `${inspected.column}_row${inspected.displayRowNumber}.bin`,
                 )
               }
             >

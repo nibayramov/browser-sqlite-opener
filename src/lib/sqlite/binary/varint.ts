@@ -46,7 +46,10 @@ export function readVarintFast(bytes: Uint8Array, offset: number): number {
  * Reads a SQLite big-endian variable-length integer (1 to 9 bytes).
  * Returns [value, bytesConsumed].
  */
-export function readVarint(bytes: Uint8Array, offset: number): [number, number] {
+export function readVarint(
+  bytes: Uint8Array,
+  offset: number,
+): [number, number] {
   const val = readVarintFast(bytes, offset);
   return [val, lastVarintLen];
 }
@@ -55,7 +58,7 @@ export function readSignedIntBE(
   bytes: Uint8Array,
   view: DataView,
   offset: number,
-  length: number
+  length: number,
 ): number {
   switch (length) {
     case 1:
@@ -63,7 +66,13 @@ export function readSignedIntBE(
     case 2:
       return (((bytes[offset] << 8) | bytes[offset + 1]) << 16) >> 16;
     case 3:
-      return (((bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2]) << 8) >> 8;
+      return (
+        (((bytes[offset] << 16) |
+          (bytes[offset + 1] << 8) |
+          bytes[offset + 2]) <<
+          8) >>
+        8
+      );
     case 4:
       return (
         (bytes[offset] << 24) |
@@ -75,7 +84,9 @@ export function readSignedIntBE(
       const hi = (((bytes[offset] << 8) | bytes[offset + 1]) << 16) >> 16;
       const lo =
         ((bytes[offset + 2] << 24) >>> 0) +
-        ((bytes[offset + 3] << 16) | (bytes[offset + 4] << 8) | bytes[offset + 5]);
+        ((bytes[offset + 3] << 16) |
+          (bytes[offset + 4] << 8) |
+          bytes[offset + 5]);
       return hi * 4294967296 + lo;
     }
     case 8:

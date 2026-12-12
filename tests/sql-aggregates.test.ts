@@ -41,7 +41,7 @@ describe('SQL aggregates, GROUP BY, and HAVING', () => {
         MAX(amount)
       FROM sales;
     `,
-      { floatTolerance: 1e-9 }
+      { floatTolerance: 1e-9 },
     );
   });
 
@@ -72,7 +72,7 @@ describe('SQL aggregates, GROUP BY, and HAVING', () => {
       GROUP BY region
       ORDER BY region ASC;
     `,
-      { floatTolerance: 1e-9 }
+      { floatTolerance: 1e-9 },
     );
 
     dual.assertQueryMatches(`

@@ -1,14 +1,21 @@
 import type { CellValue } from '../core/types';
 import { UTF8_DECODER, UTF8_ENCODER } from '../core/values';
 import type { SqliteHeader } from './types';
-import { encodeVarint, lastVarintLen, readSignedIntBE, readVarintFast } from './varint';
+import {
+  encodeVarint,
+  lastVarintLen,
+  readSignedIntBE,
+  readVarintFast,
+} from './varint';
 
 const UTF16LE_DECODER = new TextDecoder('utf-16le');
 const UTF16BE_DECODER = new TextDecoder('utf-16be');
 
 export let serialTypesScratch = new Int32Array(256);
 
-export function ensureSerialTypesScratch(minSize: number): Int32Array<ArrayBuffer> {
+export function ensureSerialTypesScratch(
+  minSize: number,
+): Int32Array<ArrayBuffer> {
   if (minSize >= serialTypesScratch.length) {
     const grown = new Int32Array(serialTypesScratch.length * 2);
     grown.set(serialTypesScratch);
@@ -21,7 +28,7 @@ export function decodeTextSlice(
   bytes: Uint8Array,
   start: number,
   len: number,
-  encoding: SqliteHeader['textEncoding']
+  encoding: SqliteHeader['textEncoding'],
 ): string {
   if (len === 0) return '';
   if (encoding === 'UTF-8') {
@@ -46,7 +53,10 @@ export function serialTypeByteLen(st: number): number {
 const MIN_SAFE_BIGINT = -9007199254740991n;
 const MAX_SAFE_BIGINT = 9007199254740991n;
 
-export function decodeInt64Cell(view: DataView, bodyPos: number): number | bigint {
+export function decodeInt64Cell(
+  view: DataView,
+  bodyPos: number,
+): number | bigint {
   const v = view.getBigInt64(bodyPos, false);
   return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
 }
@@ -56,13 +66,20 @@ export function decodeSingleField(
   view: DataView,
   st: number,
   bodyPos: number,
-  encoding: SqliteHeader['textEncoding']
+  encoding: SqliteHeader['textEncoding'],
 ): CellValue {
   if (st === 0) return null;
   if (st === 1) return (bytes[bodyPos] << 24) >> 24;
-  if (st === 2) return (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
+  if (st === 2)
+    return (((bytes[bodyPos] << 8) | bytes[bodyPos + 1]) << 16) >> 16;
   if (st === 3) {
-    return (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+    return (
+      (((bytes[bodyPos] << 16) |
+        (bytes[bodyPos + 1] << 8) |
+        bytes[bodyPos + 2]) <<
+        8) >>
+      8
+    );
   }
   if (st === 4) {
     return (
@@ -98,7 +115,7 @@ export function decodeRecordAt(
   rowidAliasIdx = -1,
   rowid = 0,
   colMask?: Uint8Array,
-  maxNeededCol?: number
+  maxNeededCol?: number,
 ): CellValue[] {
   if (colMask && maxNeededCol !== undefined && maxNeededCol < 0) {
     return [];
@@ -130,7 +147,7 @@ export function decodeRecordAt(
   const values = new Array<CellValue>(outLen);
   let bodyPos = headerEnd;
 
-  const decodeCount = stCount < outLen ? stCount : outLen;
+  const decodeCount = Math.min(stCount, outLen);
   for (let i = 0; i < decodeCount; i++) {
     const st = serialTypesScratch[i];
     if (colMask && colMask[i] === 0) {
@@ -148,7 +165,11 @@ export function decodeRecordAt(
       bodyPos += 2;
     } else if (st === 3) {
       values[i] =
-        (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+        (((bytes[bodyPos] << 16) |
+          (bytes[bodyPos + 1] << 8) |
+          bytes[bodyPos + 2]) <<
+          8) >>
+        8;
       bodyPos += 3;
     } else if (st === 4) {
       values[i] =
@@ -204,8 +225,15 @@ export function decodeRecordAt(
 /**
  * Decodes a SQLite record payload into an array of CellValues.
  */
-export function decodeRecord(payload: Uint8Array, encoding: SqliteHeader['textEncoding']): CellValue[] {
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+export function decodeRecord(
+  payload: Uint8Array,
+  encoding: SqliteHeader['textEncoding'],
+): CellValue[] {
+  const view = new DataView(
+    payload.buffer,
+    payload.byteOffset,
+    payload.byteLength,
+  );
   return decodeRecordAt(payload, view, 0, encoding);
 }
 
@@ -220,7 +248,7 @@ export function decodeRecordAtFiltered(
   filterColIdx: number,
   allowedKeys: Set<CellValue>,
   colMask?: Uint8Array,
-  maxNeededCol?: number
+  maxNeededCol?: number,
 ): CellValue[] | null {
   // Ultra-fast path: filtering on the INTEGER PRIMARY KEY rowid alias doesn't even touch the record payload!
   if (filterColIdx === rowidAliasIdx) {
@@ -234,7 +262,7 @@ export function decodeRecordAtFiltered(
       rowidAliasIdx,
       rowid,
       colMask,
-      maxNeededCol
+      maxNeededCol,
     );
   }
 
@@ -243,7 +271,7 @@ export function decodeRecordAtFiltered(
   const headerEnd = baseOffset + headerSize;
 
   const hasMask = colMask !== undefined && maxNeededCol !== undefined;
-  const stopCol = hasMask ? (filterColIdx > maxNeededCol ? filterColIdx : maxNeededCol) : -1;
+  const stopCol = hasMask ? Math.max(filterColIdx, maxNeededCol) : -1;
 
   let stCount = 0;
   while (hdrPos < headerEnd) {
@@ -268,7 +296,7 @@ export function decodeRecordAtFiltered(
     view,
     serialTypesScratch[filterColIdx],
     filterBodyPos,
-    encoding
+    encoding,
   );
   if (filterVal === null || !allowedKeys.has(filterVal)) {
     return null;
@@ -276,10 +304,14 @@ export function decodeRecordAtFiltered(
 
   if (hasMask && maxNeededCol < 0) return [];
 
-  const outLen = hasMask ? maxNeededCol + 1 : targetColCount > 0 ? targetColCount : stCount;
+  const outLen = hasMask
+    ? maxNeededCol + 1
+    : targetColCount > 0
+      ? targetColCount
+      : stCount;
   const values = new Array<CellValue>(outLen);
   let bodyPos = headerEnd;
-  const decodeCount = stCount < outLen ? stCount : outLen;
+  const decodeCount = Math.min(stCount, outLen);
   for (let i = 0; i < decodeCount; i++) {
     const st = serialTypesScratch[i];
     if (hasMask && colMask[i] === 0) {
@@ -300,7 +332,11 @@ export function decodeRecordAtFiltered(
       bodyPos += 2;
     } else if (st === 3) {
       values[i] =
-        (((bytes[bodyPos] << 16) | (bytes[bodyPos + 1] << 8) | bytes[bodyPos + 2]) << 8) >> 8;
+        (((bytes[bodyPos] << 16) |
+          (bytes[bodyPos + 1] << 8) |
+          bytes[bodyPos + 2]) <<
+          8) >>
+        8;
       bodyPos += 3;
     } else if (st === 4) {
       values[i] =
@@ -363,7 +399,11 @@ export function varintByteLen(n: number): number {
   return encodeVarint(n).byteLength;
 }
 
-export function writeVarintInto(buf: Uint8Array, offset: number, n: number): number {
+export function writeVarintInto(
+  buf: Uint8Array,
+  offset: number,
+  n: number,
+): number {
   if (n >= 0) {
     if (n < 0x80) {
       buf[offset] = n;
@@ -400,7 +440,11 @@ const IS_LITTLE_ENDIAN = (() => {
   return new Uint8Array(u16.buffer)[0] === 0x02;
 })();
 
-export function writeFloat64BE(target: Uint8Array, offset: number, val: number): void {
+export function writeFloat64BE(
+  target: Uint8Array,
+  offset: number,
+  val: number,
+): void {
   F64_SCRATCH[0] = val;
   if (IS_LITTLE_ENDIAN) {
     target[offset] = F64_BYTES[7];
@@ -481,7 +525,7 @@ export function tryEncodeInlineCellDirect(
   rowid: number,
   values: CellValue[],
   colHints: Uint8Array,
-  maxLocal: number
+  maxLocal: number,
 ): number {
   const n = values.length;
   if (n > 126 || n !== colHints.length) return -1;
@@ -528,7 +572,8 @@ export function tryEncodeInlineCellDirect(
       if (
         val === null ||
         val === undefined ||
-        (typeof val === 'number' && ((val | 0) === val || Number.isInteger(val)))
+        (typeof val === 'number' &&
+          ((val | 0) === val || Number.isInteger(val)))
       ) {
         dst[stBase + i] = 0;
         continue;
@@ -721,7 +766,10 @@ export function tryEncodeInlineCellDirect(
  * into an intermediate output buffer. Returns total encoded record length in bytes.
  * Call `writePreparedRecordInto(target, offset)` before the next call.
  */
-export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): number {
+export function prepareEncodedRecord(
+  values: CellValue[],
+  rowidAliasIdx = -1,
+): number {
   const n = values.length;
   if (n > encSerialTypes.length) {
     let nextSize = encSerialTypes.length * 2;
@@ -738,7 +786,9 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
     if (
       val === null ||
       val === undefined ||
-      (i === rowidAliasIdx && typeof val === 'number' && ((val | 0) === val || Number.isInteger(val)))
+      (i === rowidAliasIdx &&
+        typeof val === 'number' &&
+        ((val | 0) === val || Number.isInteger(val)))
     ) {
       encSerialTypes[i] = 0;
       stTotalLen += 1;
@@ -753,25 +803,37 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         } else if (val >= -128 && val <= 127) {
           encSerialTypes[i] = 1;
           stTotalLen += 1;
-          if (bodyPos + 1 > bodyCap) { ensureEncBodyCapacity(bodyPos + 1); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 1 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 1);
+            bodyCap = encBodyBuf.byteLength;
+          }
           encBodyBuf[bodyPos++] = val & 0xff;
         } else if (val >= -32768 && val <= 32767) {
           encSerialTypes[i] = 2;
           stTotalLen += 1;
-          if (bodyPos + 2 > bodyCap) { ensureEncBodyCapacity(bodyPos + 2); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 2 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 2);
+            bodyCap = encBodyBuf.byteLength;
+          }
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
           encBodyBuf[bodyPos++] = val & 0xff;
         } else if (val >= -8388608 && val <= 8388607) {
           encSerialTypes[i] = 3;
           stTotalLen += 1;
-          if (bodyPos + 3 > bodyCap) { ensureEncBodyCapacity(bodyPos + 3); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 3 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 3);
+            bodyCap = encBodyBuf.byteLength;
+          }
           encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
           encBodyBuf[bodyPos++] = val & 0xff;
         } else {
           encSerialTypes[i] = 4;
           stTotalLen += 1;
-          if (bodyPos + 4 > bodyCap) { ensureEncBodyCapacity(bodyPos + 4); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 4 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 4);
+            bodyCap = encBodyBuf.byteLength;
+          }
           encBodyBuf[bodyPos++] = (val >>> 24) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 16) & 0xff;
           encBodyBuf[bodyPos++] = (val >>> 8) & 0xff;
@@ -781,27 +843,39 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         if (val >= -140737488355328 && val <= 140737488355327) {
           encSerialTypes[i] = 5;
           stTotalLen += 1;
-          if (bodyPos + 6 > bodyCap) { ensureEncBodyCapacity(bodyPos + 6); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 6 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 6);
+            bodyCap = encBodyBuf.byteLength;
+          }
           writeInt6BE(encBodyBuf, bodyPos, val);
           bodyPos += 6;
         } else {
           encSerialTypes[i] = 6;
           stTotalLen += 1;
-          if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
+          if (bodyPos + 8 > bodyCap) {
+            ensureEncBodyCapacity(bodyPos + 8);
+            bodyCap = encBodyBuf.byteLength;
+          }
           encBodyView.setBigInt64(bodyPos, BigInt(val), false);
           bodyPos += 8;
         }
       } else {
         encSerialTypes[i] = 7;
         stTotalLen += 1;
-        if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
+        if (bodyPos + 8 > bodyCap) {
+          ensureEncBodyCapacity(bodyPos + 8);
+          bodyCap = encBodyBuf.byteLength;
+        }
         writeFloat64BE(encBodyBuf, bodyPos, val);
         bodyPos += 8;
       }
     } else if (typeof val === 'bigint') {
       encSerialTypes[i] = 6;
       stTotalLen += 1;
-      if (bodyPos + 8 > bodyCap) { ensureEncBodyCapacity(bodyPos + 8); bodyCap = encBodyBuf.byteLength; }
+      if (bodyPos + 8 > bodyCap) {
+        ensureEncBodyCapacity(bodyPos + 8);
+        bodyCap = encBodyBuf.byteLength;
+      }
       encBodyView.setBigInt64(bodyPos, BigInt.asIntN(64, val), false);
       bodyPos += 8;
     } else if (typeof val === 'string') {
@@ -811,7 +885,10 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
         stTotalLen += 1;
       } else {
         const maxBytes = sLen * 3;
-        if (bodyPos + maxBytes > bodyCap) { ensureEncBodyCapacity(bodyPos + maxBytes); bodyCap = encBodyBuf.byteLength; }
+        if (bodyPos + maxBytes > bodyCap) {
+          ensureEncBodyCapacity(bodyPos + maxBytes);
+          bodyCap = encBodyBuf.byteLength;
+        }
         let or = 0;
         for (let j = 0; j < sLen; j++) {
           const code = val.charCodeAt(j);
@@ -823,7 +900,10 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
           byteLen = sLen;
           bodyPos += sLen;
         } else {
-          const res = UTF8_ENCODER.encodeInto(val, encBodyBuf.subarray(bodyPos));
+          const res = UTF8_ENCODER.encodeInto(
+            val,
+            encBodyBuf.subarray(bodyPos),
+          );
           byteLen = res.written;
           bodyPos += byteLen;
         }
@@ -833,7 +913,10 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
       }
     } else if (val instanceof Uint8Array) {
       const byteLen = val.byteLength;
-      if (bodyPos + byteLen > bodyCap) { ensureEncBodyCapacity(bodyPos + byteLen); bodyCap = encBodyBuf.byteLength; }
+      if (bodyPos + byteLen > bodyCap) {
+        ensureEncBodyCapacity(bodyPos + byteLen);
+        bodyCap = encBodyBuf.byteLength;
+      }
       encBodyBuf.set(val, bodyPos);
       bodyPos += byteLen;
       const st = 12 + byteLen * 2;
@@ -842,7 +925,10 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
     } else {
       const encoded = UTF8_ENCODER.encode(String(val));
       const byteLen = encoded.byteLength;
-      if (bodyPos + byteLen > bodyCap) { ensureEncBodyCapacity(bodyPos + byteLen); bodyCap = encBodyBuf.byteLength; }
+      if (bodyPos + byteLen > bodyCap) {
+        ensureEncBodyCapacity(bodyPos + byteLen);
+        bodyCap = encBodyBuf.byteLength;
+      }
       encBodyBuf.set(encoded, bodyPos);
       bodyPos += byteLen;
       const st = 13 + byteLen * 2;
@@ -867,7 +953,10 @@ export function prepareEncodedRecord(values: CellValue[], rowidAliasIdx = -1): n
 /**
  * Writes the record prepared by `prepareEncodedRecord` directly into `target` at `offset`.
  */
-export function writePreparedRecordInto(target: Uint8Array, offset: number): number {
+export function writePreparedRecordInto(
+  target: Uint8Array,
+  offset: number,
+): number {
   let outPos = writeVarintInto(target, offset, preparedHeaderSize);
   const n = preparedColCount;
   for (let i = 0; i < n; i++) {
@@ -893,7 +982,7 @@ export function writePreparedRecordInto(target: Uint8Array, offset: number): num
  */
 export function encodeRecordIntoScratch(
   values: CellValue[],
-  rowidAliasIdx = -1
+  rowidAliasIdx = -1,
 ): { buf: Uint8Array; len: number } {
   const totalLen = prepareEncodedRecord(values, rowidAliasIdx);
   ensureEncOutCapacity(totalLen);

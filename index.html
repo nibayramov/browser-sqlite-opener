@@ -6,9 +6,9 @@
     <title>SQLite TS — Browser SQLite Studio</title>
     <script>
       try {
-        var t = localStorage.getItem('sqlite-lens-theme');
+        const t = localStorage.getItem('sqlite-lens-theme');
         if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-      } catch (e) {}
+      } catch {}
     </script>
   </head>
   <body>

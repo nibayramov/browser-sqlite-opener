@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
 import { Database as BunSqlite } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import { Database } from '../src/lib/sqlite/node';
 
 describe('In-memory sorted secondary indexes (parity with bun:sqlite)', () => {
@@ -42,10 +42,10 @@ describe('In-memory sorted secondary indexes (parity with bun:sqlite)', () => {
 
     // Prepared range statement parity across values(), all(), get()
     const bStmt = bunDb.prepare(
-      'SELECT id, score FROM items WHERE score BETWEEN ? AND ? ORDER BY score ASC'
+      'SELECT id, score FROM items WHERE score BETWEEN ? AND ? ORDER BY score ASC',
     );
     const cStmt = customDb.prepare(
-      'SELECT id, score FROM items WHERE score BETWEEN ? AND ? ORDER BY score ASC'
+      'SELECT id, score FROM items WHERE score BETWEEN ? AND ? ORDER BY score ASC',
     );
     expect(cStmt.values(10, 25.5)).toEqual(bStmt.values(10, 25.5));
     expect(cStmt.all(15, 40)).toEqual(bStmt.all(15, 40));

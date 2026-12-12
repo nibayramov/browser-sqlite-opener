@@ -1,4 +1,12 @@
-export type TokenType = 'word' | 'string' | 'blob' | 'number' | 'ident' | 'op' | 'punct' | 'eof';
+export type TokenType =
+  | 'word'
+  | 'string'
+  | 'blob'
+  | 'number'
+  | 'ident'
+  | 'op'
+  | 'punct'
+  | 'eof';
 
 export interface Token {
   type: TokenType;
@@ -22,7 +30,10 @@ export function tokenize(sql: string): Token[] {
     const c = sql.charCodeAt(i);
 
     // Whitespace: space (32), tab (9), LF (10), CR (13), FF (12), VT (11)
-    if (c <= 32 && (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)) {
+    if (
+      c <= 32 &&
+      (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)
+    ) {
       i++;
       continue;
     }
@@ -75,7 +86,10 @@ export function tokenize(sql: string): Token[] {
     // Number: 0-9 (48-57) or . (46) followed by 0-9
     if (
       (c >= 48 && c <= 57) ||
-      (c === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+      (c === 46 &&
+        i + 1 < n &&
+        sql.charCodeAt(i + 1) >= 48 &&
+        sql.charCodeAt(i + 1) <= 57)
     ) {
       const start = i;
       while (i < n) {
@@ -89,7 +103,10 @@ export function tokenize(sql: string): Token[] {
           // e or E
           const nc = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
           const ac = i + 2 < n ? sql.charCodeAt(i + 2) : 0;
-          if ((nc >= 48 && nc <= 57) || ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)) {
+          if (
+            (nc >= 48 && nc <= 57) ||
+            ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)
+          ) {
             i++;
             if (nc === 43 || nc === 45) i++;
             while (i < n) {
@@ -121,7 +138,11 @@ export function tokenize(sql: string): Token[] {
     // Block comment /* ... */
     if (c === 47 && i + 1 < n && sql.charCodeAt(i + 1) === 42) {
       i += 2;
-      while (i < n && !(sql.charCodeAt(i) === 42 && i + 1 < n && sql.charCodeAt(i + 1) === 47)) i++;
+      while (
+        i < n &&
+        !(sql.charCodeAt(i) === 42 && i + 1 < n && sql.charCodeAt(i + 1) === 47)
+      )
+        i++;
       i += 2;
       continue;
     }
@@ -174,7 +195,12 @@ export function tokenize(sql: string): Token[] {
       let hasEsc = false;
       while (i < n) {
         const ic = sql.charCodeAt(i);
-        if (c === 34 && ic === 34 && i + 1 < n && sql.charCodeAt(i + 1) === 34) {
+        if (
+          c === 34 &&
+          ic === 34 &&
+          i + 1 < n &&
+          sql.charCodeAt(i + 1) === 34
+        ) {
           hasEsc = true;
           i += 2;
           continue;
@@ -303,7 +329,9 @@ export function splitSqlStatements(sql: string): string[] {
     if (c === 59 && !inSingle && !inDouble) {
       const trimmedCur = sql.slice(start, i).trim();
       if (/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(trimmedCur)) {
-        const cleanedNoStrings = trimmedCur.replace(/'(?:''|[^'])*'/g, "''").replace(/"(?:""|[^"])*"/g, '""');
+        const cleanedNoStrings = trimmedCur
+          .replace(/'(?:''|[^'])*'/g, "''")
+          .replace(/"(?:""|[^"])*"/g, '""');
         const hasBegin = /\bBEGIN\b/i.test(cleanedNoStrings);
         const endsWithEnd = /\bEND\s*$/i.test(cleanedNoStrings);
         if (hasBegin && !endsWithEnd) {

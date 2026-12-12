@@ -1,15 +1,21 @@
-import { afterEach, describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
-import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  createBrowserStorageAdapter,
   IndexedDbStorageAdapter,
+  type OpfsDirectoryHandleLike,
   OpfsStorageAdapter,
   OpfsSyncStorageAdapter,
-  createBrowserStorageAdapter,
   openBrowserDatabase,
-  type OpfsDirectoryHandleLike,
 } from '../src/lib/sqlite/adapters/browserStorage';
 import {
   NodeFileStorageAdapter,
@@ -54,7 +60,11 @@ function createMockOpfsRoot(): {
               if (chunk instanceof ArrayBuffer) {
                 pending = new Uint8Array(chunk.slice(0));
               } else {
-                const view = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                const view = new Uint8Array(
+                  chunk.buffer,
+                  chunk.byteOffset,
+                  chunk.byteLength,
+                );
                 pending = new Uint8Array(view.byteLength);
                 pending.set(view);
               }
@@ -210,7 +220,9 @@ describe('Server & Browser Persistence Adapters', () => {
       // Verify native bun:sqlite can open and verify integrity_check
       const native = new NativeBunSqlite(dbPath, { readonly: true });
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
-      expect(native.query('SELECT id, name, score FROM users ORDER BY id').values()).toEqual([
+      expect(
+        native.query('SELECT id, name, score FROM users ORDER BY id').values(),
+      ).toEqual([
         [1, 'Alice', 95.5],
         [2, 'Bob', 88],
       ]);
@@ -222,31 +234,43 @@ describe('Server & Browser Persistence Adapters', () => {
       await reopened.close({ save: true });
 
       const checkAgain = new NativeBunSqlite(dbPath, { readonly: true });
-      expect(checkAgain.query("SELECT score FROM users WHERE name = 'Bob'").values()).toEqual([[99.5]]);
+      expect(
+        checkAgain.query("SELECT score FROM users WHERE name = 'Bob'").values(),
+      ).toEqual([[99.5]]);
       checkAgain.close();
     });
 
     test('create: false throws on missing file, readonly rejects save, and reload restores disk state', async () => {
       const dir = makeTempDir();
       const missingPath = join(dir, 'missing.sqlite');
-      await expect(openFileDatabase(missingPath, { create: false })).rejects.toThrow();
+      await expect(
+        openFileDatabase(missingPath, { create: false }),
+      ).rejects.toThrow();
 
       const dbPath = join(dir, 'state.sqlite');
       const writer = await openFileDatabase(dbPath);
-      writer.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES (1, 'v1');");
+      writer.exec(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES (1, 'v1');",
+      );
       await writer.save();
       await writer.close();
 
       const ro = await openFileDatabase(dbPath, { readonly: true });
-      expect(ro.query('SELECT label FROM items WHERE id = 1').values()).toEqual([['v1']]);
+      expect(ro.query('SELECT label FROM items WHERE id = 1').values()).toEqual(
+        [['v1']],
+      );
       await expect(ro.save(true)).rejects.toThrow('read-only');
       await ro.close();
 
       const rw = await openFileDatabase(dbPath);
       rw.run("UPDATE items SET label = 'unsaved' WHERE id = 1");
-      expect(rw.query('SELECT label FROM items WHERE id = 1').values()).toEqual([['unsaved']]);
+      expect(rw.query('SELECT label FROM items WHERE id = 1').values()).toEqual(
+        [['unsaved']],
+      );
       await rw.reload();
-      expect(rw.query('SELECT label FROM items WHERE id = 1').values()).toEqual([['v1']]);
+      expect(rw.query('SELECT label FROM items WHERE id = 1').values()).toEqual(
+        [['v1']],
+      );
       await rw.close();
     });
 
@@ -294,7 +318,10 @@ describe('Server & Browser Persistence Adapters', () => {
 
       expect(saveCount).toBe(2);
       const native = NativeBunSqlite.deserialize(stored!);
-      expect(native.query('SELECT v FROM log ORDER BY v').values()).toEqual([[1], [2]]);
+      expect(native.query('SELECT v FROM log ORDER BY v').values()).toEqual([
+        [1],
+        [2],
+      ]);
       native.close();
     });
 
@@ -305,12 +332,16 @@ describe('Server & Browser Persistence Adapters', () => {
       expect(() => openFileDatabaseSync(dbPath, { create: false })).toThrow();
 
       const db = openFileDatabaseSync(dbPath);
-      db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES ('a', '1');");
+      db.exec(
+        "CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES ('a', '1');",
+      );
       saveFileDatabaseSync(db, dbPath);
       db.close();
 
       const reopened = openFileDatabaseSync(dbPath, { create: false });
-      expect(reopened.query("SELECT v FROM kv WHERE k = 'a'").values()).toEqual([['1']]);
+      expect(reopened.query("SELECT v FROM kv WHERE k = 'a'").values()).toEqual(
+        [['1']],
+      );
       reopened.close();
 
       const native = new NativeBunSqlite(dbPath, { readonly: true });
@@ -331,7 +362,9 @@ describe('Server & Browser Persistence Adapters', () => {
         prefer: 'opfs',
         opfsRoot: async () => root,
       });
-      db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (1, 'hello opfs');");
+      db.exec(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (1, 'hello opfs');",
+      );
       await db.save();
       await db.close();
 
@@ -341,7 +374,9 @@ describe('Server & Browser Persistence Adapters', () => {
 
       const native = NativeBunSqlite.deserialize(raw!);
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
-      expect(native.query('SELECT body FROM notes').values()).toEqual([['hello opfs']]);
+      expect(native.query('SELECT body FROM notes').values()).toEqual([
+        ['hello opfs'],
+      ]);
       native.close();
 
       await adapter.remove();
@@ -353,13 +388,22 @@ describe('Server & Browser Persistence Adapters', () => {
       const adapter = createBrowserStorageAdapter('app.sqlite', { idb });
       expect(adapter).toBeInstanceOf(IndexedDbStorageAdapter);
 
-      const db = await openBrowserDatabase('app.sqlite', { idb, autoSave: true, autoSaveDebounceMs: 5 });
+      const db = await openBrowserDatabase('app.sqlite', {
+        idb,
+        autoSave: true,
+        autoSaveDebounceMs: 5,
+      });
       db.exec('CREATE TABLE todos (id INTEGER PRIMARY KEY, title TEXT);');
       db.run('INSERT INTO todos (title) VALUES (?)', 'ship browser adapter');
       await db.close(); // autoSave flushes on close
 
-      const reloaded = await openBrowserDatabase('app.sqlite', { idb, create: false });
-      expect(reloaded.query('SELECT title FROM todos').values()).toEqual([['ship browser adapter']]);
+      const reloaded = await openBrowserDatabase('app.sqlite', {
+        idb,
+        create: false,
+      });
+      expect(reloaded.query('SELECT title FROM todos').values()).toEqual([
+        ['ship browser adapter'],
+      ]);
       const raw = reloaded.serialize();
       await reloaded.close();
 
@@ -374,7 +418,10 @@ describe('Server & Browser Persistence Adapters', () => {
     test('NodeFileStorageAdapter uses random-access savePages on in-place updates and enforces file locks', async () => {
       const dir = makeTempDir();
       const dbPath = join(dir, 'paged.sqlite');
-      const adapter = new NodeFileStorageAdapter(dbPath, { lockTimeoutMs: 500, staleLockMs: 50 });
+      const adapter = new NodeFileStorageAdapter(dbPath, {
+        lockTimeoutMs: 500,
+        staleLockMs: 50,
+      });
 
       let fullSaveCalls = 0;
       let pageSaveCalls = 0;
@@ -390,7 +437,9 @@ describe('Server & Browser Persistence Adapters', () => {
       };
 
       const db = await PersistentSqliteDatabase.open(adapter);
-      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, val INTEGER);');
+      db.exec(
+        'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, val INTEGER);',
+      );
       for (let i = 1; i <= 100; i++) {
         db.run('INSERT INTO items VALUES (?, ?, ?)', i, `item-${i}`, i * 10);
       }
@@ -399,7 +448,11 @@ describe('Server & Browser Persistence Adapters', () => {
       expect(pageSaveCalls).toBe(0);
 
       // In-place UPDATE should use savePages (random-access pwrite) without a full file rewrite!
-      db.run('UPDATE items SET label = ?, val = ? WHERE id = 42', 'patched-42', 4242);
+      db.run(
+        'UPDATE items SET label = ?, val = ? WHERE id = 42',
+        'patched-42',
+        4242,
+      );
       await db.save();
       expect(fullSaveCalls).toBe(1);
       expect(pageSaveCalls).toBe(1);
@@ -407,7 +460,9 @@ describe('Server & Browser Persistence Adapters', () => {
 
       const native = new NativeBunSqlite(dbPath, { readonly: true });
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
-      expect(native.query('SELECT label, val FROM items WHERE id = 42').values()).toEqual([['patched-42', 4242]]);
+      expect(
+        native.query('SELECT label, val FROM items WHERE id = 42').values(),
+      ).toEqual([['patched-42', 4242]]);
       native.close();
 
       // Verify stale .lock recovery
@@ -436,10 +491,16 @@ describe('Server & Browser Persistence Adapters', () => {
             async getFile() {
               const data = files.get(name) ?? new Uint8Array(0);
               const copy = data.slice();
-              return { async arrayBuffer() { return copy.buffer; } };
+              return {
+                async arrayBuffer() {
+                  return copy.buffer;
+                },
+              };
             },
             async createWritable() {
-              throw new Error('createWritable should not be called by OpfsSyncStorageAdapter');
+              throw new Error(
+                'createWritable should not be called by OpfsSyncStorageAdapter',
+              );
             },
             async createSyncAccessHandle() {
               return {
@@ -449,14 +510,22 @@ describe('Server & Browser Persistence Adapters', () => {
                 read(buffer, opts) {
                   const data = files.get(name) ?? new Uint8Array(0);
                   const at = opts?.at ?? 0;
-                  const target = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                  const target = new Uint8Array(
+                    buffer.buffer,
+                    buffer.byteOffset,
+                    buffer.byteLength,
+                  );
                   const slice = data.subarray(at, at + target.byteLength);
                   target.set(slice, 0);
                   return slice.byteLength;
                 },
                 write(buffer, opts) {
                   const at = opts?.at ?? 0;
-                  const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                  const src = new Uint8Array(
+                    buffer.buffer,
+                    buffer.byteOffset,
+                    buffer.byteLength,
+                  );
                   let data = files.get(name) ?? new Uint8Array(0);
                   if (at + src.byteLength > data.byteLength) {
                     const grown = new Uint8Array(at + src.byteLength);
@@ -470,7 +539,9 @@ describe('Server & Browser Persistence Adapters', () => {
                 truncate(newSize) {
                   const data = files.get(name) ?? new Uint8Array(0);
                   const next = new Uint8Array(newSize);
-                  next.set(data.subarray(0, Math.min(data.byteLength, newSize)));
+                  next.set(
+                    data.subarray(0, Math.min(data.byteLength, newSize)),
+                  );
                   files.set(name, next);
                 },
                 flush() {},
@@ -485,7 +556,10 @@ describe('Server & Browser Persistence Adapters', () => {
         },
       };
 
-      const adapter = new OpfsSyncStorageAdapter('worker.sqlite', async () => syncRoot);
+      const adapter = new OpfsSyncStorageAdapter(
+        'worker.sqlite',
+        async () => syncRoot,
+      );
       let pageWritesCount = 0;
       const origSavePages = adapter.savePages.bind(adapter);
       adapter.savePages = async (writes, total) => {
@@ -507,7 +581,9 @@ describe('Server & Browser Persistence Adapters', () => {
       const raw = await adapter.load();
       const native = NativeBunSqlite.deserialize(raw!);
       expect(native.query('PRAGMA integrity_check').values()).toEqual([['ok']]);
-      expect(native.query('SELECT msg FROM logs ORDER BY id').values()).toEqual([['first'], ['updated-in-place']]);
+      expect(native.query('SELECT msg FROM logs ORDER BY id').values()).toEqual(
+        [['first'], ['updated-in-place']],
+      );
       native.close();
     });
   });

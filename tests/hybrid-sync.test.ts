@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from '../src/lib/sqlite';
 import {
   ensureHandleWritePermission,
-  writeBytesToFileHandle,
   type LocalFileHandleLike,
+  writeBytesToFileHandle,
 } from '../src/services/localFileSync';
 import { OpfsSessionStorage } from '../src/workers/opfsStorage';
 
@@ -18,7 +18,11 @@ function createMockOpfsEnvironment() {
     getSize: () => backing.byteLength,
     read: (buffer: ArrayBufferView, options?: { at?: number }) => {
       const offset = options?.at ?? 0;
-      const target = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      const target = new Uint8Array(
+        buffer.buffer,
+        buffer.byteOffset,
+        buffer.byteLength,
+      );
       const slice = backing.subarray(offset, offset + target.byteLength);
       target.set(slice);
       return slice.byteLength;
@@ -26,7 +30,11 @@ function createMockOpfsEnvironment() {
     write: (buffer: ArrayBufferView, options?: { at?: number }) => {
       const offset = options?.at ?? 0;
       writeOffsets.push(offset);
-      const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      const src = new Uint8Array(
+        buffer.buffer,
+        buffer.byteOffset,
+        buffer.byteLength,
+      );
       const needed = offset + src.byteLength;
       if (needed > backing.byteLength) {
         const grown = new Uint8Array(needed);
@@ -101,7 +109,9 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
     initial.set([1, 2, 3, 4], 0);
     initial.set([10, 20, 30, 40], 4096);
 
-    expect(await storage.writeAllChunked(initial, () => false, 4096)).toBe(true);
+    expect(await storage.writeAllChunked(initial, () => false, 4096)).toBe(
+      true,
+    );
     expect(mockOpfs.getTruncateCount()).toBe(1);
     expect(mockOpfs.getWriteOffsets()).toEqual([0, 4096]);
     expect(await storage.readAll()).toEqual(initial);
@@ -112,19 +122,24 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
         { offset: 4096, bytes: new Uint8Array([99, 88, 77, 66]) },
         { offset: 0, bytes: new Uint8Array([5, 6, 7, 8]) },
       ],
-      8192
+      8192,
     );
     expect(patched).toBe(true);
     expect(mockOpfs.getTruncateCount()).toBe(1); // No truncate on page delta!
 
     const afterPatch = await storage.readAll();
     expect(afterPatch?.subarray(0, 4)).toEqual(new Uint8Array([5, 6, 7, 8]));
-    expect(afterPatch?.subarray(4096, 4100)).toEqual(new Uint8Array([99, 88, 77, 66]));
+    expect(afterPatch?.subarray(4096, 4100)).toEqual(
+      new Uint8Array([99, 88, 77, 66]),
+    );
 
     // Size mismatch cleanly returns false so caller can fall back to writeAll
-    expect(await storage.writePatches([{ offset: 0, bytes: new Uint8Array([1]) }], 12288)).toBe(
-      false
-    );
+    expect(
+      await storage.writePatches(
+        [{ offset: 0, bytes: new Uint8Array([1]) }],
+        12288,
+      ),
+    ).toBe(false);
 
     await storage.clear();
     expect(mockOpfs.isClosed()).toBe(true);
@@ -139,14 +154,22 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
         read: (buffer: ArrayBufferView, options?: { at?: number }) => {
           const offset = options?.at ?? 0;
           const src = files.get(name) ?? new Uint8Array(0);
-          const dst = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const dst = new Uint8Array(
+            buffer.buffer,
+            buffer.byteOffset,
+            buffer.byteLength,
+          );
           const slice = src.subarray(offset, offset + dst.byteLength);
           dst.set(slice);
           return slice.byteLength;
         },
         write: (buffer: ArrayBufferView, options?: { at?: number }) => {
           const offset = options?.at ?? 0;
-          const src = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const src = new Uint8Array(
+            buffer.buffer,
+            buffer.byteOffset,
+            buffer.byteLength,
+          );
           const cur = files.get(name) ?? new Uint8Array(0);
           const needed = offset + src.byteLength;
           let next = cur;
@@ -191,7 +214,7 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
       await storage.appendPatchLog(baseSize, [
         { offset: 40960, bytes: pagePatch },
         { offset: 0, bytes: headerPatch },
-      ])
+      ]),
     ).toBe(true);
 
     // Base `active.sqlite` was never created!
@@ -224,11 +247,13 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
 
     expect(delta.kind).toBe('pages');
     expect(delta.bytes.buffer).toBe(originalBuffer); // Zero full-buffer clone!
-    expect(delta.writes && delta.writes.length).toBeGreaterThanOrEqual(2);
+    expect(delta.writes?.length).toBeGreaterThanOrEqual(2);
 
     // Verify the patched bytes deserialize cleanly with the updated row
     const reopened = Database.deserialize(delta.bytes);
-    const rows = reopened.query('SELECT id, label FROM items ORDER BY id').all();
+    const rows = reopened
+      .query('SELECT id, label FROM items ORDER BY id')
+      .all();
     expect(rows).toEqual([
       { id: 1, label: 'alpha' },
       { id: 2, label: 'gamma' },
@@ -254,7 +279,9 @@ describe('Hybrid OPFS + File System Access sync helpers', () => {
       createWritable: async () => ({
         write: async (data) => {
           writtenChunks.push(
-            data instanceof Uint8Array ? data : new Uint8Array(await data.arrayBuffer())
+            data instanceof Uint8Array
+              ? data
+              : new Uint8Array(await data.arrayBuffer()),
           );
         },
         close: async () => {

@@ -1,14 +1,20 @@
-import { readFileSync } from 'node:fs';
 import { Database as BunSqlite } from 'bun:sqlite';
+import { readFileSync } from 'node:fs';
 import { Database } from '../src/lib/sqlite/node';
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1] + sorted[mid]) / 2
+    : sorted[mid];
 }
 
-function timeIt(fn: () => Uint8Array, warmup: number, iters: number): { ms: number; bytes: Uint8Array } {
+function timeIt(
+  fn: () => Uint8Array,
+  warmup: number,
+  iters: number,
+): { ms: number; bytes: Uint8Array } {
   let last!: Uint8Array;
   for (let i = 0; i < warmup; i++) last = fn();
   const times: number[] = [];
@@ -26,17 +32,24 @@ function report(
   customMs: number,
   bytes: Uint8Array,
   verifyTable: string,
-  expectedCount: number
+  expectedCount: number,
 ) {
   const ratio = customMs / bunMs;
-  const ratioStr = ratio >= 1 ? `${ratio.toFixed(1)}x slower` : `${(1 / ratio).toFixed(1)}x faster`;
+  const ratioStr =
+    ratio >= 1
+      ? `${ratio.toFixed(1)}x slower`
+      : `${(1 / ratio).toFixed(1)}x faster`;
   const checkDb = BunSqlite.deserialize(bytes);
-  const [[cnt]] = checkDb.query(`SELECT COUNT(*) FROM "${verifyTable}"`).values() as [[number]];
-  const [[integrity]] = checkDb.query('PRAGMA integrity_check').values() as [[string]];
+  const [[cnt]] = checkDb
+    .query(`SELECT COUNT(*) FROM "${verifyTable}"`)
+    .values() as [[number]];
+  const [[integrity]] = checkDb.query('PRAGMA integrity_check').values() as [
+    [string],
+  ];
   checkDb.close();
   const ok = cnt === expectedCount && integrity === 'ok';
   console.log(
-    `${name.padEnd(54)} | bun: ${bunMs.toFixed(2).padStart(7)} ms | custom: ${customMs.toFixed(2).padStart(7)} ms | ${ratioStr.padStart(12)} | ${(bytes.byteLength / 1024 / 1024).toFixed(2)} MB | ${ok ? 'OK' : `FAIL(cnt=${cnt},int=${integrity})`}`
+    `${name.padEnd(54)} | bun: ${bunMs.toFixed(2).padStart(7)} ms | custom: ${customMs.toFixed(2).padStart(7)} ms | ${ratioStr.padStart(12)} | ${(bytes.byteLength / 1024 / 1024).toFixed(2)} MB | ${ok ? 'OK' : `FAIL(cnt=${cnt},int=${integrity})`}`,
   );
 }
 
@@ -48,9 +61,13 @@ for (let start = 1; start <= 50_000; start += 100) {
   const end = Math.min(start + 99, 50_000);
   const tuples: string[] = [];
   for (let i = start; i <= end; i++) {
-    tuples.push(`(${i}, '${categories[i % 5]}', ${((i * 1.37) % 1000).toFixed(2)}, 'item_${i}', ${i % 2})`);
+    tuples.push(
+      `(${i}, '${categories[i % 5]}', ${((i * 1.37) % 1000).toFixed(2)}, 'item_${i}', ${i % 2})`,
+    );
   }
-  batch50kSqls.push(`INSERT INTO bench (id, cat, score, label, active) VALUES ${tuples.join(',')};`);
+  batch50kSqls.push(
+    `INSERT INTO bench (id, cat, score, label, active) VALUES ${tuples.join(',')};`,
+  );
 }
 
 const bun50k = new BunSqlite(':memory:');
@@ -76,7 +93,14 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
   const t1 = performance.now();
   const cFirst = custom50k.serialize();
   const cFirstMs = performance.now() - t1;
-  report('50k DB: 1st-ever cold serialize (unwarmed)', bFirstMs, cFirstMs, cFirst, 'bench', 50_000);
+  report(
+    '50k DB: 1st-ever cold serialize (unwarmed)',
+    bFirstMs,
+    cFirstMs,
+    cFirst,
+    'bench',
+    50_000,
+  );
 }
 
 // 1b. Cold dirty-table serialize (mutate 1 row in bench before each serialize, timed excluding UPDATE)
@@ -97,14 +121,28 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
     lastCustom = custom50k.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
-  report('50k DB: Dirty-table serialize (1-row UPDATE)', median(bTimes), median(cTimes), lastCustom, 'bench', 50_000);
+  report(
+    '50k DB: Dirty-table serialize (1-row UPDATE)',
+    median(bTimes),
+    median(cTimes),
+    lastCustom,
+    'bench',
+    50_000,
+  );
 }
 
 // 1c. Warm cached-page reuse (clean serialize)
 {
   const bRes = timeIt(() => bun50k.serialize(), 1, 5);
   const cRes = timeIt(() => custom50k.serialize(), 1, 5);
-  report('50k DB: Clean serialize (no table modified)', bRes.ms, cRes.ms, cRes.bytes, 'bench', 50_000);
+  report(
+    '50k DB: Clean serialize (no table modified)',
+    bRes.ms,
+    cRes.ms,
+    cRes.bytes,
+    'bench',
+    50_000,
+  );
 }
 
 bun50k.close();
@@ -122,7 +160,9 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   let k = 1;
   const bTimes: number[] = [];
   for (let i = 0; i < 4; i++) {
-    bunNw.run(`UPDATE Categories SET Description = 'desc_${k++}' WHERE CategoryID = 1`);
+    bunNw.run(
+      `UPDATE Categories SET Description = 'desc_${k++}' WHERE CategoryID = 1`,
+    );
     const t0 = performance.now();
     bunNw.serialize();
     if (i >= 1) bTimes.push(performance.now() - t0);
@@ -131,12 +171,21 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   const cTimes: number[] = [];
   let lastCustom!: Uint8Array;
   for (let i = 0; i < 4; i++) {
-    customNw.run(`UPDATE Categories SET Description = 'desc_${k++}' WHERE CategoryID = 1`);
+    customNw.run(
+      `UPDATE Categories SET Description = 'desc_${k++}' WHERE CategoryID = 1`,
+    );
     const t0 = performance.now();
     lastCustom = customNw.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
-  report('Northwind 24.7 MB: 1-row edit on Categories (8 rows)', median(bTimes), median(cTimes), lastCustom, 'Order Details', 609_283);
+  report(
+    'Northwind 24.7 MB: 1-row edit on Categories (8 rows)',
+    median(bTimes),
+    median(cTimes),
+    lastCustom,
+    'Order Details',
+    609_283,
+  );
 
   bunNw.close();
   customNw.close();
@@ -150,7 +199,9 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   let k = 1;
   const bTimes: number[] = [];
   for (let i = 0; i < 3; i++) {
-    bunNw.run(`UPDATE "Order Details" SET Quantity = ${10 + (k++ % 5)} WHERE OrderID = 10248 AND ProductID = 11`);
+    bunNw.run(
+      `UPDATE "Order Details" SET Quantity = ${10 + (k++ % 5)} WHERE OrderID = 10248 AND ProductID = 11`,
+    );
     const t0 = performance.now();
     bunNw.serialize();
     if (i >= 1) bTimes.push(performance.now() - t0);
@@ -159,12 +210,21 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
   const cTimes: number[] = [];
   let lastCustom!: Uint8Array;
   for (let i = 0; i < 3; i++) {
-    customNw.run(`UPDATE "Order Details" SET Quantity = ${10 + (k++ % 5)} WHERE OrderID = 10248 AND ProductID = 11`);
+    customNw.run(
+      `UPDATE "Order Details" SET Quantity = ${10 + (k++ % 5)} WHERE OrderID = 10248 AND ProductID = 11`,
+    );
     const t0 = performance.now();
     lastCustom = customNw.serialize();
     if (i >= 1) cTimes.push(performance.now() - t0);
   }
-  report('Northwind 24.7 MB: 1-row edit on Order Details (609k)', median(bTimes), median(cTimes), lastCustom, 'Order Details', 609_283);
+  report(
+    'Northwind 24.7 MB: 1-row edit on Order Details (609k)',
+    median(bTimes),
+    median(cTimes),
+    lastCustom,
+    'Order Details',
+    609_283,
+  );
 
   bunNw.close();
   customNw.close();

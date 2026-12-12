@@ -95,14 +95,19 @@ export function quoteIdent(name: string): string {
 }
 
 export function formatColumnDefSql(col: NewColumnDraft): string {
-  const parts: string[] = [quoteIdent(col.name.trim()), col.type.trim().toUpperCase() || 'TEXT'];
+  const parts: string[] = [
+    quoteIdent(col.name.trim()),
+    col.type.trim().toUpperCase() || 'TEXT',
+  ];
   if (col.pk) parts.push('PRIMARY KEY');
   if (col.notnull && !col.pk) parts.push('NOT NULL');
   if (col.dflt_value.trim() !== '') {
     const raw = col.dflt_value.trim();
     const isNum = !Number.isNaN(Number(raw));
     const isAlreadyQuoted = raw.startsWith("'") && raw.endsWith("'");
-    parts.push(`DEFAULT ${isNum || isAlreadyQuoted ? raw : `'${raw.replace(/'/g, "''")}'`}`);
+    parts.push(
+      `DEFAULT ${isNum || isAlreadyQuoted ? raw : `'${raw.replace(/'/g, "''")}'`}`,
+    );
   }
   return parts.join(' ');
 }

@@ -3,7 +3,8 @@ import { createDualDb } from './helpers';
 
 describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactions', () => {
   test('Constraints: NOT NULL, UNIQUE, PRIMARY KEY, CHECK, DEFAULT, GENERATED ALWAYS AS', () => {
-    const { custom, native, execBoth, assertQueryMatches, close } = createDualDb(`
+    const { custom, native, execBoth, assertQueryMatches, close } =
+      createDualDb(`
       CREATE TABLE users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         email TEXT NOT NULL UNIQUE,
@@ -23,27 +24,51 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
 
     try {
       execBoth(`INSERT INTO users (email, age) VALUES ('a@test.com', 25)`);
-      execBoth(`INSERT INTO users (email, age, role) VALUES ('b@test.com', 30, 'admin')`);
-      assertQueryMatches(`SELECT id, email, age, role, tag, label FROM users ORDER BY id`);
+      execBoth(
+        `INSERT INTO users (email, age, role) VALUES ('b@test.com', 30, 'admin')`,
+      );
+      assertQueryMatches(
+        `SELECT id, email, age, role, tag, label FROM users ORDER BY id`,
+      );
 
       // NOT NULL violation
-      expect(() => custom.exec(`INSERT INTO users (email, age) VALUES (NULL, 20)`)).toThrow();
-      expect(() => native.exec(`INSERT INTO users (email, age) VALUES (NULL, 20)`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO users (email, age) VALUES (NULL, 20)`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO users (email, age) VALUES (NULL, 20)`),
+      ).toThrow();
 
       // UNIQUE violation
-      expect(() => custom.exec(`INSERT INTO users (email, age) VALUES ('a@test.com', 22)`)).toThrow();
-      expect(() => native.exec(`INSERT INTO users (email, age) VALUES ('a@test.com', 22)`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO users (email, age) VALUES ('a@test.com', 22)`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO users (email, age) VALUES ('a@test.com', 22)`),
+      ).toThrow();
 
       // CHECK violation
-      expect(() => custom.exec(`INSERT INTO users (email, age) VALUES ('c@test.com', -1)`)).toThrow();
-      expect(() => native.exec(`INSERT INTO users (email, age) VALUES ('c@test.com', -1)`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO users (email, age) VALUES ('c@test.com', -1)`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO users (email, age) VALUES ('c@test.com', -1)`),
+      ).toThrow();
 
       // Composite PK & UNIQUE
       execBoth(`INSERT INTO pairs VALUES (1, 1, 'x'), (1, 2, 'y')`);
-      expect(() => custom.exec(`INSERT INTO pairs VALUES (1, 1, 'z')`)).toThrow();
-      expect(() => native.exec(`INSERT INTO pairs VALUES (1, 1, 'z')`)).toThrow();
-      expect(() => custom.exec(`INSERT INTO pairs VALUES (1, 3, 'x')`)).toThrow();
-      expect(() => native.exec(`INSERT INTO pairs VALUES (1, 3, 'x')`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO pairs VALUES (1, 1, 'z')`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO pairs VALUES (1, 1, 'z')`),
+      ).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO pairs VALUES (1, 3, 'x')`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO pairs VALUES (1, 3, 'x')`),
+      ).toThrow();
       assertQueryMatches(`SELECT a, b, v FROM pairs ORDER BY a, b`);
     } finally {
       close();
@@ -51,7 +76,8 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
   });
 
   test('FOREIGN KEY constraints and PRAGMA foreign_keys', () => {
-    const { custom, native, execBoth, assertQueryMatches, close } = createDualDb(`
+    const { custom, native, execBoth, assertQueryMatches, close } =
+      createDualDb(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE parents (
         id INTEGER PRIMARY KEY,
@@ -80,8 +106,12 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
       execBoth(`INSERT INTO children_restrict VALUES (30, 3)`);
 
       // Invalid parent_id rejected
-      expect(() => custom.exec(`INSERT INTO children_cascade VALUES (12, 999)`)).toThrow();
-      expect(() => native.exec(`INSERT INTO children_cascade VALUES (12, 999)`)).toThrow();
+      expect(() =>
+        custom.exec(`INSERT INTO children_cascade VALUES (12, 999)`),
+      ).toThrow();
+      expect(() =>
+        native.exec(`INSERT INTO children_cascade VALUES (12, 999)`),
+      ).toThrow();
 
       // RESTRICT rejects delete of referenced parent 3
       expect(() => custom.exec(`DELETE FROM parents WHERE id = 3`)).toThrow();
@@ -89,18 +119,26 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
 
       // ON DELETE CASCADE & ON DELETE SET NULL on parent 1
       execBoth(`DELETE FROM parents WHERE id = 1`);
-      assertQueryMatches(`SELECT id, parent_id FROM children_cascade ORDER BY id`);
-      assertQueryMatches(`SELECT id, parent_id FROM children_setnull ORDER BY id`);
+      assertQueryMatches(
+        `SELECT id, parent_id FROM children_cascade ORDER BY id`,
+      );
+      assertQueryMatches(
+        `SELECT id, parent_id FROM children_setnull ORDER BY id`,
+      );
 
       // ON UPDATE CASCADE on parent 2 -> 200
       execBoth(`UPDATE parents SET id = 200 WHERE id = 2`);
-      assertQueryMatches(`SELECT id, parent_id FROM children_cascade ORDER BY id`);
+      assertQueryMatches(
+        `SELECT id, parent_id FROM children_cascade ORDER BY id`,
+      );
 
       // PRAGMA foreign_keys = OFF allows orphan insert
       execBoth(`PRAGMA foreign_keys = OFF`);
       assertQueryMatches(`PRAGMA foreign_keys`);
       execBoth(`INSERT INTO children_cascade VALUES (13, 888)`);
-      assertQueryMatches(`SELECT id, parent_id FROM children_cascade ORDER BY id`);
+      assertQueryMatches(
+        `SELECT id, parent_id FROM children_cascade ORDER BY id`,
+      );
     } finally {
       close();
     }
@@ -120,20 +158,30 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
 
     try {
       // INSERT ... SELECT
-      execBoth(`INSERT INTO items (id, code, qty) SELECT id, code, qty FROM staging`);
+      execBoth(
+        `INSERT INTO items (id, code, qty) SELECT id, code, qty FROM staging`,
+      );
       assertQueryMatches(`SELECT id, code, qty, note FROM items ORDER BY id`);
 
       // INSERT OR IGNORE
-      execBoth(`INSERT OR IGNORE INTO items (id, code, qty) VALUES (1, 'A', 999), (3, 'C', 30)`);
+      execBoth(
+        `INSERT OR IGNORE INTO items (id, code, qty) VALUES (1, 'A', 999), (3, 'C', 30)`,
+      );
       assertQueryMatches(`SELECT id, code, qty FROM items ORDER BY id`);
 
       // INSERT OR REPLACE / REPLACE INTO
-      execBoth(`INSERT OR REPLACE INTO items (id, code, qty, note) VALUES (2, 'B', 25, 'replaced')`);
-      execBoth(`REPLACE INTO items (id, code, qty, note) VALUES (4, 'D', 40, 'new')`);
+      execBoth(
+        `INSERT OR REPLACE INTO items (id, code, qty, note) VALUES (2, 'B', 25, 'replaced')`,
+      );
+      execBoth(
+        `REPLACE INTO items (id, code, qty, note) VALUES (4, 'D', 40, 'new')`,
+      );
       assertQueryMatches(`SELECT id, code, qty, note FROM items ORDER BY id`);
 
       // ON CONFLICT DO NOTHING
-      execBoth(`INSERT INTO items (id, code, qty) VALUES (1, 'A', 100) ON CONFLICT (id) DO NOTHING`);
+      execBoth(
+        `INSERT INTO items (id, code, qty) VALUES (1, 'A', 100) ON CONFLICT (id) DO NOTHING`,
+      );
       assertQueryMatches(`SELECT id, code, qty FROM items ORDER BY id`);
 
       // ON CONFLICT DO UPDATE SET ... excluded.*
@@ -166,14 +214,12 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
 
     try {
       assertQueryMatches(
-        `INSERT INTO tasks (id, title) VALUES (1, 'One'), (2, 'Two') RETURNING id, title, done`
+        `INSERT INTO tasks (id, title) VALUES (1, 'One'), (2, 'Two') RETURNING id, title, done`,
       );
       assertQueryMatches(
-        `UPDATE tasks SET done = 1 WHERE id = 1 RETURNING id, title || '!' AS shout, done`
+        `UPDATE tasks SET done = 1 WHERE id = 1 RETURNING id, title || '!' AS shout, done`,
       );
-      assertQueryMatches(
-        `DELETE FROM tasks WHERE id = 2 RETURNING id, title`
-      );
+      assertQueryMatches(`DELETE FROM tasks WHERE id = 2 RETURNING id, title`);
       assertQueryMatches(`SELECT id, title, done FROM tasks ORDER BY id`);
     } finally {
       close();
@@ -198,15 +244,21 @@ describe('SQL Phase 4: Constraints, Upserts, RETURNING, Extended DML, Transactio
       assertQueryMatches(`SELECT id, prod, stock FROM inventory ORDER BY id`);
 
       // UPDATE / DELETE with ORDER BY ... LIMIT (SQLITE_ENABLE_UPDATE_DELETE_LIMIT)
-      custom.exec(`UPDATE inventory SET stock = stock + 100 ORDER BY stock ASC LIMIT 1`);
-      expect(custom.query(`SELECT id, stock FROM inventory ORDER BY id`).values()).toEqual([
+      custom.exec(
+        `UPDATE inventory SET stock = stock + 100 ORDER BY stock ASC LIMIT 1`,
+      );
+      expect(
+        custom.query(`SELECT id, stock FROM inventory ORDER BY id`).values(),
+      ).toEqual([
         [1, 17],
         [2, 105],
         [3, 23],
       ]);
 
       custom.exec(`DELETE FROM inventory ORDER BY id DESC LIMIT 1`);
-      expect(custom.query(`SELECT id, prod FROM inventory ORDER BY id`).values()).toEqual([
+      expect(
+        custom.query(`SELECT id, prod FROM inventory ORDER BY id`).values(),
+      ).toEqual([
         [1, 'Apple'],
         [2, 'Banana'],
       ]);

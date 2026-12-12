@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
 import { Database as NativeBunSqlite } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
 import { Database } from '../src/lib/sqlite/engine/database';
 import { createSampleTestDbBytes } from '../tests/helpers';
 
@@ -85,7 +85,14 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
 
   test('executes PRAGMA table_info and PRAGMA header', () => {
     const [info] = db.execRaw(`PRAGMA table_info("tasks");`);
-    expect(info.columns).toEqual(['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk']);
+    expect(info.columns).toEqual([
+      'cid',
+      'name',
+      'type',
+      'notnull',
+      'dflt_value',
+      'pk',
+    ]);
     expect(info.values.length).toBe(8);
     expect(info.values[0][1]).toBe('id');
     expect(info.values[0][5]).toBe(1);
@@ -141,11 +148,15 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     const exportedBytes = editable.exportBytes();
     const nativeDb = NativeBunSqlite.deserialize(exportedBytes);
 
-    const integrity = nativeDb.query('PRAGMA integrity_check;').all() as { integrity_check: string }[];
+    const integrity = nativeDb.query('PRAGMA integrity_check;').all() as {
+      integrity_check: string;
+    }[];
     expect(integrity).toEqual([{ integrity_check: 'ok' }]);
 
     const notesRows = nativeDb.query('SELECT * FROM notes').all();
-    expect(notesRows).toEqual([{ id: 1, title: 'First Note', body: 'Updated body text' }]);
+    expect(notesRows).toEqual([
+      { id: 1, title: 'First Note', body: 'Updated body text' },
+    ]);
 
     const updatedUsers = nativeDb
       .query('SELECT id, username FROM users WHERE id IN (1, 6) ORDER BY id')
@@ -155,13 +166,19 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
       { id: 6, username: 'kamran_new' },
     ]);
 
-    const logCount = nativeDb.query('SELECT COUNT(*) AS cnt FROM activity_logs').get() as {
+    const logCount = nativeDb
+      .query('SELECT COUNT(*) AS cnt FROM activity_logs')
+      .get() as {
       cnt: number;
     };
     expect(logCount.cnt).toBe(4);
 
     // Verify view still works in native SQLite after round-trip
-    const summary = nativeDb.query('SELECT project_id, owner FROM v_project_summary ORDER BY project_id').all();
+    const summary = nativeDb
+      .query(
+        'SELECT project_id, owner FROM v_project_summary ORDER BY project_id',
+      )
+      .all();
     expect(summary[0]).toEqual({ project_id: 1, owner: 'leyla_updated' });
 
     nativeDb.close();
@@ -175,7 +192,9 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     `);
     const bytes = fresh.exportBytes();
     const nativeDb = NativeBunSqlite.deserialize(bytes);
-    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([{ integrity_check: 'ok' }]);
+    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([
+      { integrity_check: 'ok' },
+    ]);
     expect(nativeDb.query('SELECT * FROM items ORDER BY id').all()).toEqual([
       { id: 1, label: 'Coffee', price: 4.5 },
       { id: 2, label: 'Tea', price: 2.25 },
@@ -189,7 +208,7 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     // 1. Create view via direct API
     editable.createView(
       'v_engineers',
-      `SELECT id, username, email FROM users WHERE role = 'engineer' ORDER BY id`
+      `SELECT id, username, email FROM users WHERE role = 'engineer' ORDER BY id`,
     );
     const engData = editable.readTableData('v_engineers');
     expect(engData.columns).toEqual(['id', 'username', 'email']);
@@ -199,9 +218,11 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     editable.updateView(
       'v_engineers',
       'v_active_engineers',
-      `SELECT username FROM users WHERE role = 'engineer' AND is_active = 1 ORDER BY username`
+      `SELECT username FROM users WHERE role = 'engineer' AND is_active = 1 ORDER BY username`,
     );
-    expect(editable.getSchema().some((s) => s.name === 'v_engineers')).toBe(false);
+    expect(editable.getSchema().some((s) => s.name === 'v_engineers')).toBe(
+      false,
+    );
     const activeEng = editable.readTableData('v_active_engineers');
     expect(activeEng.rows).toEqual([['murad_dev'], ['rashad_k']]);
 
@@ -210,13 +231,17 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
       CREATE VIEW v_high_budget AS SELECT name, budget FROM projects WHERE budget > 10000;
       DROP VIEW IF EXISTS v_nonexistent;
     `);
-    const [hb] = editable.execRaw(`SELECT name FROM v_high_budget ORDER BY budget DESC;`);
+    const [hb] = editable.execRaw(
+      `SELECT name FROM v_high_budget ORDER BY budget DESC;`,
+    );
     expect(hb.values.length).toBeGreaterThan(0);
 
     // 4. Export binary and verify in native bun:sqlite
     const exported = editable.exportBytes();
     const nativeDb = NativeBunSqlite.deserialize(exported);
-    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([{ integrity_check: 'ok' }]);
+    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([
+      { integrity_check: 'ok' },
+    ]);
     expect(nativeDb.query('SELECT * FROM v_active_engineers').all()).toEqual([
       { username: 'murad_dev' },
       { username: 'rashad_k' },
@@ -252,7 +277,9 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     const [dtRes] = editable.execRaw(`
       SELECT DATETIME('1997-01-01') AS dt, DATE('1997-05-12 14:30:00') AS d, STRFTIME('%Y', '2026-12-09') AS yr;
     `);
-    expect(dtRes.values).toEqual([['1997-01-01 00:00:00', '1997-05-12', '2026']]);
+    expect(dtRes.values).toEqual([
+      ['1997-01-01 00:00:00', '1997-05-12', '2026'],
+    ]);
 
     // View cache should populate and invalidate automatically after mutation
     const firstRead = editable.readTableData('v_project_summary');
@@ -292,25 +319,43 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     `);
 
     expect(rows.values[0]).toEqual([
-      123, 'integer',
-      3.5, 'real',
-      42.25, 'real',
-      '99', 'text',
-      '48656C6C6F', 'blob', "X'48656C6C6F'",
+      123,
+      'integer',
+      3.5,
+      'real',
+      42.25,
+      'real',
+      '99',
+      'text',
+      '48656C6C6F',
+      'blob',
+      "X'48656C6C6F'",
     ]);
     expect(rows.values[1]).toEqual([
-      7, 'integer',
-      2, 'integer',
-      100, 'integer',
-      'world', 'text',
-      '00000000', 'blob', "X'00000000'",
+      7,
+      'integer',
+      2,
+      'integer',
+      100,
+      'integer',
+      'world',
+      'text',
+      '00000000',
+      'blob',
+      "X'00000000'",
     ]);
     expect(rows.values[2]).toEqual([
-      null, 'null',
-      null, 'null',
-      'not_a_num', 'text',
-      null, 'null',
-      '000102', 'blob', "X'000102'",
+      null,
+      'null',
+      null,
+      'null',
+      'not_a_num',
+      'text',
+      null,
+      'null',
+      '000102',
+      'blob',
+      "X'000102'",
     ]);
 
     // UPDATE affinity coercion + BLOB equality in WHERE
@@ -328,7 +373,11 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
     const [orderedBlobs] = fresh.execRaw(`
       SELECT HEX(blob_col) FROM typed_items ORDER BY blob_col ASC;
     `);
-    expect(orderedBlobs.values).toEqual([['00000000'], ['000102'], ['48656C6C6F']]);
+    expect(orderedBlobs.values).toEqual([
+      ['00000000'],
+      ['000102'],
+      ['48656C6C6F'],
+    ]);
 
     // CAST expressions (INTEGER, NUMERIC, TEXT, BLOB)
     const [castRes] = fresh.execRaw(`
@@ -340,14 +389,20 @@ describe('Custom zero-dependency SQLite3 parser & query engine', () => {
         QUOTE('O''Reilly'),
         QUOTE(NULL);
     `);
-    expect(castRes.values).toEqual([[42, 3.5, '4869', 'Hi', "'O''Reilly'", 'NULL']]);
+    expect(castRes.values).toEqual([
+      [42, 3.5, '4869', 'Hi', "'O''Reilly'", 'NULL'],
+    ]);
 
     // Round-trip export to native bun:sqlite
     const exported = fresh.exportBytes();
     const nativeDb = NativeBunSqlite.deserialize(exported);
-    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([{ integrity_check: 'ok' }]);
+    expect(nativeDb.query('PRAGMA integrity_check;').all()).toEqual([
+      { integrity_check: 'ok' },
+    ]);
     const nativeBlobs = nativeDb
-      .query('SELECT id, int_col, text_col, HEX(blob_col) AS h FROM typed_items ORDER BY id')
+      .query(
+        'SELECT id, int_col, text_col, HEX(blob_col) AS h FROM typed_items ORDER BY id',
+      )
       .all();
     expect(nativeBlobs).toEqual([
       { id: 1, int_col: 456, text_col: '777', h: '48656C6C6F' },

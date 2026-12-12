@@ -1,19 +1,16 @@
-export { Database, default, registerSyncFileHooks, type SyncFileHooks } from './engine/database';
-export { Statement } from './engine/statement';
-export { SQLiteError } from './core/error';
-export { constants } from './core/constants';
 export { PersistentSqliteDatabase } from './adapters/persistentDatabase';
-export {
-  createEmptyDatabase,
-  executeSql,
-  openDatabaseFromBytes,
-  queryTablePage,
-  readSchema,
-} from './sqliteEngine';
+export type {
+  OpenPersistentOptions,
+  PageWrite,
+  SqliteStorageAdapter,
+} from './adapters/types';
+export type { MasterRow, SqliteHeader } from './binary/types';
 export {
   serializeSqliteDatabase,
   serializeSqliteDatabaseWithMetadata,
 } from './binary/writer';
+export { constants } from './core/constants';
+export { SQLiteError } from './core/error';
 export type {
   AggregateOptions,
   CellValue,
@@ -33,9 +30,17 @@ export type {
   TypedArrayLike,
   UpdateHook,
 } from './core/types';
-export type { MasterRow, SqliteHeader } from './binary/types';
-export type {
-  OpenPersistentOptions,
-  PageWrite,
-  SqliteStorageAdapter,
-} from './adapters/types';
+export {
+  Database,
+  default,
+  registerSyncFileHooks,
+  type SyncFileHooks,
+} from './engine/database';
+export { Statement } from './engine/statement';
+export {
+  createEmptyDatabase,
+  executeSql,
+  openDatabaseFromBytes,
+  queryTablePage,
+  readSchema,
+} from './sqliteEngine';

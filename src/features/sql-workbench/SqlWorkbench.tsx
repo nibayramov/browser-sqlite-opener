@@ -1,5 +1,13 @@
+import {
+  AlertCircle,
+  Clock,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { memo, useCallback, useMemo } from 'react';
-import { AlertCircle, Clock, Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useStore } from '../../stores/createStore';
 import { dbStore } from '../../stores/dbStore';
 import {
@@ -22,18 +30,27 @@ const SqlTabBar = memo(function SqlTabBar() {
 
   return (
     <div className="flex items-center border-b border-border bg-bg px-2.5 pt-1">
-      <div className="flex items-center gap-1 overflow-x-auto">
+      <div role="tablist" className="flex items-center gap-1 overflow-x-auto">
         {sqlTabs.map((tab) => {
           const isActive = tab.id === activeSqlTabId;
           return (
             <div
               key={tab.id}
+              role="tab"
+              tabIndex={0}
+              aria-selected={isActive}
               className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 py-1 text-xs ${
                 isActive
                   ? 'border-border bg-bg-elevated text-text'
                   : 'border-transparent bg-transparent text-text-muted hover:bg-bg-hover hover:text-text'
               }`}
               onClick={() => selectSqlTab(tab.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  selectSqlTab(tab.id);
+                }
+              }}
             >
               <span>{tab.title}</span>
               {sqlTabs.length > 1 && (
@@ -68,7 +85,9 @@ const SqlTabBar = memo(function SqlTabBar() {
 const SqlSnippetsBar = memo(function SqlSnippetsBar() {
   const firstTable = useStore(
     dbStore,
-    (s) => s.schema.find((item) => item.type === 'table' || item.type === 'view')?.name
+    (s) =>
+      s.schema.find((item) => item.type === 'table' || item.type === 'view')
+        ?.name,
   );
   const sqlRunning = useStore(workspaceStore, (s) => s.sqlRunning);
 
@@ -95,7 +114,7 @@ const SqlSnippetsBar = memo(function SqlSnippetsBar() {
           ]
         : []),
     ],
-    [firstTable]
+    [firstTable],
   );
 
   return (
@@ -143,6 +162,7 @@ const SqlResultsPane = memo(function SqlResultsPane() {
       ) : (
         activeTab.results.map((res, idx) => (
           <DataGrid
+            // biome-ignore lint/suspicious/noArrayIndexKey: query results are positional per statement
             key={`${activeTab.id}-res-${idx}`}
             result={res}
             exportBaseName={`query_result_${idx + 1}`}
@@ -175,21 +195,25 @@ const QueryHistorySidebar = memo(function QueryHistorySidebar() {
       </div>
       <ul className="m-0 list-none overflow-y-auto p-0">
         {history.map((entry) => (
-          <li
-            key={entry.id}
-            className="cursor-pointer border-b border-border px-2.5 py-2 hover:bg-bg-hover"
-            onClick={() => updateActiveSqlText(entry.sql)}
-            title={entry.sql}
-          >
-            <code className="mb-1 block truncate text-[11px]">{entry.sql}</code>
-            <div
-              className={`flex justify-between font-mono text-[11px] tabular-nums ${
-                entry.error ? 'text-danger' : 'text-text-muted'
-              }`}
+          <li key={entry.id} className="border-b border-border">
+            <button
+              type="button"
+              className="w-full cursor-pointer border-0 bg-transparent px-2.5 py-2 text-left hover:bg-bg-hover"
+              onClick={() => updateActiveSqlText(entry.sql)}
+              title={entry.sql}
             >
-              <span>{entry.durationMs.toFixed(1)} ms</span>
-              <span>{entry.error ? 'Error' : `${entry.rowCount} rows`}</span>
-            </div>
+              <code className="mb-1 block truncate text-[11px]">
+                {entry.sql}
+              </code>
+              <div
+                className={`flex justify-between font-mono text-[11px] tabular-nums ${
+                  entry.error ? 'text-danger' : 'text-text-muted'
+                }`}
+              >
+                <span>{entry.durationMs.toFixed(1)} ms</span>
+                <span>{entry.error ? 'Error' : `${entry.rowCount} rows`}</span>
+              </div>
+            </button>
           </li>
         ))}
       </ul>
@@ -202,11 +226,11 @@ export const SqlWorkbench = memo(function SqlWorkbench() {
   const activeSqlTabId = useStore(workspaceStore, (s) => s.activeSqlTabId);
   const activeTabSql = useStore(
     workspaceStore,
-    (s) => s.sqlTabs.find((t) => t.id === s.activeSqlTabId)?.sql ?? ''
+    (s) => s.sqlTabs.find((t) => t.id === s.activeSqlTabId)?.sql ?? '',
   );
   const activeTabError = useStore(
     workspaceStore,
-    (s) => s.sqlTabs.find((t) => t.id === s.activeSqlTabId)?.error ?? null
+    (s) => s.sqlTabs.find((t) => t.id === s.activeSqlTabId)?.error ?? null,
   );
 
   // Buffer keystrokes without triggering React re-renders across the workbench or DataGrid
@@ -214,7 +238,7 @@ export const SqlWorkbench = memo(function SqlWorkbench() {
     (nextSql: string) => {
       setLiveSqlBuffer(activeSqlTabId, nextSql);
     },
-    [activeSqlTabId]
+    [activeSqlTabId],
   );
 
   const handleEditorBlur = useCallback(() => {

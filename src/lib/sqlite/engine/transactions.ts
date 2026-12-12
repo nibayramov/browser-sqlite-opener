@@ -30,7 +30,10 @@ export function takeSnapshot(ctx: EngineContext): DatabaseSnapshot {
   };
 }
 
-export function restoreSnapshot(ctx: EngineContext, snap: DatabaseSnapshot): void {
+export function restoreSnapshot(
+  ctx: EngineContext,
+  snap: DatabaseSnapshot,
+): void {
   ctx.masterRows = snap.masterRows.map((m) => ({ ...m }));
   ctx.tableCache = new Map();
   for (const [k, v] of snap.tableCache.entries()) {
@@ -77,7 +80,10 @@ export function commitTransaction(ctx: EngineContext): void {
   ctx.savepoints = [];
 }
 
-export function rollbackTransaction(ctx: EngineContext, savepoint?: string): void {
+export function rollbackTransaction(
+  ctx: EngineContext,
+  savepoint?: string,
+): void {
   if (savepoint) {
     const spName = savepoint.toLowerCase();
     let idx = -1;
@@ -102,7 +108,10 @@ export function rollbackTransaction(ctx: EngineContext, savepoint?: string): voi
 }
 
 export function createSavepoint(ctx: EngineContext, name: string): void {
-  ctx.savepoints.push({ name: name.toLowerCase(), snapshot: takeSnapshot(ctx) });
+  ctx.savepoints.push({
+    name: name.toLowerCase(),
+    snapshot: takeSnapshot(ctx),
+  });
 }
 
 export function releaseSavepoint(ctx: EngineContext, name: string): void {

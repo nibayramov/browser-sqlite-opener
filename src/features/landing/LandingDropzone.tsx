@@ -1,4 +1,3 @@
-import { memo } from 'react';
 import {
   Database as DatabaseIcon,
   FilePlus2,
@@ -8,6 +7,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
+import { memo } from 'react';
 import { formatBytes } from '../../services/sqlBuilder';
 import { useStore } from '../../stores/createStore';
 import { dbStore } from '../../stores/dbStore';
@@ -59,8 +59,9 @@ export const LandingDropzone = memo(function LandingDropzone({
             Open or Edit a SQLite Database in Your Browser
           </h1>
           <p className="m-0 max-w-[440px] text-[13px] leading-relaxed text-text-muted">
-            Runs 100% locally in a Web Worker with OPFS persistence and live File System Access sync
-            back to your local <code>.sqlite</code> file.
+            Runs 100% locally in a Web Worker with OPFS persistence and live
+            File System Access sync back to your local <code>.sqlite</code>{' '}
+            file.
           </p>
         </div>
 
@@ -153,7 +154,8 @@ export const LandingDropzone = memo(function LandingDropzone({
         </div>
 
         <span className="text-[11px] text-text-subtle">
-          Drag and drop any SQLite database file (any extension or none) anywhere on this window.
+          Drag and drop any SQLite database file (any extension or none)
+          anywhere on this window.
         </span>
       </div>
     </main>

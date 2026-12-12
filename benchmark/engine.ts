@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { Database as BunSqlite } from 'bun:sqlite';
+import { readFileSync } from 'node:fs';
 import { Database } from '../src/lib/sqlite/node';
 
 interface BenchResult {
@@ -16,10 +16,16 @@ interface BenchResult {
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1] + sorted[mid]) / 2
+    : sorted[mid];
 }
 
-function timeIt(fn: () => unknown, warmup: number, iters: number): { ms: number; lastResult: unknown } {
+function timeIt(
+  fn: () => unknown,
+  warmup: number,
+  iters: number,
+): { ms: number; lastResult: unknown } {
   let lastResult: unknown;
   for (let i = 0; i < warmup; i++) {
     lastResult = fn();
@@ -42,15 +48,20 @@ function record(
   customMs: number,
   iters: number,
   rows: number,
-  match: boolean
+  match: boolean,
 ) {
   const ratio = bunMs > 0 ? customMs / bunMs : 0;
   results.push({ category, name, bunMs, customMs, ratio, iters, rows, match });
-  const ratioStr = ratio >= 1 ? `${ratio.toFixed(1)}x slower` : `${(1 / ratio).toFixed(1)}x faster`;
+  const ratioStr =
+    ratio >= 1
+      ? `${ratio.toFixed(1)}x slower`
+      : `${(1 / ratio).toFixed(1)}x faster`;
   console.log(
     `[${category}] ${name.padEnd(46)} | bun: ${bunMs.toFixed(2).padStart(8)} ms | custom: ${customMs
       .toFixed(2)
-      .padStart(9)} ms | ${ratioStr.padStart(14)} | rows=${rows} ${match ? 'OK' : 'DIFF!'}`
+      .padStart(
+        9,
+      )} ms | ${ratioStr.padStart(14)} | rows=${rows} ${match ? 'OK' : 'DIFF!'}`,
   );
 }
 
@@ -63,7 +74,9 @@ const nwBytes = new Uint8Array(readFileSync(northwindPath));
 {
   const b = BunSqlite.deserialize(nwBytes);
   const tables = b
-    .query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .query(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
     .values() as [string][];
   const counts = tables.map(([t]) => {
     const [[c]] = b.query(`SELECT COUNT(*) FROM "${t}"`).values() as [[number]];
@@ -86,7 +99,7 @@ console.log('\n--- Running Benchmarks ---\n');
       return 1;
     },
     1,
-    5
+    5,
   );
   const cRes = timeIt(
     () => {
@@ -95,9 +108,17 @@ console.log('\n--- Running Benchmarks ---\n');
       return 1;
     },
     1,
-    5
+    5,
   );
-  record('Northwind Cold', 'Open/parse 24.7 MB DB from Uint8Array', bRes.ms, cRes.ms, 5, 0, true);
+  record(
+    'Northwind Cold',
+    'Open/parse 24.7 MB DB from Uint8Array',
+    bRes.ms,
+    cRes.ms,
+    5,
+    0,
+    true,
+  );
 }
 
 {
@@ -110,7 +131,7 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const cRes = timeIt(
     () => {
@@ -120,11 +141,19 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const bv = bRes.lastResult as unknown[][];
   const cv = cRes.lastResult as unknown[][];
-  record('Northwind Cold', 'Cold COUNT(*) on "Order Details"', bRes.ms, cRes.ms, 3, Number(bv[0][0]), bv[0][0] === cv[0][0]);
+  record(
+    'Northwind Cold',
+    'Cold COUNT(*) on "Order Details"',
+    bRes.ms,
+    cRes.ms,
+    3,
+    Number(bv[0][0]),
+    bv[0][0] === cv[0][0],
+  );
 }
 
 {
@@ -137,7 +166,7 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const cRes = timeIt(
     () => {
@@ -147,11 +176,19 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const bv = bRes.lastResult as unknown[][];
   const cv = cRes.lastResult as unknown[][];
-  record('Northwind Cold', 'Cold LIMIT 50 OFFSET 0 on "Order Details"', bRes.ms, cRes.ms, 3, bv.length, bv.length === cv.length);
+  record(
+    'Northwind Cold',
+    'Cold LIMIT 50 OFFSET 0 on "Order Details"',
+    bRes.ms,
+    cRes.ms,
+    3,
+    bv.length,
+    bv.length === cv.length,
+  );
 }
 
 {
@@ -164,7 +201,7 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const cRes = timeIt(
     () => {
@@ -174,11 +211,19 @@ console.log('\n--- Running Benchmarks ---\n');
       return v;
     },
     1,
-    3
+    3,
   );
   const bv = bRes.lastResult as unknown[][];
   const cv = cRes.lastResult as unknown[][];
-  record('Northwind Cold', 'Cold LIMIT 50 OFFSET 50000 on "Order Details"', bRes.ms, cRes.ms, 3, bv.length, bv.length === cv.length);
+  record(
+    'Northwind Cold',
+    'Cold LIMIT 50 OFFSET 50000 on "Order Details"',
+    bRes.ms,
+    cRes.ms,
+    3,
+    bv.length,
+    bv.length === cv.length,
+  );
 }
 
 // ============================================================================
@@ -199,37 +244,37 @@ function benchNorthwindQuery(name: string, sql: string, iters = 5, warmup = 1) {
 benchNorthwindQuery(
   'COUNT(*) on "Order Details" (warm)',
   'SELECT COUNT(*) FROM "Order Details"',
-  10
+  10,
 );
 
 benchNorthwindQuery(
   'WHERE selective (UnitPrice > 100) on OD',
   'SELECT OrderID, ProductID, UnitPrice, Quantity FROM "Order Details" WHERE UnitPrice > 100',
-  5
+  5,
 );
 
 benchNorthwindQuery(
   'WHERE broad (Quantity >= 20) on OD',
   'SELECT OrderID, ProductID, Quantity FROM "Order Details" WHERE Quantity >= 20',
-  3
+  3,
 );
 
 benchNorthwindQuery(
   'ORDER BY UnitPrice DESC LIMIT 50 (Top-K) on OD',
   'SELECT OrderID, ProductID, UnitPrice, Quantity FROM "Order Details" ORDER BY UnitPrice DESC, OrderID ASC LIMIT 50',
-  3
+  3,
 );
 
 benchNorthwindQuery(
   'GROUP BY ProductID (low-card agg) on OD',
   'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2), MIN(UnitPrice), MAX(UnitPrice) FROM "Order Details" GROUP BY ProductID ORDER BY ProductID',
-  3
+  3,
 );
 
 benchNorthwindQuery(
   'GROUP BY OrderID (high-card) + LIMIT 20 on OD',
   'SELECT OrderID, COUNT(*) AS cnt, ROUND(SUM(UnitPrice * Quantity * (1 - Discount)), 2) AS total FROM "Order Details" GROUP BY OrderID ORDER BY total DESC, OrderID ASC LIMIT 20',
-  3
+  3,
 );
 
 benchNorthwindQuery(
@@ -239,7 +284,7 @@ benchNorthwindQuery(
    INNER JOIN "Order Details" od ON o.OrderID = od.OrderID
    GROUP BY o.ShipCountry
    ORDER BY rev DESC`,
-  3
+  3,
 );
 
 benchNorthwindQuery(
@@ -251,19 +296,19 @@ benchNorthwindQuery(
    GROUP BY c.Country
    ORDER BY rev DESC
    LIMIT 15`,
-  3
+  3,
 );
 
 benchNorthwindQuery(
   'LIKE "%a%" text scan on Orders',
   `SELECT OrderID, ShipName, ShipCity FROM Orders WHERE ShipName LIKE '%a%' AND ShipCountry = 'Germany'`,
-  5
+  5,
 );
 
 benchNorthwindQuery(
   'SELECT DISTINCT ShipCountry, ShipCity on Orders',
   'SELECT DISTINCT ShipCountry, ShipCity FROM Orders ORDER BY ShipCountry, ShipCity',
-  5
+  5,
 );
 
 benchNorthwindQuery(
@@ -271,7 +316,7 @@ benchNorthwindQuery(
   `SELECT OrderID, CustomerID, Freight FROM Orders
    WHERE CustomerID IN (SELECT CustomerID FROM Customers WHERE Country IN ('Germany', 'France', 'USA'))
    ORDER BY Freight DESC LIMIT 50`,
-  5
+  5,
 );
 
 benchNorthwindQuery(
@@ -280,7 +325,7 @@ benchNorthwindQuery(
           ROW_NUMBER() OVER (PARTITION BY ShipCountry ORDER BY Freight DESC, OrderID ASC) AS rn
    FROM Orders
    LIMIT 200`,
-  3
+  3,
 );
 
 benchNorthwindQuery(
@@ -293,7 +338,7 @@ benchNorthwindQuery(
    GROUP BY ShipCountry
    HAVING COUNT(*) > 100
    ORDER BY avg_f DESC`,
-  5
+  5,
 );
 
 bunNw.close();
@@ -313,7 +358,9 @@ const categories = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
     () => {
       const db = new BunSqlite(':memory:');
       db.exec(schemaSql);
-      const stmt = db.prepare('INSERT INTO bench (id, cat, score, label, active) VALUES (?, ?, ?, ?, ?)');
+      const stmt = db.prepare(
+        'INSERT INTO bench (id, cat, score, label, active) VALUES (?, ?, ?, ?, ?)',
+      );
       const tx = db.transaction(() => {
         for (let i = 1; i <= N; i++) {
           stmt.run(i, categories[i % 5], (i * 1.37) % 1000, `item_${i}`, i % 2);
@@ -324,14 +371,16 @@ const categories = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
       return N;
     },
     1,
-    3
+    3,
   );
 
   const cRes = timeIt(
     () => {
       const db = new Database(':memory:');
       db.exec(schemaSql);
-      const stmt = db.prepare('INSERT INTO bench (id, cat, score, label, active) VALUES (?, ?, ?, ?, ?)');
+      const stmt = db.prepare(
+        'INSERT INTO bench (id, cat, score, label, active) VALUES (?, ?, ?, ?, ?)',
+      );
       const tx = db.transaction(() => {
         for (let i = 1; i <= N; i++) {
           stmt.run(i, categories[i % 5], (i * 1.37) % 1000, `item_${i}`, i % 2);
@@ -342,10 +391,18 @@ const categories = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
       return N;
     },
     1,
-    3
+    3,
   );
 
-  record('Synthetic Write', 'Bulk INSERT 10k rows (prepared stmt in tx)', bRes.ms, cRes.ms, 3, N, true);
+  record(
+    'Synthetic Write',
+    'Bulk INSERT 10k rows (prepared stmt in tx)',
+    bRes.ms,
+    cRes.ms,
+    3,
+    N,
+    true,
+  );
 }
 
 // 3b. Bulk INSERT 50,000 rows via batched multi-row INSERT (100 rows/stmt) in tx
@@ -355,9 +412,13 @@ function buildBatchedInsertSqls(totalRows: number, batchSize = 100): string[] {
     const end = Math.min(start + batchSize - 1, totalRows);
     const tuples: string[] = [];
     for (let i = start; i <= end; i++) {
-      tuples.push(`(${i}, '${categories[i % 5]}', ${((i * 1.37) % 1000).toFixed(2)}, 'item_${i}', ${i % 2})`);
+      tuples.push(
+        `(${i}, '${categories[i % 5]}', ${((i * 1.37) % 1000).toFixed(2)}, 'item_${i}', ${i % 2})`,
+      );
     }
-    sqls.push(`INSERT INTO bench (id, cat, score, label, active) VALUES ${tuples.join(',')};`);
+    sqls.push(
+      `INSERT INTO bench (id, cat, score, label, active) VALUES ${tuples.join(',')};`,
+    );
   }
   return sqls;
 }
@@ -377,7 +438,7 @@ const schemaBenchSql = `CREATE TABLE bench (id INTEGER PRIMARY KEY, cat TEXT, sc
       return 50_000;
     },
     1,
-    3
+    3,
   );
 
   const cRes = timeIt(
@@ -391,10 +452,18 @@ const schemaBenchSql = `CREATE TABLE bench (id INTEGER PRIMARY KEY, cat TEXT, sc
       return 50_000;
     },
     1,
-    3
+    3,
   );
 
-  record('Synthetic Write', 'Bulk INSERT 50k rows (batched 100/stmt in tx)', bRes.ms, cRes.ms, 3, 50_000, true);
+  record(
+    'Synthetic Write',
+    'Bulk INSERT 50k rows (batched 100/stmt in tx)',
+    bRes.ms,
+    cRes.ms,
+    3,
+    50_000,
+    true,
+  );
 }
 
 // Build a persistent 50k-row DB for point lookup, update, delete, serialize, and expression tests
@@ -414,9 +483,14 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
 
 // 3c. 1,000 PK point lookups
 {
-  const lookupIds = Array.from({ length: 1000 }, (_, i) => ((i * 97) % 50_000) + 1);
+  const lookupIds = Array.from(
+    { length: 1000 },
+    (_, i) => ((i * 97) % 50_000) + 1,
+  );
   const bStmt = bun50k.prepare('SELECT id, cat, score FROM bench WHERE id = ?');
-  const cStmt = custom50k.prepare('SELECT id, cat, score FROM bench WHERE id = ?');
+  const cStmt = custom50k.prepare(
+    'SELECT id, cat, score FROM bench WHERE id = ?',
+  );
 
   const bRes = timeIt(
     () => {
@@ -428,7 +502,7 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
       return sum;
     },
     1,
-    3
+    3,
   );
 
   const cRes = timeIt(
@@ -441,10 +515,18 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
       return sum;
     },
     1,
-    3
+    3,
   );
 
-  record('Synthetic Read', '1,000 PK point lookups on 50k-row table', bRes.ms, cRes.ms, 3, 1000, bRes.lastResult === cRes.lastResult);
+  record(
+    'Synthetic Read',
+    '1,000 PK point lookups on 50k-row table',
+    bRes.ms,
+    cRes.ms,
+    3,
+    1000,
+    bRes.lastResult === cRes.lastResult,
+  );
 }
 
 // 3d. Expression & scalar function stress over 50k rows
@@ -467,7 +549,8 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
     cRes.ms,
     5,
     (bRes.lastResult as unknown[][]).length,
-    (bRes.lastResult as unknown[][]).length === (cRes.lastResult as unknown[][]).length
+    (bRes.lastResult as unknown[][]).length ===
+      (cRes.lastResult as unknown[][]).length,
   );
 }
 
@@ -477,7 +560,15 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
   const cRes = timeIt(() => custom50k.serialize(), 1, 3);
   const bSize = (bRes.lastResult as Uint8Array).byteLength;
   const cSize = (cRes.lastResult as Uint8Array).byteLength;
-  record('Synthetic Write', `Serialize 50k-row DB (${(cSize / 1024 / 1024).toFixed(1)} MB)`, bRes.ms, cRes.ms, 3, 50_000, bSize > 0 && cSize > 0);
+  record(
+    'Synthetic Write',
+    `Serialize 50k-row DB (${(cSize / 1024 / 1024).toFixed(1)} MB)`,
+    bRes.ms,
+    cRes.ms,
+    3,
+    50_000,
+    bSize > 0 && cSize > 0,
+  );
 }
 
 // 3f. Bulk UPDATE 10,000 rows (1/5 of 50k)
@@ -485,7 +576,15 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
   const sql = `UPDATE bench SET score = ROUND(score + 1.5, 2) WHERE cat = 'alpha'`;
   const bRes = timeIt(() => bun50k.run(sql).changes, 1, 5);
   const cRes = timeIt(() => custom50k.run(sql).changes, 1, 5);
-  record('Synthetic Write', 'Bulk UPDATE 10k rows (out of 50k)', bRes.ms, cRes.ms, 5, Number(bRes.lastResult), bRes.lastResult === cRes.lastResult);
+  record(
+    'Synthetic Write',
+    'Bulk UPDATE 10k rows (out of 50k)',
+    bRes.ms,
+    cRes.ms,
+    5,
+    Number(bRes.lastResult),
+    bRes.lastResult === cRes.lastResult,
+  );
 }
 
 // 3g. Bulk DELETE 10,000 rows (fresh copy per iter via ROLLBACK)
@@ -498,7 +597,7 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
       return res.changes;
     },
     1,
-    3
+    3,
   );
   const cRes = timeIt(
     () => {
@@ -508,9 +607,17 @@ custom50k.exec('CREATE INDEX idx_bench_cat ON bench(cat)');
       return res.changes;
     },
     1,
-    3
+    3,
   );
-  record('Synthetic Write', 'Bulk DELETE 10k rows + ROLLBACK (on 50k)', bRes.ms, cRes.ms, 3, Number(bRes.lastResult), bRes.lastResult === cRes.lastResult);
+  record(
+    'Synthetic Write',
+    'Bulk DELETE 10k rows + ROLLBACK (on 50k)',
+    bRes.ms,
+    cRes.ms,
+    3,
+    Number(bRes.lastResult),
+    bRes.lastResult === cRes.lastResult,
+  );
 }
 
 bun50k.close();
@@ -542,7 +649,9 @@ custom50k.close();
   for (let s = 1; s <= 500; s += 100) {
     const vals: string[] = [];
     for (let i = s; i < s + 100; i++) {
-      vals.push(`(${i}, '${pCats[i % 5]}', ${(10 + (i % 90) * 3.5).toFixed(2)})`);
+      vals.push(
+        `(${i}, '${pCats[i % 5]}', ${(10 + (i % 90) * 3.5).toFixed(2)})`,
+      );
     }
     setupSqls.push(`INSERT INTO products VALUES ${vals.join(',')};`);
   }
@@ -551,7 +660,9 @@ custom50k.close();
   for (let s = 1; s <= 20_000; s += 200) {
     const vals: string[] = [];
     for (let i = s; i < s + 200; i++) {
-      vals.push(`(${i}, ${(i % 2000) + 1}, ${(i % 500) + 1}, ${(i % 10) + 1}, ${(i % 365) + 1})`);
+      vals.push(
+        `(${i}, ${(i % 2000) + 1}, ${(i % 500) + 1}, ${(i % 10) + 1}, ${(i % 365) + 1})`,
+      );
     }
     setupSqls.push(`INSERT INTO orders VALUES ${vals.join(',')};`);
   }
@@ -587,7 +698,8 @@ custom50k.close();
       cRes.ms,
       5,
       (bRes.lastResult as unknown[][]).length,
-      (bRes.lastResult as unknown[][]).length === (cRes.lastResult as unknown[][]).length
+      (bRes.lastResult as unknown[][]).length ===
+        (cRes.lastResult as unknown[][]).length,
     );
   }
 
@@ -608,7 +720,8 @@ custom50k.close();
       cRes.ms,
       3,
       (bRes.lastResult as unknown[][]).length,
-      (bRes.lastResult as unknown[][]).length === (cRes.lastResult as unknown[][]).length
+      (bRes.lastResult as unknown[][]).length ===
+        (cRes.lastResult as unknown[][]).length,
     );
   }
 
@@ -643,7 +756,7 @@ custom50k.close();
         return 2;
       },
       1,
-      3
+      3,
     );
     const cRes = timeIt(
       () => {
@@ -654,9 +767,17 @@ custom50k.close();
         return 2;
       },
       1,
-      3
+      3,
     );
-    record('Index Scan', 'CREATE 2 secondary indexes on 50k rows', bRes.ms, cRes.ms, 3, 50_000, true);
+    record(
+      'Index Scan',
+      'CREATE 2 secondary indexes on 50k rows',
+      bRes.ms,
+      cRes.ms,
+      3,
+      50_000,
+      true,
+    );
   }
 
   function benchIndexQuery(name: string, sql: string, iters = 5, warmup = 1) {
@@ -664,42 +785,50 @@ custom50k.close();
     const cRes = timeIt(() => customIdx.query(sql).values(), warmup, iters);
     const bv = bRes.lastResult as unknown[][];
     const cv = cRes.lastResult as unknown[][];
-    record('Index Scan', name, bRes.ms, cRes.ms, iters, bv.length, bv.length === cv.length);
+    record(
+      'Index Scan',
+      name,
+      bRes.ms,
+      cRes.ms,
+      iters,
+      bv.length,
+      bv.length === cv.length,
+    );
   }
 
   // 5b. Selective numeric range scan (~2% of 50k = ~1,000 rows)
   benchIndexQuery(
     'Range scan selective (score BETWEEN 200..220)',
     'SELECT id, score FROM bench WHERE score BETWEEN 200 AND 220',
-    7
+    7,
   );
 
   // 5c. Moderate numeric range scan (~10% of 50k = ~5,000 rows)
   benchIndexQuery(
     'Range scan moderate (score >= 900 AND <= 1000)',
     'SELECT id, cat, score FROM bench WHERE score >= 900 AND score <= 1000',
-    5
+    5,
   );
 
   // 5d. Composite index equality + range scan (~4% of 50k = ~2,000 rows)
   benchIndexQuery(
     'Composite index (cat=alpha & score 100..300)',
     "SELECT id, score FROM bench WHERE cat = 'alpha' AND score BETWEEN 100 AND 300",
-    7
+    7,
   );
 
   // 5e. Range scan aggregate (50% of 50k = ~25,000 rows)
   benchIndexQuery(
     'Range scan COUNT/SUM (score BETWEEN 250..750)',
     'SELECT COUNT(*), ROUND(SUM(score), 2) FROM bench WHERE score BETWEEN 250 AND 750',
-    5
+    5,
   );
 
   // 5f. Index-ordered Top-K range scan
   benchIndexQuery(
     'Index-ordered Top-K (score >= 500 ORDER LIMIT)',
     'SELECT id, score FROM bench WHERE score >= 500 ORDER BY score ASC LIMIT 50',
-    10
+    10,
   );
 
   // 5g. 200 parameterized narrow range scans via prepared statement
@@ -708,8 +837,12 @@ custom50k.close();
       const lo = (i * 4.7) % 990;
       return [lo, lo + 5] as const;
     });
-    const bStmt = bunIdx.prepare('SELECT id, score FROM bench WHERE score BETWEEN ? AND ?');
-    const cStmt = customIdx.prepare('SELECT id, score FROM bench WHERE score BETWEEN ? AND ?');
+    const bStmt = bunIdx.prepare(
+      'SELECT id, score FROM bench WHERE score BETWEEN ? AND ?',
+    );
+    const cStmt = customIdx.prepare(
+      'SELECT id, score FROM bench WHERE score BETWEEN ? AND ?',
+    );
 
     const bRes = timeIt(
       () => {
@@ -718,7 +851,7 @@ custom50k.close();
         return total;
       },
       1,
-      3
+      3,
     );
     const cRes = timeIt(
       () => {
@@ -727,7 +860,7 @@ custom50k.close();
         return total;
       },
       1,
-      3
+      3,
     );
     record(
       'Index Scan',
@@ -736,7 +869,7 @@ custom50k.close();
       cRes.ms,
       3,
       Number(bRes.lastResult),
-      bRes.lastResult === cRes.lastResult
+      bRes.lastResult === cRes.lastResult,
     );
   }
 
@@ -764,9 +897,11 @@ function totalHeapBytes(m: NodeJS.MemoryUsage): number {
   return m.heapUsed + m.external;
 }
 
-function measureMemory(
-  fn: () => { hold: unknown; cleanup: () => void }
-): { peakHeapMB: number; retainedHeapMB: number; rssDeltaMB: number } {
+function measureMemory(fn: () => { hold: unknown; cleanup: () => void }): {
+  peakHeapMB: number;
+  retainedHeapMB: number;
+  rssDeltaMB: number;
+} {
   // Settle GC twice before taking baseline
   Bun.gc(true);
   Bun.gc(true);
@@ -781,10 +916,19 @@ function measureMemory(
   Bun.gc(true);
   const afterRetained = process.memoryUsage();
 
-  const peakTotal = Math.max(totalHeapBytes(afterPeak), totalHeapBytes(afterRetained));
+  const peakTotal = Math.max(
+    totalHeapBytes(afterPeak),
+    totalHeapBytes(afterRetained),
+  );
   const peakHeapMB = Math.max(0, (peakTotal - baseTotal) / MB);
-  const retainedHeapMB = Math.max(0, (totalHeapBytes(afterRetained) - baseTotal) / MB);
-  const rssDeltaMB = Math.max(0, (Math.max(afterPeak.rss, afterRetained.rss) - base.rss) / MB);
+  const retainedHeapMB = Math.max(
+    0,
+    (totalHeapBytes(afterRetained) - baseTotal) / MB,
+  );
+  const rssDeltaMB = Math.max(
+    0,
+    (Math.max(afterPeak.rss, afterRetained.rss) - base.rss) / MB,
+  );
 
   // Reference ctx.hold so it cannot be collected before the retained sample
   void ctx.hold;
@@ -797,7 +941,7 @@ function measureMemory(
 function recordMemory(
   name: string,
   bunFn: () => { hold: unknown; cleanup: () => void },
-  customFn: () => { hold: unknown; cleanup: () => void }
+  customFn: () => { hold: unknown; cleanup: () => void },
 ) {
   const b = measureMemory(bunFn);
   const c = measureMemory(customFn);
@@ -813,11 +957,15 @@ function recordMemory(
   console.log(
     `[Memory] ${name.padEnd(46)} | peak heap bun: ${b.peakHeapMB.toFixed(2).padStart(6)} MB | custom: ${c.peakHeapMB
       .toFixed(2)
-      .padStart(6)} MB | retained bun: ${b.retainedHeapMB.toFixed(2).padStart(6)} MB | custom: ${c.retainedHeapMB
+      .padStart(
+        6,
+      )} MB | retained bun: ${b.retainedHeapMB.toFixed(2).padStart(6)} MB | custom: ${c.retainedHeapMB
       .toFixed(2)
-      .padStart(6)} MB | rssΔ bun: ${b.rssDeltaMB.toFixed(1).padStart(5)} MB / custom: ${c.rssDeltaMB
+      .padStart(
+        6,
+      )} MB | rssΔ bun: ${b.rssDeltaMB.toFixed(1).padStart(5)} MB / custom: ${c.rssDeltaMB
       .toFixed(1)
-      .padStart(5)} MB`
+      .padStart(5)} MB`,
   );
 }
 
@@ -833,7 +981,7 @@ recordMemory(
   () => {
     const db = Database.deserialize(nwBytes);
     return { hold: db, cleanup: () => db.close() };
-  }
+  },
 );
 
 // 6b. Open Northwind + 609k-row GROUP BY ProductID
@@ -843,7 +991,7 @@ recordMemory(
     const db = BunSqlite.deserialize(nwBytes);
     const rows = db
       .query(
-        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID'
+        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID',
       )
       .values();
     return { hold: { db, rows }, cleanup: () => db.close() };
@@ -852,11 +1000,11 @@ recordMemory(
     const db = Database.deserialize(nwBytes);
     const rows = db
       .query(
-        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID'
+        'SELECT ProductID, COUNT(*), SUM(Quantity), ROUND(AVG(UnitPrice), 2) FROM "Order Details" GROUP BY ProductID',
       )
       .values();
     return { hold: { db, rows }, cleanup: () => db.close() };
-  }
+  },
 );
 
 // 6c. Open Northwind + 3-way JOIN (Customers x Orders x OD)
@@ -870,7 +1018,7 @@ recordMemory(
          FROM Customers c
          INNER JOIN Orders o ON c.CustomerID = o.CustomerID
          INNER JOIN "Order Details" od ON o.OrderID = od.OrderID
-         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`
+         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`,
       )
       .values();
     return { hold: { db, rows }, cleanup: () => db.close() };
@@ -883,11 +1031,11 @@ recordMemory(
          FROM Customers c
          INNER JOIN Orders o ON c.CustomerID = o.CustomerID
          INNER JOIN "Order Details" od ON o.OrderID = od.OrderID
-         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`
+         GROUP BY c.Country ORDER BY rev DESC LIMIT 15`,
       )
       .values();
     return { hold: { db, rows }, cleanup: () => db.close() };
-  }
+  },
 );
 
 // 6d. Build 50k-row synthetic DB + 2 secondary indexes
@@ -912,24 +1060,36 @@ recordMemory(
     db.exec('CREATE INDEX idx_bench_score ON bench(score)');
     db.exec('CREATE INDEX idx_bench_cat_score ON bench(cat, score)');
     return { hold: db, cleanup: () => db.close() };
-  }
+  },
 );
 
 // Summary stats
 console.log('\n=== SUMMARY ===');
 const slowerRatios = results.map((r) => r.ratio).filter((r) => r > 0);
-const geoMean = Math.exp(slowerRatios.reduce((a, b) => a + Math.log(b), 0) / slowerRatios.length);
+const geoMean = Math.exp(
+  slowerRatios.reduce((a, b) => a + Math.log(b), 0) / slowerRatios.length,
+);
 const fastest = results.reduce((a, b) => (a.ratio < b.ratio ? a : b));
 const slowest = results.reduce((a, b) => (a.ratio > b.ratio ? a : b));
 const allMatch = results.every((r) => r.match);
 
-console.log(`Total benchmarks: ${results.length} | All row counts matched: ${allMatch}`);
-console.log(`Geometric mean ratio (custom / bun:sqlite): ${geoMean.toFixed(1)}x`);
-console.log(`Best case for custom:  ${fastest.name} (${fastest.ratio.toFixed(2)}x)`);
-console.log(`Worst case for custom: ${slowest.name} (${slowest.ratio.toFixed(1)}x)`);
+console.log(
+  `Total benchmarks: ${results.length} | All row counts matched: ${allMatch}`,
+);
+console.log(
+  `Geometric mean ratio (custom / bun:sqlite): ${geoMean.toFixed(1)}x`,
+);
+console.log(
+  `Best case for custom:  ${fastest.name} (${fastest.ratio.toFixed(2)}x)`,
+);
+console.log(
+  `Worst case for custom: ${slowest.name} (${slowest.ratio.toFixed(1)}x)`,
+);
 
 const maxBunPeakHeap = Math.max(...memResults.map((m) => m.bunPeakHeapMB));
-const maxCustomPeakHeap = Math.max(...memResults.map((m) => m.customPeakHeapMB));
+const maxCustomPeakHeap = Math.max(
+  ...memResults.map((m) => m.customPeakHeapMB),
+);
 console.log(
-  `Peak JS heap delta across memory suite: bun:sqlite=${maxBunPeakHeap.toFixed(2)} MB | custom=${maxCustomPeakHeap.toFixed(2)} MB`
+  `Peak JS heap delta across memory suite: bun:sqlite=${maxBunPeakHeap.toFixed(2)} MB | custom=${maxCustomPeakHeap.toFixed(2)} MB`,
 );

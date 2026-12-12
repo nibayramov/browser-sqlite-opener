@@ -31,14 +31,17 @@ import type {
   WindowFrameBound,
   WindowSpec,
 } from './ast';
-import { tokenize, type Token } from './tokenizer';
+import { type Token, tokenize } from './tokenizer';
 
 const MIN_SAFE_BIGINT = -9007199254740991n;
 const MAX_SAFE_BIGINT = 9007199254740991n;
 const MIN_INT64_BIGINT = -9223372036854775808n;
 const MAX_INT64_BIGINT = 9223372036854775807n;
 
-function parseSqlNumericLiteral(raw: string, negative = false): number | bigint {
+function parseSqlNumericLiteral(
+  raw: string,
+  negative = false,
+): number | bigint {
   if (raw.includes('.') || raw.includes('e') || raw.includes('E')) {
     const n = negative ? -Number(raw) : Number(raw);
     return n === 0 ? 0 : n;
@@ -69,7 +72,9 @@ export class SqlParser {
   }
 
   private peek(offset = 0): Token {
-    return this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1];
+    return (
+      this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1]
+    );
   }
 
   private next(): Token {
@@ -168,7 +173,11 @@ export class SqlParser {
 
   private parseBegin(): TransactionStatement {
     this.next(); // BEGIN
-    if (this.matchWord('DEFERRED') || this.matchWord('IMMEDIATE') || this.matchWord('EXCLUSIVE')) {
+    if (
+      this.matchWord('DEFERRED') ||
+      this.matchWord('IMMEDIATE') ||
+      this.matchWord('EXCLUSIVE')
+    ) {
       // optional mode
     }
     this.matchWord('TRANSACTION');
@@ -228,7 +237,13 @@ export class SqlParser {
     if (!this.matchWord('OR')) return undefined;
     const tok = this.next();
     const u = tok.upper;
-    if (u === 'ABORT' || u === 'IGNORE' || u === 'REPLACE' || u === 'FAIL' || u === 'ROLLBACK') {
+    if (
+      u === 'ABORT' ||
+      u === 'IGNORE' ||
+      u === 'REPLACE' ||
+      u === 'FAIL' ||
+      u === 'ROLLBACK'
+    ) {
       return u;
     }
     throw new Error(`Expected conflict action after OR, got "${tok.value}".`);
@@ -255,7 +270,9 @@ export class SqlParser {
 
   private parseInsert(isReplace: boolean): InsertStatement {
     this.next(); // INSERT or REPLACE
-    let orAction: ConflictAction | undefined = isReplace ? 'REPLACE' : undefined;
+    let orAction: ConflictAction | undefined = isReplace
+      ? 'REPLACE'
+      : undefined;
     if (!isReplace) {
       orAction = this.parseOptionalOrAction();
     }
@@ -294,17 +311,25 @@ export class SqlParser {
 
       while (allLiterals) {
         const open = toks[this.pos];
-        if (!open || open.type !== 'punct' || open.value !== '(') {
+        if (open?.type !== 'punct' || open.value !== '(') {
           allLiterals = false;
           break;
         }
         this.pos++;
         const rowVals: CellValue[] = [];
-        if (this.pos < tokLen && !(toks[this.pos].type === 'punct' && toks[this.pos].value === ')')) {
+        if (
+          this.pos < tokLen &&
+          !(toks[this.pos].type === 'punct' && toks[this.pos].value === ')')
+        ) {
           while (true) {
             const t = toks[this.pos];
             const tNext = toks[this.pos + 1];
-            if (t && tNext && tNext.type === 'punct' && (tNext.value === ',' || tNext.value === ')')) {
+            if (
+              t &&
+              tNext &&
+              tNext.type === 'punct' &&
+              (tNext.value === ',' || tNext.value === ')')
+            ) {
               if (t.type === 'number') {
                 rowVals.push(parseSqlNumericLiteral(t.value, false));
                 this.pos++;
@@ -332,9 +357,12 @@ export class SqlParser {
               tNext.type === 'number' &&
               toks[this.pos + 2] &&
               toks[this.pos + 2].type === 'punct' &&
-              (toks[this.pos + 2].value === ',' || toks[this.pos + 2].value === ')')
+              (toks[this.pos + 2].value === ',' ||
+                toks[this.pos + 2].value === ')')
             ) {
-              rowVals.push(parseSqlNumericLiteral(tNext.value, t.value === '-'));
+              rowVals.push(
+                parseSqlNumericLiteral(tNext.value, t.value === '-'),
+              );
               this.pos += 2;
             } else {
               allLiterals = false;
@@ -350,7 +378,7 @@ export class SqlParser {
         }
         if (!allLiterals) break;
         const close = toks[this.pos];
-        if (!close || close.type !== 'punct' || close.value !== ')') {
+        if (close?.type !== 'punct' || close.value !== ')') {
           allLiterals = false;
           break;
         }
@@ -407,7 +435,9 @@ export class SqlParser {
           const column = this.expectIdent();
           const eq = this.next();
           if (eq.type !== 'op' || eq.value !== '=') {
-            throw new Error(`Expected "=" after "${column}" in ON CONFLICT DO UPDATE.`);
+            throw new Error(
+              `Expected "=" after "${column}" in ON CONFLICT DO UPDATE.`,
+            );
           }
           const value = this.parseExpr();
           assignments.push({ column, value });
@@ -422,7 +452,18 @@ export class SqlParser {
 
     const returning = this.parseReturning();
 
-    return { kind: 'insert', table, columns, rows, literalRows, select, defaultValues, orAction, onConflict, returning };
+    return {
+      kind: 'insert',
+      table,
+      columns,
+      rows,
+      literalRows,
+      select,
+      defaultValues,
+      orAction,
+      onConflict,
+      returning,
+    };
   }
 
   private parseUpdate(): UpdateStatement {
@@ -460,7 +501,8 @@ export class SqlParser {
           joins.push({ type: 'CROSS', table: this.parseTableRef() });
           continue;
         }
-        let joinType: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS' | null = null;
+        let joinType: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS' | null =
+          null;
         if (this.matchWord('LEFT')) {
           this.matchWord('OUTER');
           this.expectWord('JOIN');
@@ -565,7 +607,16 @@ export class SqlParser {
       }
     }
     const returning = this.parseReturning();
-    return { kind: 'delete', table, alias, where, orderBy, limit, offset, returning };
+    return {
+      kind: 'delete',
+      table,
+      alias,
+      where,
+      orderBy,
+      limit,
+      offset,
+      returning,
+    };
   }
 
   private parseCreate():
@@ -593,7 +644,10 @@ export class SqlParser {
       }
       const name = this.expectIdent();
       // Scan ahead to ON <table>
-      while (this.peek().type !== 'eof' && !(this.peek().type === 'word' && this.peek().upper === 'ON')) {
+      while (
+        this.peek().type !== 'eof' &&
+        !(this.peek().type === 'word' && this.peek().upper === 'ON')
+      ) {
         this.next();
       }
       this.expectWord('ON');
@@ -617,7 +671,10 @@ export class SqlParser {
       const view = this.expectIdent();
       this.expectWord('AS');
       // Validate that the view body is a valid SELECT statement
-      if (this.peek().type !== 'word' || (this.peek().upper !== 'SELECT' && this.peek().upper !== 'WITH')) {
+      if (
+        this.peek().type !== 'word' ||
+        (this.peek().upper !== 'SELECT' && this.peek().upper !== 'WITH')
+      ) {
         throw new Error('CREATE VIEW requires a SELECT statement after AS.');
       }
       this.parseWithOrSelect();
@@ -643,7 +700,12 @@ export class SqlParser {
       ifNotExists = true;
     }
     const table = this.expectIdent();
-    return { kind: 'createTable', ifNotExists, table, rawSql: this.rawSql.replace(/;+\s*$/, '') };
+    return {
+      kind: 'createTable',
+      ifNotExists,
+      table,
+      rawSql: this.rawSql.replace(/;+\s*$/, ''),
+    };
   }
 
   private parseCreateIndex(unique: boolean): CreateIndexStatement {
@@ -682,7 +744,11 @@ export class SqlParser {
     };
   }
 
-  private parseDrop(): DropTableStatement | DropViewStatement | DropIndexStatement | DropTriggerStatement {
+  private parseDrop():
+    | DropTableStatement
+    | DropViewStatement
+    | DropIndexStatement
+    | DropTriggerStatement {
     this.next(); // DROP
     if (this.matchWord('INDEX')) {
       let ifExists = false;
@@ -947,24 +1013,30 @@ export class SqlParser {
           natural = true;
         }
 
-        let joinType: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS' | null = null;
+        let joinType: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS' | null =
+          null;
         if (this.matchWord('LEFT')) {
           this.matchWord('OUTER');
-          if (!this.matchWord('JOIN')) throw new Error('Expected JOIN after LEFT.');
+          if (!this.matchWord('JOIN'))
+            throw new Error('Expected JOIN after LEFT.');
           joinType = 'LEFT';
         } else if (this.matchWord('RIGHT')) {
           this.matchWord('OUTER');
-          if (!this.matchWord('JOIN')) throw new Error('Expected JOIN after RIGHT.');
+          if (!this.matchWord('JOIN'))
+            throw new Error('Expected JOIN after RIGHT.');
           joinType = 'RIGHT';
         } else if (this.matchWord('FULL')) {
           this.matchWord('OUTER');
-          if (!this.matchWord('JOIN')) throw new Error('Expected JOIN after FULL.');
+          if (!this.matchWord('JOIN'))
+            throw new Error('Expected JOIN after FULL.');
           joinType = 'FULL';
         } else if (this.matchWord('CROSS')) {
-          if (!this.matchWord('JOIN')) throw new Error('Expected JOIN after CROSS.');
+          if (!this.matchWord('JOIN'))
+            throw new Error('Expected JOIN after CROSS.');
           joinType = 'CROSS';
         } else if (this.matchWord('INNER')) {
-          if (!this.matchWord('JOIN')) throw new Error('Expected JOIN after INNER.');
+          if (!this.matchWord('JOIN'))
+            throw new Error('Expected JOIN after INNER.');
           joinType = 'INNER';
         } else if (this.matchWord('JOIN')) {
           joinType = 'INNER';
@@ -1224,18 +1296,36 @@ export class SqlParser {
       }
       if (this.matchWord('LIKE')) {
         const right = this.parseBitwise();
-        const escape = this.matchWord('ESCAPE') ? this.parseBitwise() : undefined;
-        left = { kind: 'binary', op: notPrefix ? 'NOT LIKE' : 'LIKE', left, right, escape };
+        const escapeExpr = this.matchWord('ESCAPE')
+          ? this.parseBitwise()
+          : undefined;
+        left = {
+          kind: 'binary',
+          op: notPrefix ? 'NOT LIKE' : 'LIKE',
+          left,
+          right,
+          escape: escapeExpr,
+        };
         continue;
       }
       if (this.matchWord('GLOB')) {
         const right = this.parseBitwise();
-        left = { kind: 'binary', op: notPrefix ? 'NOT GLOB' : 'GLOB', left, right };
+        left = {
+          kind: 'binary',
+          op: notPrefix ? 'NOT GLOB' : 'GLOB',
+          left,
+          right,
+        };
         continue;
       }
       if (this.matchWord('REGEXP')) {
         const right = this.parseBitwise();
-        left = { kind: 'binary', op: notPrefix ? 'NOT REGEXP' : 'REGEXP', left, right };
+        left = {
+          kind: 'binary',
+          op: notPrefix ? 'NOT REGEXP' : 'REGEXP',
+          left,
+          right,
+        };
         continue;
       }
       if (this.matchWord('IN')) {
@@ -1261,7 +1351,10 @@ export class SqlParser {
       }
 
       const t = this.peek();
-      if (t.type === 'op' && ['=', '!=', '<>', '<', '<=', '>', '>='].includes(t.value)) {
+      if (
+        t.type === 'op' &&
+        ['=', '!=', '<>', '<', '<=', '>', '>='].includes(t.value)
+      ) {
         this.next();
         const right = this.parseBitwise();
         left = { kind: 'binary', op: t.value, left, right };
@@ -1276,7 +1369,10 @@ export class SqlParser {
 
   private parseBitwise(): Expr {
     let left = this.parseAdd();
-    while (this.peek().type === 'op' && ['&', '|', '<<', '>>'].includes(this.peek().value)) {
+    while (
+      this.peek().type === 'op' &&
+      ['&', '|', '<<', '>>'].includes(this.peek().value)
+    ) {
       const op = this.next().value;
       const right = this.parseAdd();
       left = { kind: 'binary', op, left, right };
@@ -1286,7 +1382,10 @@ export class SqlParser {
 
   private parseAdd(): Expr {
     let left = this.parseMul();
-    while (this.peek().type === 'op' && ['+', '-', '||'].includes(this.peek().value)) {
+    while (
+      this.peek().type === 'op' &&
+      ['+', '-', '||'].includes(this.peek().value)
+    ) {
       const op = this.next().value;
       const right = this.parseMul();
       left = { kind: 'binary', op, left, right };
@@ -1296,7 +1395,10 @@ export class SqlParser {
 
   private parseMul(): Expr {
     let left = this.parseJsonArrow();
-    while (this.peek().type === 'op' && ['*', '/', '%'].includes(this.peek().value)) {
+    while (
+      this.peek().type === 'op' &&
+      ['*', '/', '%'].includes(this.peek().value)
+    ) {
       const op = this.next().value;
       const right = this.parseJsonArrow();
       left = { kind: 'binary', op, left, right };
@@ -1306,7 +1408,10 @@ export class SqlParser {
 
   private parseJsonArrow(): Expr {
     let left = this.parseUnary();
-    while (this.peek().type === 'op' && (this.peek().value === '->' || this.peek().value === '->>')) {
+    while (
+      this.peek().type === 'op' &&
+      (this.peek().value === '->' || this.peek().value === '->>')
+    ) {
       const op = this.next().value;
       const right = this.parseUnary();
       left = { kind: 'binary', op, left, right };
@@ -1315,11 +1420,19 @@ export class SqlParser {
   }
 
   private parseUnary(): Expr {
-    if (this.peek().type === 'op' && (this.peek().value === '-' || this.peek().value === '+' || this.peek().value === '~')) {
+    if (
+      this.peek().type === 'op' &&
+      (this.peek().value === '-' ||
+        this.peek().value === '+' ||
+        this.peek().value === '~')
+    ) {
       const op = this.next().value;
       if (op === '-' && this.peek().type === 'number') {
         const numTok = this.next();
-        return { kind: 'literal', value: parseSqlNumericLiteral(numTok.value, true) };
+        return {
+          kind: 'literal',
+          value: parseSqlNumericLiteral(numTok.value, true),
+        };
       }
       return { kind: 'unary', op, expr: this.parseUnary() };
     }
@@ -1344,7 +1457,9 @@ export class SqlParser {
     if (this.matchPunct('(')) {
       if (
         this.peek().type === 'word' &&
-        (this.peek().upper === 'SELECT' || this.peek().upper === 'WITH' || this.peek().upper === 'VALUES')
+        (this.peek().upper === 'SELECT' ||
+          this.peek().upper === 'WITH' ||
+          this.peek().upper === 'VALUES')
       ) {
         const query = this.parseWithOrSelect();
         this.expectPunct(')');
@@ -1363,7 +1478,11 @@ export class SqlParser {
       return first;
     }
 
-    if (t.type === 'word' && t.upper === 'EXISTS' && this.peek(1).value === '(') {
+    if (
+      t.type === 'word' &&
+      t.upper === 'EXISTS' &&
+      this.peek(1).value === '('
+    ) {
       this.next();
       this.expectPunct('(');
       const query = this.parseSelect();
@@ -1402,7 +1521,9 @@ export class SqlParser {
     }
     if (
       t.type === 'word' &&
-      (t.upper === 'CURRENT_DATE' || t.upper === 'CURRENT_TIME' || t.upper === 'CURRENT_TIMESTAMP') &&
+      (t.upper === 'CURRENT_DATE' ||
+        t.upper === 'CURRENT_TIME' ||
+        t.upper === 'CURRENT_TIMESTAMP') &&
       this.peek(1).value !== '.' &&
       this.peek(1).value !== '('
     ) {
@@ -1419,15 +1540,18 @@ export class SqlParser {
       const whens: { cond: Expr; then: Expr }[] = [];
       while (this.matchWord('WHEN')) {
         const cond = this.parseExpr();
-        if (!this.matchWord('THEN')) throw new Error('Expected THEN in CASE expression.');
+        if (!this.matchWord('THEN'))
+          throw new Error('Expected THEN in CASE expression.');
         const thenExpr = this.parseExpr();
+        // biome-ignore lint/suspicious/noThenProperty: SQL CASE WHEN/THEN AST node
         whens.push({ cond, then: thenExpr });
       }
       let elseExpr: Expr | undefined;
       if (this.matchWord('ELSE')) {
         elseExpr = this.parseExpr();
       }
-      if (!this.matchWord('END')) throw new Error('Expected END in CASE expression.');
+      if (!this.matchWord('END'))
+        throw new Error('Expected END in CASE expression.');
       return { kind: 'case', baseExpr, whens, elseExpr };
     }
 
@@ -1435,7 +1559,8 @@ export class SqlParser {
       this.next();
       this.expectPunct('(');
       const expr = this.parseExpr();
-      if (!this.matchWord('AS')) throw new Error('Expected AS in CAST expression.');
+      if (!this.matchWord('AS'))
+        throw new Error('Expected AS in CAST expression.');
       const targetType = this.expectIdent().toUpperCase();
       this.expectPunct(')');
       return { kind: 'cast', expr, targetType };
@@ -1467,7 +1592,11 @@ export class SqlParser {
             over = this.parseWindowSpec();
             this.expectPunct(')');
           } else {
-            over = { refName: this.expectIdent(), partitionBy: [], orderBy: [] };
+            over = {
+              refName: this.expectIdent(),
+              partitionBy: [],
+              orderBy: [],
+            };
           }
         }
         return { kind: 'func', name: t.upper, args, distinct, filter, over };
@@ -1492,7 +1621,7 @@ export class SqlParser {
 export function parseSqlExpr(exprSql: string): Expr {
   const selectSql = `SELECT ${exprSql}`;
   const stmt = new SqlParser(tokenize(selectSql), selectSql).parseSingle();
-  if (!stmt || stmt.kind !== 'select' || stmt.items.length === 0) {
+  if (stmt?.kind !== 'select' || stmt.items.length === 0) {
     throw new Error(`Invalid SQL expression: ${exprSql}`);
   }
   return stmt.items[0].expr;
@@ -1524,11 +1653,15 @@ function matchKeywordCI(sql: string, pos: number, upperWord: string): number {
     if (c >= 97 && c <= 122) c -= 32;
     if (c !== upperWord.charCodeAt(k)) return -1;
   }
-  if (pos + len < sql.length && isIdentCont(sql.charCodeAt(pos + len))) return -1;
+  if (pos + len < sql.length && isIdentCont(sql.charCodeAt(pos + len)))
+    return -1;
   return pos + len;
 }
 
-function scanIdent(sql: string, pos: number): { value: string; next: number } | null {
+function scanIdent(
+  sql: string,
+  pos: number,
+): { value: string; next: number } | null {
   const n = sql.length;
   if (pos >= n) return null;
   const c = sql.charCodeAt(pos);
@@ -1623,7 +1756,8 @@ export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
     if (i >= n || sql.charCodeAt(i) !== 40) return null; // '('
     i++;
 
-    const row: CellValue[] = expectedCols > 0 ? new Array<CellValue>(expectedCols) : [];
+    const row: CellValue[] =
+      expectedCols > 0 ? new Array<CellValue>(expectedCols) : [];
     let colPos = 0;
 
     while (i < n && isAsciiSpace(sql.charCodeAt(i))) i++;
@@ -1660,7 +1794,10 @@ export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
           (c >= 48 && c <= 57) ||
           c === 45 || // '-'
           c === 43 || // '+'
-          (c === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+          (c === 46 &&
+            i + 1 < n &&
+            sql.charCodeAt(i + 1) >= 48 &&
+            sql.charCodeAt(i + 1) <= 57)
         ) {
           let neg = false;
           if (c === 45 || c === 43) {
@@ -1670,7 +1807,12 @@ export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
             const nc = sql.charCodeAt(i);
             if (
               !(nc >= 48 && nc <= 57) &&
-              !(nc === 46 && i + 1 < n && sql.charCodeAt(i + 1) >= 48 && sql.charCodeAt(i + 1) <= 57)
+              !(
+                nc === 46 &&
+                i + 1 < n &&
+                sql.charCodeAt(i + 1) >= 48 &&
+                sql.charCodeAt(i + 1) <= 57
+              )
             ) {
               return null;
             }
@@ -1700,7 +1842,10 @@ export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
               isFloat = true;
               const nc = i + 1 < n ? sql.charCodeAt(i + 1) : 0;
               const ac = i + 2 < n ? sql.charCodeAt(i + 2) : 0;
-              if ((nc >= 48 && nc <= 57) || ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)) {
+              if (
+                (nc >= 48 && nc <= 57) ||
+                ((nc === 43 || nc === 45) && ac >= 48 && ac <= 57)
+              ) {
                 i++;
                 if (nc === 43 || nc === 45) i++;
                 while (i < n) {
@@ -1776,7 +1921,8 @@ export function tryParseFastLiteralInsert(sql: string): InsertStatement | null {
     break;
   }
 
-  while (i < n && (isAsciiSpace(sql.charCodeAt(i)) || sql.charCodeAt(i) === 59)) i++;
+  while (i < n && (isAsciiSpace(sql.charCodeAt(i)) || sql.charCodeAt(i) === 59))
+    i++;
   if (i !== n || literalRows.length === 0) return null;
 
   return { kind: 'insert', table, columns, rows: [], literalRows };

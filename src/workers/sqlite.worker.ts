@@ -1,4 +1,9 @@
-import { Database, queryTablePage, readSchema, type SQLQueryBindings } from '../lib/sqlite';
+import {
+  Database,
+  queryTablePage,
+  readSchema,
+  type SQLQueryBindings,
+} from '../lib/sqlite';
 import type { LocalFileHandleLike } from '../services/localFileSync';
 import {
   buildRowWhereClause,
@@ -100,7 +105,7 @@ function closeCurrentDb(): void {
 function recordPendingDiskDelta(
   deltaKind: DeltaKind,
   totalBytes: number,
-  writes?: { offset: number; bytes: Uint8Array }[]
+  writes?: { offset: number; bytes: Uint8Array }[],
 ): void {
   if (deltaKind === 'clean') return;
   pendingEditCount += 1;
@@ -144,7 +149,12 @@ async function persistActiveDbToOpfs(activeDb: Database): Promise<{
 
   // Fast path for large (>= 50 MB) linked local files: append only the 4 KB dirty pages
   // to `active.patchlog` in < 1 ms without ever copying the 500+ MB base file to OPFS!
-  if (usePatchLogMode && delta.kind === 'pages' && delta.writes && delta.writes.length > 0) {
+  if (
+    usePatchLogMode &&
+    delta.kind === 'pages' &&
+    delta.writes &&
+    delta.writes.length > 0
+  ) {
     const saved = await opfs.appendPatchLog(delta.totalBytes, delta.writes);
     if (saved) {
       return {
@@ -192,7 +202,9 @@ async function persistActiveDbToOpfs(activeDb: Database): Promise<{
   };
 }
 
-async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocalResult> {
+async function syncActiveDbToLocalHandle(
+  forceFull = false,
+): Promise<SyncToLocalResult> {
   const activeDb = requireDb();
   const handle = activeLocalHandle;
   if (!handle) {
@@ -207,14 +219,28 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
 
   const totalBytes = activeDb.rawBytes.byteLength;
   if (!forceFull && pendingDiskState.kind === 'clean') {
-    return { fileSize: totalBytes, mode: 'clean', bytesWritten: 0, pendingEditCount: 0 };
+    return {
+      fileSize: totalBytes,
+      mode: 'clean',
+      bytesWritten: 0,
+      pendingEditCount: 0,
+    };
   }
 
   // Fast path: patch only the dirty 4 KB pages + 100-byte header using keepExistingData
-  if (!forceFull && pendingDiskState.kind === 'pages' && pendingDiskState.patches.size > 0) {
+  if (
+    !forceFull &&
+    pendingDiskState.kind === 'pages' &&
+    pendingDiskState.patches.size > 0
+  ) {
     const patches = pendingDiskState.patches;
     try {
-      emitEvent({ kind: 'event', type: 'syncProgress', percent: 10, phase: 'delta' });
+      emitEvent({
+        kind: 'event',
+        type: 'syncProgress',
+        percent: 10,
+        phase: 'delta',
+      });
       const writable = await handle.createWritable({ keepExistingData: true });
       if (typeof writable.seek === 'function') {
         let bytesWritten = 0;
@@ -242,7 +268,12 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
             await writable.write(headerPatch);
             bytesWritten += headerPatch.byteLength;
           }
-          emitEvent({ kind: 'event', type: 'syncProgress', percent: 90, phase: 'delta' });
+          emitEvent({
+            kind: 'event',
+            type: 'syncProgress',
+            percent: 90,
+            phase: 'delta',
+          });
         } finally {
           await writable.close();
         }
@@ -253,8 +284,18 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
         if (totalBytes >= LARGE_PATCH_LOG_THRESHOLD_BYTES) {
           usePatchLogMode = true;
         }
-        emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'delta' });
-        return { fileSize: totalBytes, mode: 'delta', bytesWritten, pendingEditCount: 0 };
+        emitEvent({
+          kind: 'event',
+          type: 'syncProgress',
+          percent: 100,
+          phase: 'delta',
+        });
+        return {
+          fileSize: totalBytes,
+          mode: 'delta',
+          bytesWritten,
+          pendingEditCount: 0,
+        };
       }
       await writable.close();
     } catch {
@@ -267,11 +308,20 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
   const writable = await handle.createWritable({ keepExistingData: false });
   const bytes = activeDb.rawBytes;
   try {
-    for (let offset = 0; offset < bytes.byteLength; offset += STREAM_CHUNK_BYTES) {
+    for (
+      let offset = 0;
+      offset < bytes.byteLength;
+      offset += STREAM_CHUNK_BYTES
+    ) {
       const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.byteLength);
       await writable.write(bytes.subarray(offset, end));
       const percent = Math.min(95, Math.round((end / bytes.byteLength) * 95));
-      emitEvent({ kind: 'event', type: 'syncProgress', percent, phase: 'full' });
+      emitEvent({
+        kind: 'event',
+        type: 'syncProgress',
+        percent,
+        phase: 'full',
+      });
     }
   } finally {
     await writable.close();
@@ -283,8 +333,18 @@ async function syncActiveDbToLocalHandle(forceFull = false): Promise<SyncToLocal
   if (totalBytes >= LARGE_PATCH_LOG_THRESHOLD_BYTES) {
     usePatchLogMode = true;
   }
-  emitEvent({ kind: 'event', type: 'syncProgress', percent: 100, phase: 'full' });
-  return { fileSize: totalBytes, mode: 'full', bytesWritten: totalBytes, pendingEditCount: 0 };
+  emitEvent({
+    kind: 'event',
+    type: 'syncProgress',
+    percent: 100,
+    phase: 'full',
+  });
+  return {
+    fileSize: totalBytes,
+    mode: 'full',
+    bytesWritten: totalBytes,
+    pendingEditCount: 0,
+  };
 }
 
 async function handleRequest(req: WorkerRequest): Promise<{
@@ -376,7 +436,9 @@ async function handleRequest(req: WorkerRequest): Promise<{
       db = nextDb;
       activeLocalHandle = req.localHandle ?? null;
       opfsSeeded = true;
-      pendingDiskState = activeLocalHandle ? { kind: 'full' } : { kind: 'clean' };
+      pendingDiskState = activeLocalHandle
+        ? { kind: 'full' }
+        : { kind: 'clean' };
       pendingEditCount = activeLocalHandle ? 1 : 0;
       return {
         data: {
@@ -434,8 +496,15 @@ async function handleRequest(req: WorkerRequest): Promise<{
 
     case 'queryPage': {
       const activeDb = requireDb();
-      const { tableName, limit, offset, sortColumn, sortDirection, searchTerm, columns } =
-        req.query;
+      const {
+        tableName,
+        limit,
+        offset,
+        sortColumn,
+        sortDirection,
+        searchTerm,
+        columns,
+      } = req.query;
       const pageData = queryTablePage(activeDb, tableName, {
         limit,
         offset,
@@ -484,7 +553,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
     case 'addColumn': {
       const activeDb = requireDb();
       activeDb.run(
-        `ALTER TABLE ${quoteIdent(req.tableName)} ADD COLUMN ${formatColumnDef(req.column)}`
+        `ALTER TABLE ${quoteIdent(req.tableName)} ADD COLUMN ${formatColumnDef(req.column)}`,
       );
       const persisted = await persistActiveDbToOpfs(activeDb);
       return { data: { schema: readSchema(activeDb), ...persisted } };
@@ -522,12 +591,15 @@ async function handleRequest(req: WorkerRequest): Promise<{
       if (!targetCol) {
         throw new Error('Target column not found.');
       }
-      const { whereSql, params, needsLimit } = buildRowWhereClause(req.columns, req.row);
+      const { whereSql, params, needsLimit } = buildRowWhereClause(
+        req.columns,
+        req.row,
+      );
       const limitClause = needsLimit ? ' LIMIT 1' : '';
       activeDb.run(
         `UPDATE ${quoteIdent(req.tableName)} SET ${quoteIdent(targetCol.name)} = ? WHERE ${whereSql}${limitClause}`,
         (req.newValue ?? null) as SQLQueryBindings,
-        ...params
+        ...params,
       );
       const persisted = await persistActiveDbToOpfs(activeDb);
       return { data: { schema: readSchema(activeDb), ...persisted } };
@@ -539,7 +611,7 @@ async function handleRequest(req: WorkerRequest): Promise<{
       const placeholders = req.columns.map(() => '?').join(', ');
       activeDb.run(
         `INSERT INTO ${quoteIdent(req.tableName)} (${colList}) VALUES (${placeholders})`,
-        ...req.values.map((v) => (v ?? null) as SQLQueryBindings)
+        ...req.values.map((v) => (v ?? null) as SQLQueryBindings),
       );
       const persisted = await persistActiveDbToOpfs(activeDb);
       return { data: { schema: readSchema(activeDb), ...persisted } };
@@ -547,11 +619,14 @@ async function handleRequest(req: WorkerRequest): Promise<{
 
     case 'deleteRow': {
       const activeDb = requireDb();
-      const { whereSql, params, needsLimit } = buildRowWhereClause(req.columns, req.row);
+      const { whereSql, params, needsLimit } = buildRowWhereClause(
+        req.columns,
+        req.row,
+      );
       const limitClause = needsLimit ? ' LIMIT 1' : '';
       activeDb.run(
         `DELETE FROM ${quoteIdent(req.tableName)} WHERE ${whereSql}${limitClause}`,
-        ...params
+        ...params,
       );
       const persisted = await persistActiveDbToOpfs(activeDb);
       return { data: { schema: readSchema(activeDb), ...persisted } };
@@ -579,12 +654,15 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         {
           id: req.id,
           ok: true,
-          data: data as WorkerResponse extends { ok: true; data: infer D } ? D : never,
+          data: data as WorkerResponse extends { ok: true; data: infer D }
+            ? D
+            : never,
         },
-        transfer
+        transfer,
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Worker operation failed.';
+      const message =
+        err instanceof Error ? err.message : 'Worker operation failed.';
       ctx.postMessage({ id: req.id, ok: false, error: message });
     }
   })();

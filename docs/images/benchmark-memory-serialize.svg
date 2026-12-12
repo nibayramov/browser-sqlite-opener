@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 450" width="1200" height="450">
+  <title>Benchmark: Memory and Serialization</title>
   <rect x="0.5" y="0.5" width="1199" height="449" rx="16" fill="#0B1120" stroke="#334155" stroke-width="1"/>
 
   <!-- Left Panel: Peak JS Heap -->

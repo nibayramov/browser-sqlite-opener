@@ -1,13 +1,21 @@
-import type { CellValue } from '../core/types';
 import { findRowidsByIndexKey } from '../binary/indexBTree';
 import { findRowsByRowids } from '../binary/tableBTree';
 import { scanTableRowsDirect } from '../binary/tableScanner';
-import type { CompiledSource, RowScope, RowTuple } from '../core/types';
+import type {
+  CellValue,
+  CompiledSource,
+  RowScope,
+  RowTuple,
+} from '../core/types';
 import { isTruthy } from '../core/values';
+import { compileTupleExpr } from '../eval/compiler';
+import {
+  collectExprSources,
+  resolveColumnRef,
+  type SubqueryExecutor,
+} from '../eval/expressions';
 import { getRowidAliasIndex } from '../schema/constraints';
 import type { Expr, JoinClause } from '../sql/ast';
-import { compileTupleExpr } from '../eval/compiler';
-import { collectExprSources, resolveColumnRef, type SubqueryExecutor } from '../eval/expressions';
 import type { EngineContext, ExternalKeyFilter } from './types';
 
 export interface LoadedSourceRows {
@@ -46,7 +54,7 @@ function orderInnerJoins(
   joinOnExprs: (Expr | undefined)[],
   sources: CompiledSource[],
   tableRefs: { name: string; alias: string; isInner: boolean }[],
-  prefilteredRows: Map<number, CellValue[][]>
+  prefilteredRows: Map<number, CellValue[][]>,
 ): number[] {
   const estimateTableSize = (srcIdx: number): number => {
     const pre = prefilteredRows.get(srcIdx);
@@ -55,7 +63,9 @@ function orderInnerJoins(
     const key = name.toLowerCase();
     const cached = ctx.tableCache.get(key);
     if (cached) return cached.rows.length;
-    const master = ctx.masterRows.find((r) => r.type === 'table' && r.name.toLowerCase() === key);
+    const master = ctx.masterRows.find(
+      (r) => r.type === 'table' && r.name.toLowerCase() === key,
+    );
     if (master && master.rootpage > 0) {
       return ctx.getCachedRowCount(master.name, master.rootpage);
     }
@@ -136,12 +146,23 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
 
   const totalSources = sources.length;
   let tuples = params.initialTuples;
-  const joinOrder = orderInnerJoins(ctx, joins, joinOnExprs, sources, tableRefs, prefilteredRows);
+  const joinOrder = orderInnerJoins(
+    ctx,
+    joins,
+    joinOnExprs,
+    sources,
+    tableRefs,
+    prefilteredRows,
+  );
   const activeJoined = new Set<number>([0]);
 
   for (let ordIdx = 0; ordIdx < joinOrder.length; ordIdx++) {
     const j = joinOrder[ordIdx];
-    if (tuples.length === 0 && (joins[j].type === 'INNER' || joins[j].type === 'CROSS')) break;
+    if (
+      tuples.length === 0 &&
+      (joins[j].type === 'INNER' || joins[j].type === 'CROSS')
+    )
+      break;
     const join = joins[j];
     const rightSrcIdx = j + 1;
 
@@ -149,17 +170,27 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
     let hashLeftColIdx = -1;
     let hashRightColIdx = -1;
     const effectiveOn = joinOnExprs[j];
-    if (effectiveOn && effectiveOn.kind === 'binary' && effectiveOn.op === '=') {
+    if (
+      effectiveOn &&
+      effectiveOn.kind === 'binary' &&
+      effectiveOn.op === '='
+    ) {
       const { left, right } = effectiveOn;
       if (left.kind === 'column' && right.kind === 'column') {
         const leftRef = resolveColumnRef(left.table, left.name, sources);
         const rightRef = resolveColumnRef(right.table, right.name, sources);
         if (leftRef?.kind === 'source' && rightRef?.kind === 'source') {
-          if (rightRef.srcIdx === rightSrcIdx && activeJoined.has(leftRef.srcIdx)) {
+          if (
+            rightRef.srcIdx === rightSrcIdx &&
+            activeJoined.has(leftRef.srcIdx)
+          ) {
             hashLeftSrcIdx = leftRef.srcIdx;
             hashLeftColIdx = leftRef.colIdx;
             hashRightColIdx = rightRef.colIdx;
-          } else if (leftRef.srcIdx === rightSrcIdx && activeJoined.has(rightRef.srcIdx)) {
+          } else if (
+            leftRef.srcIdx === rightSrcIdx &&
+            activeJoined.has(rightRef.srcIdx)
+          ) {
             hashLeftSrcIdx = rightRef.srcIdx;
             hashLeftColIdx = rightRef.colIdx;
             hashRightColIdx = leftRef.colIdx;
@@ -178,15 +209,19 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
     ) {
       const rightName = tableRefs[rightSrcIdx].name;
       const rightKey = rightName.toLowerCase();
-      if (!ctx.tableCache.has(rightKey) && !ctx.projectedTableCache.has(rightKey)) {
+      if (
+        !ctx.tableCache.has(rightKey) &&
+        !ctx.projectedTableCache.has(rightKey)
+      ) {
         const rightMaster = ctx.masterRows.find(
-          (r) => r.type === 'table' && r.name.toLowerCase() === rightKey
+          (r) => r.type === 'table' && r.name.toLowerCase() === rightKey,
         );
         if (
           rightMaster &&
           rightMaster.rootpage > 0 &&
           (tuples.length <= 256 ||
-            tuples.length <= ctx.getCachedRowCount(rightMaster.name, rightMaster.rootpage))
+            tuples.length <=
+              ctx.getCachedRowCount(rightMaster.name, rightMaster.rootpage))
         ) {
           const uniqueLeft = new Map<CellValue, RowTuple>();
           let multiLeft: Map<CellValue, RowTuple[]> | null = null;
@@ -217,7 +252,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
           const colInfos = ctx.getTableColumns(rightMaster.name);
           const colCount = colInfos.length;
           const rowidAliasIdx = getRowidAliasIndex(colInfos);
-          const neededSet = neededColsBySource.get(rightSrcIdx) ?? new Set<number>();
+          const neededSet =
+            neededColsBySource.get(rightSrcIdx) ?? new Set<number>();
           let colMask: Uint8Array | undefined;
           let maxNeededCol: number | undefined;
           if (colCount > 0 && neededSet.size < colCount) {
@@ -232,13 +268,15 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
           }
 
           const srcFilters = sourceKeyFilters.get(rightSrcIdx);
-          const useSrcFilter = srcFilters !== undefined && srcFilters.length > 0;
+          const useSrcFilter =
+            srcFilters !== undefined && srcFilters.length > 0;
           const primaryFCol = useSrcFilter ? srcFilters[0].colIdx : -1;
-          const primaryFSet: { has(v: CellValue): boolean } | undefined = useSrcFilter
-            ? srcFilters[0].allowedKeys
-            : undefined;
+          const primaryFSet: { has(v: CellValue): boolean } | undefined =
+            useSrcFilter ? srcFilters[0].allowedKeys : undefined;
           const extraFilters =
-            useSrcFilter && srcFilters.length > 1 ? srcFilters.slice(1) : undefined;
+            useSrcFilter && srcFilters.length > 1
+              ? srcFilters.slice(1)
+              : undefined;
           const allocateFresh = !useSrcFilter;
 
           // Index Nested-Loop Join when left side has <= 256 distinct keys
@@ -258,7 +296,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
               if (isPkJoin) {
                 const pkIds: number[] = [];
                 for (const k of uniqueLeft.keys()) {
-                  if (typeof k !== 'number' || k < 0 || !Number.isSafeInteger(k)) {
+                  if (
+                    typeof k !== 'number' ||
+                    k < 0 ||
+                    !Number.isSafeInteger(k)
+                  ) {
                     abortedIdx = true;
                     break;
                   }
@@ -274,7 +316,7 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                     colCount,
                     rowidAliasIdx,
                     colMask,
-                    maxNeededCol
+                    maxNeededCol,
                   );
                 }
               } else if (idxRoot !== null) {
@@ -285,7 +327,7 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                     ctx.header,
                     idxRoot,
                     k,
-                    10000
+                    10000,
                   );
                   if (ids === null) {
                     abortedIdx = true;
@@ -309,7 +351,7 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                     colCount,
                     rowidAliasIdx,
                     colMask,
-                    maxNeededCol
+                    maxNeededCol,
                   );
                 }
               }
@@ -320,11 +362,16 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                   const rightByKey = new Map<CellValue, CellValue[][]>();
                   for (let ri = 0; ri < matchedRightRows.length; ri++) {
                     const r = matchedRightRows[ri];
-                    if (primaryFSet && !primaryFSet.has(r[primaryFCol])) continue;
+                    if (primaryFSet && !primaryFSet.has(r[primaryFCol]))
+                      continue;
                     if (extraFilters) {
                       let ok = true;
                       for (let f = 0; f < extraFilters.length; f++) {
-                        if (!extraFilters[f].allowedKeys.has(r[extraFilters[f].colIdx])) {
+                        if (
+                          !extraFilters[f].allowedKeys.has(
+                            r[extraFilters[f].colIdx],
+                          )
+                        ) {
                           ok = false;
                           break;
                         }
@@ -344,7 +391,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                     const lt = tuples[i];
                     const lrow = lt[hashLeftSrcIdx];
                     const lk = lrow !== null ? lrow[hashLeftColIdx] : null;
-                    const matches = lk !== null ? rightByKey.get(lk) : undefined;
+                    const matches =
+                      lk !== null ? rightByKey.get(lk) : undefined;
                     if (matches !== undefined && matches.length > 0) {
                       for (let m = 0; m < matches.length; m++) {
                         const combined = lt.slice();
@@ -360,11 +408,16 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                 } else {
                   for (let ri = 0; ri < matchedRightRows.length; ri++) {
                     const r = matchedRightRows[ri];
-                    if (primaryFSet && !primaryFSet.has(r[primaryFCol])) continue;
+                    if (primaryFSet && !primaryFSet.has(r[primaryFCol]))
+                      continue;
                     if (extraFilters) {
                       let ok = true;
                       for (let f = 0; f < extraFilters.length; f++) {
-                        if (!extraFilters[f].allowedKeys.has(r[extraFilters[f].colIdx])) {
+                        if (
+                          !extraFilters[f].allowedKeys.has(
+                            r[extraFilters[f].colIdx],
+                          )
+                        ) {
                           ok = false;
                           break;
                         }
@@ -442,7 +495,12 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                   (rowBuf) => {
                     if (extraFilters) {
                       for (let f = 0; f < extraFilters.length; f++) {
-                        if (!extraFilters[f].allowedKeys.has(rowBuf[extraFilters[f].colIdx])) return;
+                        if (
+                          !extraFilters[f].allowedKeys.has(
+                            rowBuf[extraFilters[f].colIdx],
+                          )
+                        )
+                          return;
                       }
                     }
                     const k = rowBuf[hashRightColIdx];
@@ -452,7 +510,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                       if (li === undefined) return;
                       matchedLeft[li] = 1;
                       const lt = leftTuples[li];
-                      for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                      for (let s = 0; s < totalSources; s++)
+                        tmpTuple[s] = lt[s];
                       tmpTuple[rightSrcIdx] = rowBuf;
                       onTuple(tmpTuple);
                     } else {
@@ -462,7 +521,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                           const li = matches[m];
                           matchedLeft[li] = 1;
                           const lt = leftTuples[li];
-                          for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                          for (let s = 0; s < totalSources; s++)
+                            tmpTuple[s] = lt[s];
                           tmpTuple[rightSrcIdx] = rowBuf;
                           onTuple(tmpTuple);
                         }
@@ -471,7 +531,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                         if (li !== undefined) {
                           matchedLeft[li] = 1;
                           const lt = leftTuples[li];
-                          for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                          for (let s = 0; s < totalSources; s++)
+                            tmpTuple[s] = lt[s];
                           tmpTuple[rightSrcIdx] = rowBuf;
                           onTuple(tmpTuple);
                         }
@@ -482,7 +543,7 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                   maxNeededCol,
                   primaryFCol,
                   primaryFSet,
-                  false
+                  false,
                 );
                 for (let i = 0; i < leftTuples.length; i++) {
                   if (matchedLeft[i] === 0) {
@@ -507,7 +568,12 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                 (rowBuf) => {
                   if (extraFilters) {
                     for (let f = 0; f < extraFilters.length; f++) {
-                      if (!extraFilters[f].allowedKeys.has(rowBuf[extraFilters[f].colIdx])) return;
+                      if (
+                        !extraFilters[f].allowedKeys.has(
+                          rowBuf[extraFilters[f].colIdx],
+                        )
+                      )
+                        return;
                     }
                   }
                   const k = rowBuf[hashRightColIdx];
@@ -523,14 +589,16 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                     if (matches !== undefined) {
                       for (let m = 0; m < matches.length; m++) {
                         const lt = matches[m];
-                        for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                        for (let s = 0; s < totalSources; s++)
+                          tmpTuple[s] = lt[s];
                         tmpTuple[rightSrcIdx] = rowBuf;
                         onTuple(tmpTuple);
                       }
                     } else {
                       const lt = uniqueLeft.get(k);
                       if (lt !== undefined) {
-                        for (let s = 0; s < totalSources; s++) tmpTuple[s] = lt[s];
+                        for (let s = 0; s < totalSources; s++)
+                          tmpTuple[s] = lt[s];
                         tmpTuple[rightSrcIdx] = rowBuf;
                         onTuple(tmpTuple);
                       }
@@ -541,107 +609,122 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
                 maxNeededCol,
                 primaryFCol,
                 primaryFSet,
-                false
+                false,
               );
             };
             return { tuples: [], streamTuples };
           }
 
           if (join.type === 'INNER') {
-          const estRight = ctx.getCachedRowCount(rightMaster.name, rightMaster.rootpage);
-          let streamedTuples: RowTuple[];
-          if (multiLeft === null) {
-            streamedTuples = allocateFresh ? new Array<RowTuple>(estRight) : [];
-            let writeIdx = 0;
-            scanTableRowsDirect(
-              ctx.rawBytes,
-              ctx.header,
+            const estRight = ctx.getCachedRowCount(
+              rightMaster.name,
               rightMaster.rootpage,
-              colCount,
-              rowidAliasIdx,
-              (rowBuf) => {
-                if (extraFilters) {
-                  for (let f = 0; f < extraFilters.length; f++) {
-                    if (!extraFilters[f].allowedKeys.has(rowBuf[extraFilters[f].colIdx])) return;
-                  }
-                }
-                const k = rowBuf[hashRightColIdx];
-                if (k === null) return;
-                const lt = uniqueLeft.get(k);
-                if (lt === undefined) return;
-                const r = allocateFresh ? rowBuf : rowBuf.slice();
-                let combined: RowTuple;
-                if (totalSources === 2) {
-                  combined = [lt[0], r];
-                } else if (totalSources === 3) {
-                  combined = [lt[0], lt[1], lt[2]];
-                  combined[rightSrcIdx] = r;
-                } else if (totalSources === 4) {
-                  combined = [lt[0], lt[1], lt[2], lt[3]];
-                  combined[rightSrcIdx] = r;
-                } else if (totalSources === 6) {
-                  combined = [lt[0], lt[1], lt[2], lt[3], lt[4], lt[5]];
-                  combined[rightSrcIdx] = r;
-                } else {
-                  combined = lt.slice();
-                  combined[rightSrcIdx] = r;
-                }
-                if (allocateFresh) streamedTuples[writeIdx++] = combined;
-                else streamedTuples.push(combined);
-              },
-              colMask,
-              maxNeededCol,
-              primaryFCol,
-              primaryFSet,
-              allocateFresh
             );
-            if (allocateFresh) streamedTuples.length = writeIdx;
-          } else {
-            streamedTuples = [];
-            const mLeft = multiLeft;
-            scanTableRowsDirect(
-              ctx.rawBytes,
-              ctx.header,
-              rightMaster.rootpage,
-              colCount,
-              rowidAliasIdx,
-              (rowBuf) => {
-                if (extraFilters) {
-                  for (let f = 0; f < extraFilters.length; f++) {
-                    if (!extraFilters[f].allowedKeys.has(rowBuf[extraFilters[f].colIdx])) return;
+            let streamedTuples: RowTuple[];
+            if (multiLeft === null) {
+              streamedTuples = allocateFresh
+                ? new Array<RowTuple>(estRight)
+                : [];
+              let writeIdx = 0;
+              scanTableRowsDirect(
+                ctx.rawBytes,
+                ctx.header,
+                rightMaster.rootpage,
+                colCount,
+                rowidAliasIdx,
+                (rowBuf) => {
+                  if (extraFilters) {
+                    for (let f = 0; f < extraFilters.length; f++) {
+                      if (
+                        !extraFilters[f].allowedKeys.has(
+                          rowBuf[extraFilters[f].colIdx],
+                        )
+                      )
+                        return;
+                    }
                   }
-                }
-                const k = rowBuf[hashRightColIdx];
-                if (k === null) return;
-                const matches = mLeft.get(k);
-                if (matches !== undefined) {
-                  const r = allocateFresh ? rowBuf : rowBuf.slice();
-                  for (let m = 0; m < matches.length; m++) {
-                    const combined = matches[m].slice();
-                    combined[rightSrcIdx] = r;
-                    streamedTuples.push(combined);
-                  }
-                } else {
+                  const k = rowBuf[hashRightColIdx];
+                  if (k === null) return;
                   const lt = uniqueLeft.get(k);
-                  if (lt !== undefined) {
-                    const r = allocateFresh ? rowBuf : rowBuf.slice();
-                    const combined = lt.slice();
+                  if (lt === undefined) return;
+                  const r = allocateFresh ? rowBuf : rowBuf.slice();
+                  let combined: RowTuple;
+                  if (totalSources === 2) {
+                    combined = [lt[0], r];
+                  } else if (totalSources === 3) {
+                    combined = [lt[0], lt[1], lt[2]];
                     combined[rightSrcIdx] = r;
-                    streamedTuples.push(combined);
+                  } else if (totalSources === 4) {
+                    combined = [lt[0], lt[1], lt[2], lt[3]];
+                    combined[rightSrcIdx] = r;
+                  } else if (totalSources === 6) {
+                    combined = [lt[0], lt[1], lt[2], lt[3], lt[4], lt[5]];
+                    combined[rightSrcIdx] = r;
+                  } else {
+                    combined = lt.slice();
+                    combined[rightSrcIdx] = r;
                   }
-                }
-              },
-              colMask,
-              maxNeededCol,
-              primaryFCol,
-              primaryFSet,
-              allocateFresh
-            );
-          }
+                  if (allocateFresh) streamedTuples[writeIdx++] = combined;
+                  else streamedTuples.push(combined);
+                },
+                colMask,
+                maxNeededCol,
+                primaryFCol,
+                primaryFSet,
+                allocateFresh,
+              );
+              if (allocateFresh) streamedTuples.length = writeIdx;
+            } else {
+              streamedTuples = [];
+              const mLeft = multiLeft;
+              scanTableRowsDirect(
+                ctx.rawBytes,
+                ctx.header,
+                rightMaster.rootpage,
+                colCount,
+                rowidAliasIdx,
+                (rowBuf) => {
+                  if (extraFilters) {
+                    for (let f = 0; f < extraFilters.length; f++) {
+                      if (
+                        !extraFilters[f].allowedKeys.has(
+                          rowBuf[extraFilters[f].colIdx],
+                        )
+                      )
+                        return;
+                    }
+                  }
+                  const k = rowBuf[hashRightColIdx];
+                  if (k === null) return;
+                  const matches = mLeft.get(k);
+                  if (matches !== undefined) {
+                    const r = allocateFresh ? rowBuf : rowBuf.slice();
+                    for (let m = 0; m < matches.length; m++) {
+                      const combined = matches[m].slice();
+                      combined[rightSrcIdx] = r;
+                      streamedTuples.push(combined);
+                    }
+                  } else {
+                    const lt = uniqueLeft.get(k);
+                    if (lt !== undefined) {
+                      const r = allocateFresh ? rowBuf : rowBuf.slice();
+                      const combined = lt.slice();
+                      combined[rightSrcIdx] = r;
+                      streamedTuples.push(combined);
+                    }
+                  }
+                },
+                colMask,
+                maxNeededCol,
+                primaryFCol,
+                primaryFSet,
+                allocateFresh,
+              );
+            }
 
-          tuples = streamedTuples;
-          if (tuples.length === 0) break;
-          continue;
+            tuples = streamedTuples;
+            if (tuples.length === 0) break;
+            continue;
           }
         }
       }
@@ -656,7 +739,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
 
     let nextTuples: RowTuple[] = [];
 
-    if ((join.type === 'INNER' || join.type === 'LEFT') && hashRightColIdx !== -1 && hashLeftSrcIdx !== -1) {
+    if (
+      (join.type === 'INNER' || join.type === 'LEFT') &&
+      hashRightColIdx !== -1 &&
+      hashLeftSrcIdx !== -1
+    ) {
       if (
         join.type === 'LEFT' &&
         allowStreamFinal &&
@@ -699,7 +786,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
             } else if (rFltLen > 1) {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
-                if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+                if (
+                  !rightInlineFilters![f].allowedKeys.has(
+                    r[rightInlineFilters![f].colIdx],
+                  )
+                ) {
                   ok = false;
                   break;
                 }
@@ -786,7 +877,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
             } else if (rFltLen > 1) {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
-                if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+                if (
+                  !rightInlineFilters![f].allowedKeys.has(
+                    r[rightInlineFilters![f].colIdx],
+                  )
+                ) {
                   ok = false;
                   break;
                 }
@@ -825,7 +920,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
             } else if (rFltLen > 1) {
               let ok = true;
               for (let f = 0; f < rFltLen; f++) {
-                if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+                if (
+                  !rightInlineFilters![f].allowedKeys.has(
+                    r[rightInlineFilters![f].colIdx],
+                  )
+                ) {
                   ok = false;
                   break;
                 }
@@ -861,7 +960,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
           } else if (rFltLen > 1) {
             let ok = true;
             for (let f = 0; f < rFltLen; f++) {
-              if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+              if (
+                !rightInlineFilters![f].allowedKeys.has(
+                  r[rightInlineFilters![f].colIdx],
+                )
+              ) {
                 ok = false;
                 break;
               }
@@ -936,7 +1039,14 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
       }
     } else if (join.type === 'RIGHT' || join.type === 'FULL') {
       const onFn = effectiveOn
-        ? compileTupleExpr(effectiveOn, sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            effectiveOn,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
       const filteredRightRows: CellValue[][] = [];
       for (let rIdx = 0; rIdx < rightRows.length; rIdx++) {
@@ -946,7 +1056,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
         } else if (rFltLen > 1) {
           let ok = true;
           for (let f = 0; f < rFltLen; f++) {
-            if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+            if (
+              !rightInlineFilters![f].allowedKeys.has(
+                r[rightInlineFilters![f].colIdx],
+              )
+            ) {
               ok = false;
               break;
             }
@@ -976,14 +1090,23 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
       }
       for (let rIdx = 0; rIdx < filteredRightRows.length; rIdx++) {
         if (matchedRight[rIdx] === 0) {
-          const combined = new Array<CellValue[] | null>(totalSources).fill(null);
+          const combined = new Array<CellValue[] | null>(totalSources).fill(
+            null,
+          );
           combined[rightSrcIdx] = filteredRightRows[rIdx];
           nextTuples.push(combined);
         }
       }
     } else {
       const onFn = effectiveOn
-        ? compileTupleExpr(effectiveOn, sources, undefined, undefined, execSubquery, outerScope)
+        ? compileTupleExpr(
+            effectiveOn,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          )
         : null;
       for (let i = 0; i < tuples.length; i++) {
         const lt = tuples[i];
@@ -995,7 +1118,11 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
           } else if (rFltLen > 1) {
             let ok = true;
             for (let f = 0; f < rFltLen; f++) {
-              if (!rightInlineFilters![f].allowedKeys.has(r[rightInlineFilters![f].colIdx])) {
+              if (
+                !rightInlineFilters![f].allowedKeys.has(
+                  r[rightInlineFilters![f].colIdx],
+                )
+              ) {
                 ok = false;
                 break;
               }
@@ -1018,7 +1145,8 @@ export function executeJoins(params: JoinExecutionParams): JoinExecutionResult {
     }
 
     tuples = nextTuples;
-    if (tuples.length === 0 && (join.type === 'INNER' || join.type === 'CROSS')) break;
+    if (tuples.length === 0 && (join.type === 'INNER' || join.type === 'CROSS'))
+      break;
   }
 
   return { tuples };

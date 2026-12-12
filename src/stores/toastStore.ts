@@ -16,7 +16,11 @@ export const toastStore = createStore<ToastState>({
   toasts: [],
 });
 
-export function pushToast(kind: ToastKind, message: string, durationMs = 5000): void {
+export function pushToast(
+  kind: ToastKind,
+  message: string,
+  durationMs = 5000,
+): void {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   toastStore.setState((prev) => ({
     toasts: [...prev.toasts.slice(-4), { id, kind, message }],

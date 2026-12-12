@@ -37,9 +37,12 @@ interface OpfsFileHandleLike {
 interface OpfsDirectoryHandleLike {
   getDirectoryHandle(
     name: string,
-    options?: { create?: boolean }
+    options?: { create?: boolean },
   ): Promise<OpfsDirectoryHandleLike>;
-  getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFileHandleLike>;
+  getFileHandle(
+    name: string,
+    options?: { create?: boolean },
+  ): Promise<OpfsFileHandleLike>;
   removeEntry(name: string): Promise<void>;
 }
 
@@ -72,8 +75,11 @@ export class OpfsSessionStorage {
     }
 
     try {
-      const root = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryHandleLike;
-      const dir = await root.getDirectoryHandle(OPFS_DIR_NAME, { create: true });
+      const root =
+        (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryHandleLike;
+      const dir = await root.getDirectoryHandle(OPFS_DIR_NAME, {
+        create: true,
+      });
       this.available = true;
       return dir;
     } catch {
@@ -106,7 +112,9 @@ export class OpfsSessionStorage {
     if (!dir) return false;
 
     try {
-      const fh = await dir.getFileHandle(ACTIVE_PATCH_LOG_FILE, { create: true });
+      const fh = await dir.getFileHandle(ACTIVE_PATCH_LOG_FILE, {
+        create: true,
+      });
       this.patchFileHandle = fh;
       if (typeof fh.createSyncAccessHandle === 'function') {
         this.patchSyncHandle = await fh.createSyncAccessHandle();
@@ -129,7 +137,10 @@ export class OpfsSessionStorage {
    * Appends 4 KB dirty-page + header patches to `active.patchlog` in < 1 ms.
    * Avoids copying a 500+ MB base database into OPFS when a local OS file handle is linked.
    */
-  async appendPatchLog(baseTotalBytes: number, writes: BytePatch[]): Promise<boolean> {
+  async appendPatchLog(
+    baseTotalBytes: number,
+    writes: BytePatch[],
+  ): Promise<boolean> {
     if (writes.length === 0) return true;
     const ready = await this.openPatchLog();
     if (!ready || !this.patchSyncHandle) return false;
@@ -233,7 +244,10 @@ export class OpfsSessionStorage {
    * without truncating or rewriting the full database file.
    * Returns false if SyncAccessHandle is unavailable or file size does not match.
    */
-  async writePatches(writes: BytePatch[], totalBytes: number): Promise<boolean> {
+  async writePatches(
+    writes: BytePatch[],
+    totalBytes: number,
+  ): Promise<boolean> {
     const ready = await this.open();
     if (!ready || !this.syncHandle) return false;
     if (this.syncHandle.getSize() !== totalBytes) return false;
@@ -282,7 +296,7 @@ export class OpfsSessionStorage {
   async writeAllChunked(
     bytes: Uint8Array,
     shouldAbort: () => boolean,
-    chunkBytes = DEFAULT_CHUNK_BYTES
+    chunkBytes = DEFAULT_CHUNK_BYTES,
   ): Promise<boolean> {
     const ready = await this.open();
     if (!ready) return false;

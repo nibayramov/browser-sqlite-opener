@@ -1,5 +1,28 @@
-import type { CellValue, CollationName, ColumnInfo, CompiledSource, QueryResult, RowScope, RowTuple } from '../core/types';
-import { coerceByAffinity, coerceValueByAffinity, compareValues, getColumnAffinity, isTruthy } from '../core/values';
+import type {
+  CellValue,
+  CollationName,
+  ColumnInfo,
+  CompiledSource,
+  QueryResult,
+  RowScope,
+  RowTuple,
+} from '../core/types';
+import {
+  coerceByAffinity,
+  coerceValueByAffinity,
+  compareValues,
+  getColumnAffinity,
+  isTruthy,
+} from '../core/values';
+import { compileTupleExpr } from '../eval/compiler';
+import {
+  defaultColumnLabel,
+  evalExpr,
+  parseDefaultLiteral,
+  type SubqueryExecutor,
+  splitAndConjuncts,
+} from '../eval/expressions';
+import { substituteTriggerRefs } from '../eval/triggers';
 import { getRowidAliasIndex } from '../schema/constraints';
 import type {
   DeleteStatement,
@@ -10,15 +33,6 @@ import type {
   UpdateStatement,
 } from '../sql/ast';
 import { parseSqlExpr } from '../sql/parser';
-import { compileTupleExpr } from '../eval/compiler';
-import {
-  defaultColumnLabel,
-  evalExpr,
-  parseDefaultLiteral,
-  splitAndConjuncts,
-  type SubqueryExecutor,
-} from '../eval/expressions';
-import { substituteTriggerRefs } from '../eval/triggers';
 import {
   computeGeneratedColumns,
   enforceParentDeleteFk,
@@ -35,7 +49,8 @@ import type { DatabaseSnapshot, EngineContext } from './types';
 function tableHasTriggers(ctx: EngineContext, tblKey: string): boolean {
   for (let i = 0; i < ctx.masterRows.length; i++) {
     const r = ctx.masterRows[i];
-    if (r.type === 'trigger' && r.tbl_name.toLowerCase() === tblKey && r.sql) return true;
+    if (r.type === 'trigger' && r.tbl_name.toLowerCase() === tblKey && r.sql)
+      return true;
   }
   return false;
 }
@@ -47,21 +62,24 @@ export function fireTriggers(
   tableName: string,
   cols: ColumnInfo[],
   oldRow: CellValue[] | null,
-  newRow: CellValue[] | null
+  newRow: CellValue[] | null,
 ): void {
   const tblKey = tableName.toLowerCase();
   const triggers = ctx.masterRows.filter(
-    (r) => r.type === 'trigger' && r.tbl_name.toLowerCase() === tblKey && r.sql
+    (r) => r.type === 'trigger' && r.tbl_name.toLowerCase() === tblKey && r.sql,
   );
   if (triggers.length === 0) return;
 
   for (const trg of triggers) {
     const sql = trg.sql!;
     const hdrMatch = sql.match(
-      /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+(BEFORE|AFTER|INSTEAD\s+OF)?\s*(INSERT|UPDATE|DELETE)(?:\s+OF\s+[\s\S]*?)?\s+ON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s+FOR\s+EACH\s+ROW)?(?:\s+WHEN\s+([\s\S]*?))?\s+BEGIN\s+([\s\S]+)\s+END\s*;?\s*$/i
+      /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s+(BEFORE|AFTER|INSTEAD\s+OF)?\s*(INSERT|UPDATE|DELETE)(?:\s+OF\s+[\s\S]*?)?\s+ON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)(?:\s+FOR\s+EACH\s+ROW)?(?:\s+WHEN\s+([\s\S]*?))?\s+BEGIN\s+([\s\S]+)\s+END\s*;?\s*$/i,
     );
     if (!hdrMatch) continue;
-    const trgTiming = (hdrMatch[1] ?? 'BEFORE').replace(/\s+/g, ' ').trim().toUpperCase();
+    const trgTiming = (hdrMatch[1] ?? 'BEFORE')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
     const trgEvent = hdrMatch[2].toUpperCase();
     if (trgTiming !== timing || trgEvent !== event) continue;
 
@@ -77,13 +95,19 @@ export function fireTriggers(
 
     if (whenSql) {
       const whenExpr = parseSqlExpr(whenSql);
-      const execSubquery: SubqueryExecutor = (q, outer) => ctx.executeSelect(q, performance.now(), outer);
+      const execSubquery: SubqueryExecutor = (q, outer) =>
+        ctx.executeSelect(q, performance.now(), outer);
       if (!isTruthy(evalExpr(whenExpr, scope, undefined, execSubquery))) {
         continue;
       }
     }
 
-    const substitutedBody = substituteTriggerRefs(bodySql, cols, oldRow, newRow);
+    const substitutedBody = substituteTriggerRefs(
+      bodySql,
+      cols,
+      oldRow,
+      newRow,
+    );
     ctx.execRaw(substitutedBody);
   }
 }
@@ -93,17 +117,23 @@ export function evalReturning(
   cols: ColumnInfo[],
   affectedRows: CellValue[][],
   tableName: string,
-  execSubquery: SubqueryExecutor
+  execSubquery: SubqueryExecutor,
 ): { columns: string[]; values: CellValue[][] } {
   const expanded: { expr: Expr; label: string }[] = [];
   for (let i = 0; i < returning.length; i++) {
     const item = returning[i];
     if (item.expr.kind === 'star') {
       for (const c of cols) {
-        expanded.push({ expr: { kind: 'column', name: c.name }, label: c.name });
+        expanded.push({
+          expr: { kind: 'column', name: c.name },
+          label: c.name,
+        });
       }
     } else {
-      expanded.push({ expr: item.expr, label: item.alias ?? defaultColumnLabel(item.expr, i) });
+      expanded.push({
+        expr: item.expr,
+        label: item.alias ?? defaultColumnLabel(item.expr, i),
+      });
     }
   }
   const alias = tableName.toLowerCase();
@@ -114,7 +144,9 @@ export function evalReturning(
       scope[cn] = row[idx];
       scope[`${alias}.${cn}`] = row[idx];
     });
-    return expanded.map((it) => evalExpr(it.expr, scope, undefined, execSubquery));
+    return expanded.map((it) =>
+      evalExpr(it.expr, scope, undefined, execSubquery),
+    );
   });
   return {
     columns: expanded.map((it) => it.label),
@@ -125,10 +157,11 @@ export function evalReturning(
 export function executeInsert(
   ctx: EngineContext,
   stmt: InsertStatement,
-  start: number
+  start: number,
 ): QueryResult {
   const { data, cols } = ctx.ensureMutableTable(stmt.table);
-  const execSubquery: SubqueryExecutor = (q, outer) => ctx.executeSelect(q, start, outer);
+  const execSubquery: SubqueryExecutor = (q, outer) =>
+    ctx.executeSelect(q, start, outer);
   const rowidIdx = getRowidAliasIndex(cols);
   const tblKey = stmt.table.toLowerCase();
 
@@ -149,7 +182,10 @@ export function executeInsert(
       const vals = new Array<CellValue>(eLen);
       for (let c = 0; c < eLen; c++) {
         const e = exprRow[c];
-        vals[c] = e.kind === 'literal' ? e.value : evalExpr(e, {}, undefined, execSubquery);
+        vals[c] =
+          e.kind === 'literal'
+            ? e.value
+            : evalExpr(e, {}, undefined, execSubquery);
       }
       rawValueRows[r] = vals;
     }
@@ -166,9 +202,13 @@ export function executeInsert(
   let targetColIndices: number[] | null = null;
   if (!stmt.defaultValues && stmt.columns) {
     targetColIndices = stmt.columns.map((colName) => {
-      const colIdx = cols.findIndex((c) => c.name.toLowerCase() === colName.toLowerCase());
+      const colIdx = cols.findIndex(
+        (c) => c.name.toLowerCase() === colName.toLowerCase(),
+      );
       if (colIdx === -1) {
-        throw new Error(`No such column "${colName}" in table "${stmt.table}".`);
+        throw new Error(
+          `No such column "${colName}" in table "${stmt.table}".`,
+        );
       }
       return colIdx;
     });
@@ -178,7 +218,7 @@ export function executeInsert(
   const hasDynamicDefault = cols.some(
     (c) =>
       c.dflt_value !== null &&
-      /CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|\(/i.test(c.dflt_value)
+      /CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|\(/i.test(c.dflt_value),
   );
   const defaultTemplate = hasDynamicDefault
     ? null
@@ -194,8 +234,13 @@ export function executeInsert(
   const hasTriggers = tableHasTriggers(ctx, tblKey);
   const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
   const needsFullSnap =
-    hasTriggers || stmt.orAction === 'REPLACE' || !!stmt.onConflict || ctx.foreignKeysEnabled;
-  const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
+    hasTriggers ||
+    stmt.orAction === 'REPLACE' ||
+    !!stmt.onConflict ||
+    ctx.foreignKeysEnabled;
+  const stmtSnap: DatabaseSnapshot | null = needsFullSnap
+    ? takeSnapshot(ctx)
+    : null;
   const startRowCount = data.rows.length;
   const prevAutoInc = ctx.autoIncSeq.get(tblKey);
   const prevLastRowid = ctx.lastInsertRowid;
@@ -208,7 +253,12 @@ export function executeInsert(
   let hasUniqueIndex = false;
   for (let i = 0; i < ctx.masterRows.length; i++) {
     const m = ctx.masterRows[i];
-    if (m.type === 'index' && m.tbl_name.toLowerCase() === tblKey && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
+    if (
+      m.type === 'index' &&
+      m.tbl_name.toLowerCase() === tblKey &&
+      m.sql &&
+      /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)
+    ) {
       hasUniqueIndex = true;
       break;
     }
@@ -231,7 +281,7 @@ export function executeInsert(
       if (allColsIdentity) {
         if (colCount !== rawVals.length) {
           throw new Error(
-            `Column count (${colCount}) does not match value count (${rawVals.length}).`
+            `Column count (${colCount}) does not match value count (${rawVals.length}).`,
           );
         }
         row = new Array<CellValue>(colCount);
@@ -243,13 +293,16 @@ export function executeInsert(
           } else if (aff === 'TEXT') {
             row[i] = typeof v === 'string' ? v : coerceByAffinity(v, aff);
           } else {
-            row[i] = typeof v === 'number' || typeof v === 'bigint' ? v : coerceByAffinity(v, aff);
+            row[i] =
+              typeof v === 'number' || typeof v === 'bigint'
+                ? v
+                : coerceByAffinity(v, aff);
           }
         }
       } else if (allColsTargeted) {
         if (targetColIndices!.length !== rawVals.length) {
           throw new Error(
-            `Column count (${targetColIndices!.length}) does not match value count (${rawVals.length}).`
+            `Column count (${targetColIndices!.length}) does not match value count (${rawVals.length}).`,
           );
         }
         row = new Array<CellValue>(colCount);
@@ -266,7 +319,7 @@ export function executeInsert(
         } else if (targetColIndices) {
           if (targetColIndices.length !== rawVals.length) {
             throw new Error(
-              `Column count (${targetColIndices.length}) does not match value count (${rawVals.length}).`
+              `Column count (${targetColIndices.length}) does not match value count (${rawVals.length}).`,
             );
           }
           for (let i = 0; i < targetColIndices.length; i++) {
@@ -275,9 +328,13 @@ export function executeInsert(
           }
         } else {
           for (let i = 0; i < rawVals.length; i++) {
-            const targetIdx = i < nonGenColIndices.length ? nonGenColIndices[i] : i;
+            const targetIdx =
+              i < nonGenColIndices.length ? nonGenColIndices[i] : i;
             if (targetIdx < colCount) {
-              row[targetIdx] = coerceByAffinity(rawVals[i], colAffinities[targetIdx]);
+              row[targetIdx] = coerceByAffinity(
+                rawVals[i],
+                colAffinities[targetIdx],
+              );
             }
           }
         }
@@ -306,14 +363,22 @@ export function executeInsert(
         computeGeneratedColumns(cols, row, execSubquery);
       }
 
-      let conflict: { kind: 'pk' | 'unique'; columns: string[]; conflictRowIdx: number } | null = null;
+      let conflict: {
+        kind: 'pk' | 'unique';
+        columns: string[];
+        conflictRowIdx: number;
+      } | null = null;
       if (simplePkOnly) {
         if (pkIdx) {
           const v = row[pkIdx.colIdx];
           if (v !== null && v !== undefined) {
             const hit = pkIdx.map.get(v === 0 ? 0 : v);
             if (hit !== undefined) {
-              conflict = { kind: 'pk', columns: constraints.primaryKey, conflictRowIdx: hit };
+              conflict = {
+                kind: 'pk',
+                columns: constraints.primaryKey,
+                conflictRowIdx: hit,
+              };
             }
           }
         }
@@ -329,7 +394,14 @@ export function executeInsert(
           let c: ReturnType<typeof findUniqueOrPkConflict> = conflict;
           while (c) {
             toRemove.add(c.conflictRowIdx);
-            c = findUniqueOrPkConflict(ctx, stmt.table, cols, data, row, toRemove);
+            c = findUniqueOrPkConflict(
+              ctx,
+              stmt.table,
+              cols,
+              data,
+              row,
+              toRemove,
+            );
           }
           const sortedIdx = Array.from(toRemove).sort((a, b) => b - a);
           for (const ri of sortedIdx) {
@@ -338,10 +410,21 @@ export function executeInsert(
             data.rows.splice(ri, 1);
           }
           ctx.pkIndexCache.delete(tblKey);
-          validateNonUniqueConstraints(ctx, stmt.table, cols, row, execSubquery);
+          validateNonUniqueConstraints(
+            ctx,
+            stmt.table,
+            cols,
+            row,
+            execSubquery,
+          );
           data.rows.push(row);
           pkIdx = getOrBuildPkIndex(ctx, stmt.table, cols, data);
-          const repRowid = rowidIdx >= 0 && (typeof row[rowidIdx] === 'number' || typeof row[rowidIdx] === 'bigint') ? (row[rowidIdx] as number | bigint) : data.rows.length;
+          const repRowid =
+            rowidIdx >= 0 &&
+            (typeof row[rowidIdx] === 'number' ||
+              typeof row[rowidIdx] === 'bigint')
+              ? (row[rowidIdx] as number | bigint)
+              : data.rows.length;
           ctx.lastInsertRowid = Number(repRowid);
           if (onRowChange) onRowChange('insert', stmt.table, repRowid, 'main');
           inserted++;
@@ -354,12 +437,19 @@ export function executeInsert(
             !targetCols ||
             targetCols.length === 0 ||
             (targetCols.length === conflict.columns.length &&
-              targetCols.every((tc) => conflict.columns.some((cc) => cc.toLowerCase() === tc.toLowerCase())));
+              targetCols.every((tc) =>
+                conflict.columns.some(
+                  (cc) => cc.toLowerCase() === tc.toLowerCase(),
+                ),
+              ));
           if (targetMatches) {
             if (stmt.onConflict.action === 'NOTHING') {
               continue;
             }
-            if (stmt.onConflict.action === 'UPDATE' && stmt.onConflict.assignments) {
+            if (
+              stmt.onConflict.action === 'UPDATE' &&
+              stmt.onConflict.assignments
+            ) {
               const existingRow = data.rows[conflict.conflictRowIdx];
               const scope: RowScope = {};
               const alias = stmt.table.toLowerCase();
@@ -369,42 +459,76 @@ export function executeInsert(
                 scope[`${alias}.${cn}`] = existingRow[i];
                 scope[`excluded.${cn}`] = row[i];
               });
-              if (!stmt.onConflict.where || isTruthy(evalExpr(stmt.onConflict.where, scope, undefined, execSubquery))) {
+              if (
+                !stmt.onConflict.where ||
+                isTruthy(
+                  evalExpr(
+                    stmt.onConflict.where,
+                    scope,
+                    undefined,
+                    execSubquery,
+                  ),
+                )
+              ) {
                 const updatedRow = existingRow.slice();
                 for (const assign of stmt.onConflict.assignments) {
-                  const colIdx = cols.findIndex((c) => c.name.toLowerCase() === assign.column.toLowerCase());
+                  const colIdx = cols.findIndex(
+                    (c) => c.name.toLowerCase() === assign.column.toLowerCase(),
+                  );
                   if (colIdx === -1) {
-                    throw new Error(`No such column "${assign.column}" in table "${stmt.table}".`);
+                    throw new Error(
+                      `No such column "${assign.column}" in table "${stmt.table}".`,
+                    );
                   }
                   updatedRow[colIdx] = coerceValueByAffinity(
                     evalExpr(assign.value, scope, undefined, execSubquery),
-                    cols[colIdx].type
+                    cols[colIdx].type,
                   );
                 }
-                if (hasGenCols) computeGeneratedColumns(cols, updatedRow, execSubquery);
+                if (hasGenCols)
+                  computeGeneratedColumns(cols, updatedRow, execSubquery);
                 const updConflict = findUniqueOrPkConflict(
                   ctx,
                   stmt.table,
                   cols,
                   data,
                   updatedRow,
-                  new Set([conflict.conflictRowIdx])
+                  new Set([conflict.conflictRowIdx]),
                 );
                 if (updConflict) {
-                  throw new Error(`UNIQUE constraint failed: ${stmt.table}.${updConflict.columns.join(', ')}`);
+                  throw new Error(
+                    `UNIQUE constraint failed: ${stmt.table}.${updConflict.columns.join(', ')}`,
+                  );
                 }
-                validateNonUniqueConstraints(ctx, stmt.table, cols, updatedRow, execSubquery);
+                validateNonUniqueConstraints(
+                  ctx,
+                  stmt.table,
+                  cols,
+                  updatedRow,
+                  execSubquery,
+                );
                 data.rows[conflict.conflictRowIdx] = updatedRow;
                 if (pkIdx) {
                   const oldPk = existingRow[pkIdx.colIdx];
                   const newPk = updatedRow[pkIdx.colIdx];
                   if (oldPk !== newPk) {
-                    if (oldPk !== null && oldPk !== undefined) pkIdx.map.delete(oldPk === 0 ? 0 : oldPk);
-                    if (newPk !== null && newPk !== undefined) pkIdx.map.set(newPk === 0 ? 0 : newPk, conflict.conflictRowIdx);
+                    if (oldPk !== null && oldPk !== undefined)
+                      pkIdx.map.delete(oldPk === 0 ? 0 : oldPk);
+                    if (newPk !== null && newPk !== undefined)
+                      pkIdx.map.set(
+                        newPk === 0 ? 0 : newPk,
+                        conflict.conflictRowIdx,
+                      );
                   }
                 }
-                const updRowid = rowidIdx >= 0 && (typeof updatedRow[rowidIdx] === 'number' || typeof updatedRow[rowidIdx] === 'bigint') ? (updatedRow[rowidIdx] as number | bigint) : conflict.conflictRowIdx + 1;
-                if (onRowChange) onRowChange('update', stmt.table, updRowid, 'main');
+                const updRowid =
+                  rowidIdx >= 0 &&
+                  (typeof updatedRow[rowidIdx] === 'number' ||
+                    typeof updatedRow[rowidIdx] === 'bigint')
+                    ? (updatedRow[rowidIdx] as number | bigint)
+                    : conflict.conflictRowIdx + 1;
+                if (onRowChange)
+                  onRowChange('update', stmt.table, updRowid, 'main');
                 inserted++;
                 if (hasReturning) returnedRows.push(updatedRow.slice());
               }
@@ -413,12 +537,14 @@ export function executeInsert(
           }
         }
         throw new Error(
-          `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`
+          `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`,
         );
       }
 
-      if (hasTriggers) fireTriggers(ctx, 'BEFORE', 'INSERT', stmt.table, cols, null, row);
-      if (hasNonUniqueConstraints) validateNonUniqueConstraints(ctx, stmt.table, cols, row, execSubquery);
+      if (hasTriggers)
+        fireTriggers(ctx, 'BEFORE', 'INSERT', stmt.table, cols, null, row);
+      if (hasNonUniqueConstraints)
+        validateNonUniqueConstraints(ctx, stmt.table, cols, row, execSubquery);
       const newIdx = data.rows.length;
       data.rows.push(row);
       if (pkIdx) {
@@ -428,12 +554,14 @@ export function executeInsert(
         }
       }
       const insRowid: number | bigint =
-        rowidIdx >= 0 && (typeof row[rowidIdx] === 'number' || typeof row[rowidIdx] === 'bigint')
+        rowidIdx >= 0 &&
+        (typeof row[rowidIdx] === 'number' || typeof row[rowidIdx] === 'bigint')
           ? (row[rowidIdx] as number | bigint)
           : data.rows.length;
       ctx.lastInsertRowid = Number(insRowid);
       if (onRowChange) onRowChange('insert', stmt.table, insRowid, 'main');
-      if (hasTriggers) fireTriggers(ctx, 'AFTER', 'INSERT', stmt.table, cols, null, row);
+      if (hasTriggers)
+        fireTriggers(ctx, 'AFTER', 'INSERT', stmt.table, cols, null, row);
       inserted++;
       if (hasReturning) returnedRows.push(row.slice());
     }
@@ -456,7 +584,13 @@ export function executeInsert(
   if (inserted > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
-    const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
+    const ret = evalReturning(
+      stmt.returning!,
+      cols,
+      returnedRows,
+      stmt.table,
+      execSubquery,
+    );
     return {
       columns: ret.columns,
       values: ret.values,
@@ -476,10 +610,11 @@ export function executeInsert(
 export function executeUpdate(
   ctx: EngineContext,
   stmt: UpdateStatement,
-  start: number
+  start: number,
 ): QueryResult {
   const { data, cols } = ctx.ensureMutableTable(stmt.table);
-  const execSubquery: SubqueryExecutor = (q, outer) => ctx.executeSelect(q, start, outer);
+  const execSubquery: SubqueryExecutor = (q, outer) =>
+    ctx.executeSelect(q, start, outer);
   execSubquery.resolveSourceCols = (name: string) => {
     try {
       return ctx.getSourceColumnNames(name);
@@ -491,13 +626,19 @@ export function executeUpdate(
   const targetTableLower = stmt.table.toLowerCase();
 
   const resolvedAssignments = stmt.assignments.map((assign) => {
-    const colIdx = cols.findIndex((c) => c.name.toLowerCase() === assign.column.toLowerCase());
+    const colIdx = cols.findIndex(
+      (c) => c.name.toLowerCase() === assign.column.toLowerCase(),
+    );
     if (colIdx === -1) {
-      throw new Error(`No such column "${assign.column}" in table "${stmt.table}".`);
+      throw new Error(
+        `No such column "${assign.column}" in table "${stmt.table}".`,
+      );
     }
     return { colIdx, value: assign.value, type: cols[colIdx].type };
   });
-  const modifiedColIndices = new Set<number>(resolvedAssignments.map((a) => a.colIdx));
+  const modifiedColIndices = new Set<number>(
+    resolvedAssignments.map((a) => a.colIdx),
+  );
   const hasGenCols = cols.some((c) => c.generatedExpr !== undefined);
   const hasTriggers = tableHasTriggers(ctx, targetTableLower);
   const hasReturning = !!(stmt.returning && stmt.returning.length > 0);
@@ -506,7 +647,9 @@ export function executeUpdate(
   // Fast compiled single-table UPDATE path (no FROM, no ORDER BY)
   if (!stmt.from && (!stmt.orderBy || stmt.orderBy.length === 0)) {
     const colMap = new Map<string, number>();
-    cols.forEach((c, i) => colMap.set(c.name.toLowerCase(), i));
+    cols.forEach((c, i) => {
+      colMap.set(c.name.toLowerCase(), i);
+    });
     const singleSource: CompiledSource[] = [
       {
         alias: targetAlias,
@@ -517,12 +660,24 @@ export function executeUpdate(
       },
     ];
     const whereFn = stmt.where
-      ? compileTupleExpr(stmt.where, singleSource, undefined, undefined, execSubquery)
+      ? compileTupleExpr(
+          stmt.where,
+          singleSource,
+          undefined,
+          undefined,
+          execSubquery,
+        )
       : null;
     const assignFns = resolvedAssignments.map((a) => ({
       colIdx: a.colIdx,
       affinity: getColumnAffinity(a.type),
-      fn: compileTupleExpr(a.value, singleSource, undefined, undefined, execSubquery),
+      fn: compileTupleExpr(
+        a.value,
+        singleSource,
+        undefined,
+        undefined,
+        execSubquery,
+      ),
     }));
 
     const tmpTuple: RowTuple = [null];
@@ -533,14 +688,19 @@ export function executeUpdate(
     let hasUniqueIndex = false;
     for (let i = 0; i < ctx.masterRows.length; i++) {
       const m = ctx.masterRows[i];
-      if (m.type === 'index' && m.tbl_name.toLowerCase() === targetTableLower && m.sql && /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)) {
+      if (
+        m.type === 'index' &&
+        m.tbl_name.toLowerCase() === targetTableLower &&
+        m.sql &&
+        /\bCREATE\s+UNIQUE\s+INDEX\b/i.test(m.sql)
+      ) {
         hasUniqueIndex = true;
         break;
       }
     }
     const needUniqueCheck =
       pkModified ||
-      (constraints.primaryKey.length > 1) ||
+      constraints.primaryKey.length > 1 ||
       (constraints.primaryKey.length === 1 && pkIdx === null) ||
       constraints.uniqueGroups.length > 0 ||
       hasUniqueIndex;
@@ -548,7 +708,11 @@ export function executeUpdate(
       cols.some((c, idx) => c.notnull && modifiedColIndices.has(idx)) ||
       constraints.checks.length > 0 ||
       (ctx.foreignKeysEnabled && constraints.foreignKeys.length > 0);
-    const canThrow = needUniqueCheck || needNonUniqueCheck || hasTriggers || ctx.foreignKeysEnabled;
+    const canThrow =
+      needUniqueCheck ||
+      needNonUniqueCheck ||
+      hasTriggers ||
+      ctx.foreignKeysEnabled;
 
     const updRowidIdx = getRowidAliasIndex(cols);
     // Ultra-fast single-pass UPDATE when no LIMIT/constraints/triggers/RETURNING
@@ -565,7 +729,7 @@ export function executeUpdate(
             cols,
             splitAndConjuncts(stmt.where),
             singleSource,
-            execSubquery
+            execSubquery,
           )
         : null;
       if (idxMatch) {
@@ -585,7 +749,12 @@ export function executeUpdate(
           }
           rows[ri] = newRow;
           if (ctx.onRowChange) {
-            const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
+            const rid =
+              updRowidIdx >= 0 &&
+              (typeof newRow[updRowidIdx] === 'number' ||
+                typeof newRow[updRowidIdx] === 'bigint')
+                ? (newRow[updRowidIdx] as number | bigint)
+                : ri + 1;
             ctx.onRowChange('update', stmt.table, rid, 'main');
           }
           updated++;
@@ -606,7 +775,12 @@ export function executeUpdate(
           }
           rows[ri] = newRow;
           if (ctx.onRowChange) {
-            const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
+            const rid =
+              updRowidIdx >= 0 &&
+              (typeof newRow[updRowidIdx] === 'number' ||
+                typeof newRow[updRowidIdx] === 'bigint')
+                ? (newRow[updRowidIdx] as number | bigint)
+                : ri + 1;
             ctx.onRowChange('update', stmt.table, rid, 'main');
           }
           updated++;
@@ -618,7 +792,12 @@ export function executeUpdate(
       }
       if (updated > 0) {
         if (tooManyForPatch) ctx.markTableDirty(stmt.table, modifiedColIndices);
-        else ctx.markTableRowsPatched(stmt.table, updatedRowIndices, modifiedColIndices);
+        else
+          ctx.markTableRowsPatched(
+            stmt.table,
+            updatedRowIndices,
+            modifiedColIndices,
+          );
       }
       return {
         columns: [],
@@ -646,7 +825,9 @@ export function executeUpdate(
         ? matchedRowIndices.slice(off, off + stmt.limit)
         : matchedRowIndices;
 
-    const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
+    const stmtSnap: DatabaseSnapshot | null = needsFullSnap
+      ? takeSnapshot(ctx)
+      : null;
     const backups: { rowIdx: number; oldRow: CellValue[] }[] = [];
     let updated = 0;
     const updatedRowIndices: number[] = [];
@@ -673,33 +854,66 @@ export function executeUpdate(
             data,
             newRow,
             new Set([ri]),
-            modifiedColIndices
+            modifiedColIndices,
           );
           if (conflict) {
             if (stmt.orAction === 'IGNORE') continue;
             throw new Error(
-              `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`
+              `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`,
             );
           }
         }
-        if (hasTriggers) fireTriggers(ctx, 'BEFORE', 'UPDATE', stmt.table, cols, oldRow, newRow);
-        if (needNonUniqueCheck) validateNonUniqueConstraints(ctx, stmt.table, cols, newRow, execSubquery);
+        if (hasTriggers)
+          fireTriggers(
+            ctx,
+            'BEFORE',
+            'UPDATE',
+            stmt.table,
+            cols,
+            oldRow,
+            newRow,
+          );
+        if (needNonUniqueCheck)
+          validateNonUniqueConstraints(
+            ctx,
+            stmt.table,
+            cols,
+            newRow,
+            execSubquery,
+          );
         if (!needsFullSnap && canThrow) backups.push({ rowIdx: ri, oldRow });
         rows[ri] = newRow;
         if (pkModified && pkIdx) {
           const oldPk = oldRow[pkIdx.colIdx];
           const newPk = newRow[pkIdx.colIdx];
           if (oldPk !== newPk) {
-            if (oldPk !== null && oldPk !== undefined) pkIdx.map.delete(oldPk === 0 ? 0 : oldPk);
-            if (newPk !== null && newPk !== undefined) pkIdx.map.set(newPk === 0 ? 0 : newPk, ri);
+            if (oldPk !== null && oldPk !== undefined)
+              pkIdx.map.delete(oldPk === 0 ? 0 : oldPk);
+            if (newPk !== null && newPk !== undefined)
+              pkIdx.map.set(newPk === 0 ? 0 : newPk, ri);
           }
         }
         if (ctx.onRowChange) {
-          const rid = updRowidIdx >= 0 && (typeof newRow[updRowidIdx] === 'number' || typeof newRow[updRowidIdx] === 'bigint') ? (newRow[updRowidIdx] as number | bigint) : ri + 1;
+          const rid =
+            updRowidIdx >= 0 &&
+            (typeof newRow[updRowidIdx] === 'number' ||
+              typeof newRow[updRowidIdx] === 'bigint')
+              ? (newRow[updRowidIdx] as number | bigint)
+              : ri + 1;
           ctx.onRowChange('update', stmt.table, rid, 'main');
         }
-        if (ctx.foreignKeysEnabled) enforceParentUpdateFk(ctx, stmt.table, cols, oldRow, newRow);
-        if (hasTriggers) fireTriggers(ctx, 'AFTER', 'UPDATE', stmt.table, cols, oldRow, newRow);
+        if (ctx.foreignKeysEnabled)
+          enforceParentUpdateFk(ctx, stmt.table, cols, oldRow, newRow);
+        if (hasTriggers)
+          fireTriggers(
+            ctx,
+            'AFTER',
+            'UPDATE',
+            stmt.table,
+            cols,
+            oldRow,
+            newRow,
+          );
         updated++;
         if (!tooManyForPatch) {
           if (updatedRowIndices.length < 512) updatedRowIndices.push(ri);
@@ -721,11 +935,22 @@ export function executeUpdate(
 
     if (updated > 0) {
       if (tooManyForPatch || hasGenCols) ctx.markTableDirty(stmt.table);
-      else ctx.markTableRowsPatched(stmt.table, updatedRowIndices, modifiedColIndices);
+      else
+        ctx.markTableRowsPatched(
+          stmt.table,
+          updatedRowIndices,
+          modifiedColIndices,
+        );
     }
 
     if (hasReturning) {
-      const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
+      const ret = evalReturning(
+        stmt.returning!,
+        cols,
+        returnedRows,
+        stmt.table,
+        execSubquery,
+      );
       return {
         columns: ret.columns,
         values: ret.values,
@@ -756,13 +981,16 @@ export function executeUpdate(
     };
     const fromRes = ctx.executeSelect(fromSelect, start);
     const fromAlias = (stmt.from.alias ?? stmt.from.name).toLowerCase();
-    const fromSources: { alias: string; tableName: string; cols: string[] }[] = [
-      {
-        alias: fromAlias,
-        tableName: stmt.from.name.toLowerCase(),
-        cols: stmt.from.subquery ? fromRes.columns : ctx.getSourceColumnNames(stmt.from.name),
-      },
-    ];
+    const fromSources: { alias: string; tableName: string; cols: string[] }[] =
+      [
+        {
+          alias: fromAlias,
+          tableName: stmt.from.name.toLowerCase(),
+          cols: stmt.from.subquery
+            ? fromRes.columns
+            : ctx.getSourceColumnNames(stmt.from.name),
+        },
+      ];
     for (const j of stmt.joins ?? []) {
       fromSources.push({
         alias: (j.table.alias ?? j.table.name).toLowerCase(),
@@ -778,7 +1006,11 @@ export function executeUpdate(
         const scope: RowScope = {};
         let offset = 0;
         for (const fs of fromSources) {
-          for (let ci = 0; ci < fs.cols.length && offset + ci < fRow.length; ci++) {
+          for (
+            let ci = 0;
+            ci < fs.cols.length && offset + ci < fRow.length;
+            ci++
+          ) {
             const cn = fs.cols[ci].toLowerCase();
             const val = fRow[offset + ci];
             if (!(cn in scope)) scope[cn] = val;
@@ -793,7 +1025,10 @@ export function executeUpdate(
           scope[`${targetAlias}.${cn}`] = row[i];
           scope[`${targetTableLower}.${cn}`] = row[i];
         });
-        if (!stmt.where || isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))) {
+        if (
+          !stmt.where ||
+          isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))
+        ) {
           if (!matchedTargetRows.has(ri)) {
             matchedTargetRows.add(ri);
             matches.push({ rowIdx: ri, scope });
@@ -811,7 +1046,10 @@ export function executeUpdate(
         scope[`${targetAlias}.${cn}`] = row[i];
         scope[`${targetTableLower}.${cn}`] = row[i];
       });
-      if (!stmt.where || isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))) {
+      if (
+        !stmt.where ||
+        isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))
+      ) {
         matches.push({ rowIdx: ri, scope });
       }
     }
@@ -823,7 +1061,8 @@ export function executeUpdate(
       for (const ord of ordSpecs) {
         const va = evalExpr(ord.expr, a.scope, undefined, execSubquery);
         const vb = evalExpr(ord.expr, b.scope, undefined, execSubquery);
-        const col = (ord.collation ?? (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName;
+        const col = (ord.collation ??
+          (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName;
         const cmp = compareValues(va, vb, col);
         if (cmp !== 0) return ord.direction === 'DESC' ? -cmp : cmp;
       }
@@ -846,7 +1085,7 @@ export function executeUpdate(
       for (const assign of resolvedAssignments) {
         newRow[assign.colIdx] = coerceValueByAffinity(
           evalExpr(assign.value, m.scope, undefined, execSubquery),
-          assign.type
+          assign.type,
         );
       }
       if (hasGenCols) computeGeneratedColumns(cols, newRow, execSubquery);
@@ -858,24 +1097,32 @@ export function executeUpdate(
         data,
         newRow,
         new Set([m.rowIdx]),
-        modifiedColIndices
+        modifiedColIndices,
       );
       if (conflict) {
         if (stmt.orAction === 'IGNORE') continue;
         throw new Error(
-          `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`
+          `${conflict.kind === 'pk' ? 'PRIMARY KEY' : 'UNIQUE'} constraint failed: ${stmt.table}.${conflict.columns.join(', ')}`,
         );
       }
-      if (hasTriggers) fireTriggers(ctx, 'BEFORE', 'UPDATE', stmt.table, cols, oldRow, newRow);
+      if (hasTriggers)
+        fireTriggers(ctx, 'BEFORE', 'UPDATE', stmt.table, cols, oldRow, newRow);
       validateNonUniqueConstraints(ctx, stmt.table, cols, newRow, execSubquery);
       data.rows[m.rowIdx] = newRow;
       if (ctx.onRowChange) {
         const updRowidIdx2 = getRowidAliasIndex(cols);
-        const rid = updRowidIdx2 >= 0 && (typeof newRow[updRowidIdx2] === 'number' || typeof newRow[updRowidIdx2] === 'bigint') ? (newRow[updRowidIdx2] as number | bigint) : m.rowIdx + 1;
+        const rid =
+          updRowidIdx2 >= 0 &&
+          (typeof newRow[updRowidIdx2] === 'number' ||
+            typeof newRow[updRowidIdx2] === 'bigint')
+            ? (newRow[updRowidIdx2] as number | bigint)
+            : m.rowIdx + 1;
         ctx.onRowChange('update', stmt.table, rid, 'main');
       }
-      if (ctx.foreignKeysEnabled) enforceParentUpdateFk(ctx, stmt.table, cols, oldRow, newRow);
-      if (hasTriggers) fireTriggers(ctx, 'AFTER', 'UPDATE', stmt.table, cols, oldRow, newRow);
+      if (ctx.foreignKeysEnabled)
+        enforceParentUpdateFk(ctx, stmt.table, cols, oldRow, newRow);
+      if (hasTriggers)
+        fireTriggers(ctx, 'AFTER', 'UPDATE', stmt.table, cols, oldRow, newRow);
       updated++;
       if (hasReturning) returnedRows.push(newRow.slice());
     }
@@ -888,7 +1135,13 @@ export function executeUpdate(
   if (updated > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
-    const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
+    const ret = evalReturning(
+      stmt.returning!,
+      cols,
+      returnedRows,
+      stmt.table,
+      execSubquery,
+    );
     return {
       columns: ret.columns,
       values: ret.values,
@@ -908,10 +1161,11 @@ export function executeUpdate(
 export function executeDelete(
   ctx: EngineContext,
   stmt: DeleteStatement,
-  start: number
+  start: number,
 ): QueryResult {
   const { data, cols } = ctx.ensureMutableTable(stmt.table);
-  const execSubquery: SubqueryExecutor = (q, outer) => ctx.executeSelect(q, start, outer);
+  const execSubquery: SubqueryExecutor = (q, outer) =>
+    ctx.executeSelect(q, start, outer);
   const targetAlias = (stmt.alias ?? stmt.table).toLowerCase();
   const targetTableLower = stmt.table.toLowerCase();
 
@@ -933,7 +1187,9 @@ export function executeDelete(
       data.rows = [];
     } else {
       const colMap = new Map<string, number>();
-      cols.forEach((c, i) => colMap.set(c.name.toLowerCase(), i));
+      cols.forEach((c, i) => {
+        colMap.set(c.name.toLowerCase(), i);
+      });
       const singleSource: CompiledSource[] = [
         {
           alias: targetAlias,
@@ -944,7 +1200,13 @@ export function executeDelete(
         },
       ];
       const delRowidIdx = getRowidAliasIndex(cols);
-      const whereFn = compileTupleExpr(stmt.where, singleSource, undefined, undefined, execSubquery);
+      const whereFn = compileTupleExpr(
+        stmt.where,
+        singleSource,
+        undefined,
+        undefined,
+        execSubquery,
+      );
       const tmpTuple: RowTuple = [null];
       const kept: CellValue[][] = [];
       for (let ri = 0; ri < rows.length; ri++) {
@@ -952,7 +1214,12 @@ export function executeDelete(
         tmpTuple[0] = r;
         if (isTruthy(whereFn(tmpTuple))) {
           if (ctx.onRowChange) {
-            const rid = delRowidIdx >= 0 && (typeof r[delRowidIdx] === 'number' || typeof r[delRowidIdx] === 'bigint') ? (r[delRowidIdx] as number | bigint) : ri + 1;
+            const rid =
+              delRowidIdx >= 0 &&
+              (typeof r[delRowidIdx] === 'number' ||
+                typeof r[delRowidIdx] === 'bigint')
+                ? (r[delRowidIdx] as number | bigint)
+                : ri + 1;
             ctx.onRowChange('delete', stmt.table, rid, 'main');
           }
           deleted++;
@@ -977,7 +1244,9 @@ export function executeDelete(
   let matches: { rowIdx: number; scope: RowScope }[] = [];
   if (!stmt.orderBy || stmt.orderBy.length === 0) {
     const colMap = new Map<string, number>();
-    cols.forEach((c, i) => colMap.set(c.name.toLowerCase(), i));
+    cols.forEach((c, i) => {
+      colMap.set(c.name.toLowerCase(), i);
+    });
     const singleSource: CompiledSource[] = [
       {
         alias: targetAlias,
@@ -988,7 +1257,13 @@ export function executeDelete(
       },
     ];
     const whereFn = stmt.where
-      ? compileTupleExpr(stmt.where, singleSource, undefined, undefined, execSubquery)
+      ? compileTupleExpr(
+          stmt.where,
+          singleSource,
+          undefined,
+          undefined,
+          execSubquery,
+        )
       : null;
     const tmpTuple: RowTuple = [null];
     const off = stmt.offset ?? 0;
@@ -1014,7 +1289,10 @@ export function executeDelete(
         scope[`${targetAlias}.${cn}`] = row[i];
         scope[`${targetTableLower}.${cn}`] = row[i];
       });
-      if (!stmt.where || isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))) {
+      if (
+        !stmt.where ||
+        isTruthy(evalExpr(stmt.where, scope, undefined, execSubquery))
+      ) {
         matches.push({ rowIdx: ri, scope });
       }
     }
@@ -1023,7 +1301,8 @@ export function executeDelete(
       for (const ord of ordSpecs) {
         const va = evalExpr(ord.expr, a.scope, undefined, execSubquery);
         const vb = evalExpr(ord.expr, b.scope, undefined, execSubquery);
-        const col = (ord.collation ?? (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName;
+        const col = (ord.collation ??
+          (ord.nocase ? 'NOCASE' : 'BINARY')) as CollationName;
         const cmp = compareValues(va, vb, col);
         if (cmp !== 0) return ord.direction === 'DESC' ? -cmp : cmp;
       }
@@ -1036,16 +1315,24 @@ export function executeDelete(
   }
 
   const needsFullSnap = hasTriggers || ctx.foreignKeysEnabled;
-  const stmtSnap: DatabaseSnapshot | null = needsFullSnap ? takeSnapshot(ctx) : null;
+  const stmtSnap: DatabaseSnapshot | null = needsFullSnap
+    ? takeSnapshot(ctx)
+    : null;
   const returnedRows: CellValue[][] = [];
   const deleteSet = new Set(matches.map((m) => m.rowIdx));
 
   try {
     const delRowidIdx2 = getRowidAliasIndex(cols);
-    const shouldFireDelHook = Boolean(ctx.onRowChange && (stmt.where || hasTriggers));
-    const deletedRows = hasTriggers || ctx.foreignKeysEnabled || hasReturning || shouldFireDelHook
-      ? matches.map((m) => ({ rowIdx: m.rowIdx, row: data.rows[m.rowIdx].slice() }))
-      : [];
+    const shouldFireDelHook = Boolean(
+      ctx.onRowChange && (stmt.where || hasTriggers),
+    );
+    const deletedRows =
+      hasTriggers || ctx.foreignKeysEnabled || hasReturning || shouldFireDelHook
+        ? matches.map((m) => ({
+            rowIdx: m.rowIdx,
+            row: data.rows[m.rowIdx].slice(),
+          }))
+        : [];
 
     if (deleteSet.size > 0) {
       if (deleteSet.size === data.rows.length) {
@@ -1063,13 +1350,21 @@ export function executeDelete(
     if (hasTriggers || ctx.foreignKeysEnabled || shouldFireDelHook) {
       for (const entry of deletedRows) {
         const oldRow = entry.row;
-        if (hasTriggers) fireTriggers(ctx, 'BEFORE', 'DELETE', stmt.table, cols, oldRow, null);
+        if (hasTriggers)
+          fireTriggers(ctx, 'BEFORE', 'DELETE', stmt.table, cols, oldRow, null);
         if (shouldFireDelHook) {
-          const rid = delRowidIdx2 >= 0 && (typeof oldRow[delRowidIdx2] === 'number' || typeof oldRow[delRowidIdx2] === 'bigint') ? (oldRow[delRowidIdx2] as number | bigint) : entry.rowIdx + 1;
+          const rid =
+            delRowidIdx2 >= 0 &&
+            (typeof oldRow[delRowidIdx2] === 'number' ||
+              typeof oldRow[delRowidIdx2] === 'bigint')
+              ? (oldRow[delRowidIdx2] as number | bigint)
+              : entry.rowIdx + 1;
           ctx.onRowChange!('delete', stmt.table, rid, 'main');
         }
-        if (ctx.foreignKeysEnabled) enforceParentDeleteFk(ctx, stmt.table, cols, oldRow);
-        if (hasTriggers) fireTriggers(ctx, 'AFTER', 'DELETE', stmt.table, cols, oldRow, null);
+        if (ctx.foreignKeysEnabled)
+          enforceParentDeleteFk(ctx, stmt.table, cols, oldRow);
+        if (hasTriggers)
+          fireTriggers(ctx, 'AFTER', 'DELETE', stmt.table, cols, oldRow, null);
         if (hasReturning) returnedRows.push(oldRow);
       }
     } else if (hasReturning) {
@@ -1084,7 +1379,13 @@ export function executeDelete(
   if (deleted > 0) ctx.markTableDirty(stmt.table);
 
   if (hasReturning) {
-    const ret = evalReturning(stmt.returning!, cols, returnedRows, stmt.table, execSubquery);
+    const ret = evalReturning(
+      stmt.returning!,
+      cols,
+      returnedRows,
+      stmt.table,
+      execSubquery,
+    );
     return {
       columns: ret.columns,
       values: ret.values,

@@ -1,24 +1,40 @@
-import type { CellValue, QueryResult } from '../core/types';
-import type { CompiledSource, RowScope, RowTuple } from '../core/types';
-import { bytesToHex, cleanFloat, compareValues, isTruthy, normalizeCollationKey, toSqliteNumber } from '../core/values';
-import type { Expr, SelectStatement } from '../sql/ast';
-import { compileTupleExpr, tryCompileSingleSourceRowArith, type RowNumFn } from '../eval/compiler';
+import type {
+  CellValue,
+  CompiledSource,
+  QueryResult,
+  RowScope,
+  RowTuple,
+} from '../core/types';
 import {
-  collectAggNodes,
-  getExprCollation,
-  resolveColumnRef,
-  resolveOrderCollation,
-  type AggExprNode,
-  type SubqueryExecutor,
-} from '../eval/expressions';
+  bytesToHex,
+  cleanFloat,
+  compareValues,
+  isTruthy,
+  normalizeCollationKey,
+  toSqliteNumber,
+} from '../core/values';
 import {
+  compileTupleExpr,
+  type RowNumFn,
+  tryCompileSingleSourceRowArith,
+} from '../eval/compiler';
+import {
+  type CustomAggregateFunction,
   finalizeCustomAggregateState,
   getActiveCustomRegistry,
   initCustomAggregateState,
   stepCustomAggregateState,
-  type CustomAggregateFunction,
 } from '../eval/customFunctions';
+import {
+  type AggExprNode,
+  collectAggNodes,
+  getExprCollation,
+  resolveColumnRef,
+  resolveOrderCollation,
+  type SubqueryExecutor,
+} from '../eval/expressions';
 import { evaluateWindowNodes, type WinExprNode } from '../eval/windows';
+import type { Expr, SelectStatement } from '../sql/ast';
 import type { ProjectedEntry } from './types';
 
 export interface AggregateExecutionParams {
@@ -62,7 +78,7 @@ interface GroupBucket {
 }
 
 export function executeAggregatedSelect(
-  params: AggregateExecutionParams
+  params: AggregateExecutionParams,
 ): AggregateExecutionResult {
   const {
     stmt,
@@ -82,7 +98,8 @@ export function executeAggregatedSelect(
     outerScope,
   } = params;
 
-  const cloneRepTuple = (t: RowTuple): RowTuple => t.map((r) => (r ? r.slice() : null));
+  const cloneRepTuple = (t: RowTuple): RowTuple =>
+    t.map((r) => (r ? r.slice() : null));
   const projected: ProjectedEntry[] = [];
 
   // Collect all aggregate nodes across SELECT items, HAVING, and ORDER BY
@@ -92,37 +109,70 @@ export function executeAggregatedSelect(
   for (const ord of stmt.orderBy) collectAggNodes(ord.expr, aggNodes);
 
   const aggSlotMap = new Map<AggExprNode, number>();
-  aggNodes.forEach((node, idx) => aggSlotMap.set(node, idx));
+  aggNodes.forEach((node, idx) => {
+    aggSlotMap.set(node, idx);
+  });
 
   const customReg = getActiveCustomRegistry();
-  const customAggEntries: (CustomAggregateFunction | undefined)[] = aggNodes.map((node) =>
-    customReg ? customReg.findAggregate(node.name, node.args.length) : undefined
-  );
+  const customAggEntries: (CustomAggregateFunction | undefined)[] =
+    aggNodes.map((node) =>
+      customReg
+        ? customReg.findAggregate(node.name, node.args.length)
+        : undefined,
+    );
   const hasCustomAgg = customAggEntries.some((e) => e !== undefined);
   const customAggArgFns = aggNodes.map((node, idx) =>
     customAggEntries[idx]
       ? node.args.map((arg) =>
           arg.kind === 'star'
             ? () => null
-            : compileTupleExpr(arg, sources, undefined, undefined, execSubquery, outerScope)
+            : compileTupleExpr(
+                arg,
+                sources,
+                undefined,
+                undefined,
+                execSubquery,
+                outerScope,
+              ),
         )
-      : null
+      : null,
   );
 
   const aggArgFns = aggNodes.map((node) =>
     node.args.length === 0 || node.args[0].kind === 'star'
       ? null
-      : compileTupleExpr(node.args[0], sources, undefined, undefined, execSubquery, outerScope)
+      : compileTupleExpr(
+          node.args[0],
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        ),
   );
   const aggSepFns = aggNodes.map((node) =>
     node.name === 'GROUP_CONCAT' && node.args.length >= 2
-      ? compileTupleExpr(node.args[1], sources, undefined, undefined, execSubquery, outerScope)
-      : null
+      ? compileTupleExpr(
+          node.args[1],
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        )
+      : null,
   );
   const aggFilterFns = aggNodes.map((node) =>
     node.filter
-      ? compileTupleExpr(node.filter, sources, undefined, undefined, execSubquery, outerScope)
-      : null
+      ? compileTupleExpr(
+          node.filter,
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        )
+      : null,
   );
 
   const createAggStates = (): AggState[] =>
@@ -137,7 +187,10 @@ export function executeAggregatedSelect(
         max: null,
         distinctSet: node.distinct ? new Set<CellValue>() : undefined,
         parts: !customEntry && node.name === 'GROUP_CONCAT' ? [] : undefined,
-        customAcc: customEntry && customReg ? initCustomAggregateState(customReg, customEntry) : undefined,
+        customAcc:
+          customEntry && customReg
+            ? initCustomAggregateState(customReg, customEntry)
+            : undefined,
       };
     });
 
@@ -153,11 +206,18 @@ export function executeAggregatedSelect(
         const argVals = new Array<CellValue>(argFns.length);
         for (let k = 0; k < argFns.length; k++) argVals[k] = argFns[k](tuple);
         if (st.distinctSet) {
-          const key = argVals.map((val) => (val === null ? 'N' : `${typeof val}:${String(val)}`)).join('\0');
+          const key = argVals
+            .map((val) => (val === null ? 'N' : `${typeof val}:${String(val)}`))
+            .join('\0');
           if (st.distinctSet.has(key)) continue;
           st.distinctSet.add(key);
         }
-        st.customAcc = stepCustomAggregateState(customReg, customEntry, st.customAcc, argVals);
+        st.customAcc = stepCustomAggregateState(
+          customReg,
+          customEntry,
+          st.customAcc,
+          argVals,
+        );
         st.count++;
         st.hasVal = true;
         continue;
@@ -170,7 +230,8 @@ export function executeAggregatedSelect(
       const v = argFn ? argFn(tuple) : null;
       if (v === null) continue;
       if (st.distinctSet) {
-        const key: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+        const key: CellValue =
+          v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
         if (st.distinctSet.has(key)) continue;
         st.distinctSet.add(key);
       }
@@ -180,7 +241,7 @@ export function executeAggregatedSelect(
         const s = st.sum;
         const t = s + x;
         if (Number.isFinite(t)) {
-          st.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+          st.sumErr += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
         }
         st.sum = t;
         st.hasVal = true;
@@ -210,16 +271,24 @@ export function executeAggregatedSelect(
       const st = states[a];
       const customEntry = customAggEntries[a];
       if (customEntry && customReg) {
-        return finalizeCustomAggregateState(customReg, customEntry, st.customAcc);
+        return finalizeCustomAggregateState(
+          customReg,
+          customEntry,
+          st.customAcc,
+        );
       }
       if (node.name === 'COUNT') return st.count;
-      if (node.name === 'TOTAL') return st.hasVal ? cleanFloat(st.sum + st.sumErr) : 0;
+      if (node.name === 'TOTAL')
+        return st.hasVal ? cleanFloat(st.sum + st.sumErr) : 0;
       if (node.name === 'GROUP_CONCAT') {
-        return st.parts && st.parts.length > 0 ? st.parts.join(st.sep ?? ',') : null;
+        return st.parts && st.parts.length > 0
+          ? st.parts.join(st.sep ?? ',')
+          : null;
       }
       if (!st.hasVal) return null;
       if (node.name === 'SUM') return cleanFloat(st.sum + st.sumErr);
-      if (node.name === 'AVG') return cleanFloat((st.sum + st.sumErr) / st.count);
+      if (node.name === 'AVG')
+        return cleanFloat((st.sum + st.sumErr) / st.count);
       if (node.name === 'MIN') return st.min;
       if (node.name === 'MAX') return st.max;
       return null;
@@ -227,7 +296,9 @@ export function executeAggregatedSelect(
 
   // Fast specialized single-SUM updater
   const isFastSingleSum =
-    aggNodes.length === 1 && aggNodes[0].name === 'SUM' && !aggNodes[0].distinct;
+    aggNodes.length === 1 &&
+    aggNodes[0].name === 'SUM' &&
+    !aggNodes[0].distinct;
   const fastSumArgFn = isFastSingleSum ? aggArgFns[0] : null;
   let fastSumSrcIdx = -1;
   let fastSumColIdx = -1;
@@ -250,10 +321,25 @@ export function executeAggregatedSelect(
   }
 
   const havingFn = stmt.having
-    ? compileTupleExpr(stmt.having, sources, outputAliases, aggSlotMap, execSubquery, outerScope)
+    ? compileTupleExpr(
+        stmt.having,
+        sources,
+        outputAliases,
+        aggSlotMap,
+        execSubquery,
+        outerScope,
+      )
     : null;
   const itemFns = expandedItems.map((item) =>
-    compileTupleExpr(item.expr, sources, undefined, aggSlotMap, execSubquery, outerScope, winSlotMap)
+    compileTupleExpr(
+      item.expr,
+      sources,
+      undefined,
+      aggSlotMap,
+      execSubquery,
+      outerScope,
+      winSlotMap,
+    ),
   );
 
   // Ultra-fast flat parallel-array GROUP BY (1 key supports COUNT(DISTINCT expr) too; 2 keys non-DISTINCT)
@@ -266,9 +352,13 @@ export function executeAggregatedSelect(
         !n.filter &&
         n.name !== 'TOTAL' &&
         n.name !== 'GROUP_CONCAT' &&
-        (!n.distinct || (n.name === 'COUNT' && n.args.length === 1 && n.args[0].kind !== 'star'))
+        (!n.distinct ||
+          (n.name === 'COUNT' &&
+            n.args.length === 1 &&
+            n.args[0].kind !== 'star')),
     );
-  const allNonDistinctAggs = fastOneKeyAggs && aggNodes.every((n) => !n.distinct);
+  const allNonDistinctAggs =
+    fastOneKeyAggs && aggNodes.every((n) => !n.distinct);
 
   if (fastOneKeyAggs && stmt.groupBy.length === 1) {
     const gExpr = stmt.groupBy[0];
@@ -285,7 +375,14 @@ export function executeAggregatedSelect(
     const gFn =
       gSrcIdx >= 0
         ? null
-        : compileTupleExpr(gExpr, sources, undefined, undefined, execSubquery, outerScope);
+        : compileTupleExpr(
+            gExpr,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          );
 
     const numAggs = aggNodes.length;
     const aggKinds = new Int8Array(numAggs); // 0=COUNT*, 1=COUNT(expr), 2=SUM, 3=AVG, 4=MIN, 5=MAX, 6=COUNT(DISTINCT expr)
@@ -296,7 +393,11 @@ export function executeAggregatedSelect(
     for (let a = 0; a < numAggs; a++) {
       const node = aggNodes[a];
       if (node.name === 'COUNT') {
-        aggKinds[a] = node.distinct ? 6 : node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
+        aggKinds[a] = node.distinct
+          ? 6
+          : node.args.length === 0 || node.args[0].kind === 'star'
+            ? 0
+            : 1;
       } else if (node.name === 'SUM') {
         aggKinds[a] = 2;
       } else if (node.name === 'AVG') {
@@ -316,7 +417,11 @@ export function executeAggregatedSelect(
             argColIdxs[a] = ref.colIdx;
           }
         } else {
-          const singleArith = tryCompileSingleSourceRowArith(arg0, sources, aggKinds[a] === 2 || aggKinds[a] === 3);
+          const singleArith = tryCompileSingleSourceRowArith(
+            arg0,
+            sources,
+            aggKinds[a] === 2 || aggKinds[a] === 3,
+          );
           if (singleArith) {
             argSrcIdxs[a] = singleArith.srcIdx;
             argRowFns[a] = singleArith.rowFn;
@@ -331,8 +436,12 @@ export function executeAggregatedSelect(
       !gCollation &&
       (streamSingleTable !== undefined ||
         streamTuples !== undefined ||
-        (singleTableRows !== undefined ? singleTableRows.length : tuples.length) >= 512);
-    const intGroupIdx = useIntTable ? new Int32Array(INT_GROUP_LIMIT).fill(-1) : null;
+        (singleTableRows !== undefined
+          ? singleTableRows.length
+          : tuples.length) >= 512);
+    const intGroupIdx = useIntTable
+      ? new Int32Array(INT_GROUP_LIMIT).fill(-1)
+      : null;
     const groupRepTuples: RowTuple[] = [];
     const aggCounts: number[][] = Array.from({ length: numAggs }, () => []);
     const aggSums: number[][] = Array.from({ length: numAggs }, () => []);
@@ -340,8 +449,9 @@ export function executeAggregatedSelect(
     const aggHasVal: number[][] = Array.from({ length: numAggs }, () => []);
     const aggMins: CellValue[][] = Array.from({ length: numAggs }, () => []);
     const aggMaxs: CellValue[][] = Array.from({ length: numAggs }, () => []);
-    const aggDistinctSets: (Set<CellValue>[] | null)[] = Array.from({ length: numAggs }, (_, a) =>
-      aggKinds[a] === 6 ? [] : null
+    const aggDistinctSets: (Set<CellValue>[] | null)[] = Array.from(
+      { length: numAggs },
+      (_, a) => (aggKinds[a] === 6 ? [] : null),
     );
 
     let hasLast = false;
@@ -351,7 +461,13 @@ export function executeAggregatedSelect(
     const allocGroupSlot = (rep: RowTuple, key: CellValue): number => {
       const idx = groupRepTuples.length;
       groupMap.set(key, idx);
-      if (intGroupIdx !== null && typeof key === 'number' && (key | 0) === key && key >= 0 && key < INT_GROUP_LIMIT) {
+      if (
+        intGroupIdx !== null &&
+        typeof key === 'number' &&
+        (key | 0) === key &&
+        key >= 0 &&
+        key < INT_GROUP_LIMIT
+      ) {
         intGroupIdx[key] = idx;
       }
       groupRepTuples.push(rep);
@@ -369,7 +485,7 @@ export function executeAggregatedSelect(
     };
 
     const needsTupleInAgg = aggKinds.some(
-      (kind, a) => kind !== 0 && argRowFns[a] === null && argColIdxs[a] < 0
+      (kind, a) => kind !== 0 && argRowFns[a] === null && argColIdxs[a] < 0,
     );
 
     if (isFastSingleSum && streamSingleTable !== undefined) {
@@ -378,12 +494,24 @@ export function executeAggregatedSelect(
       const errs0 = aggSumErrs[0];
       const has0 = aggHasVal[0];
       streamSingleTable((row) => {
-        const rawK = gSrcIdx === 0 ? row[gColIdx] : ((tmpTuple[0] = row), gFn!(tmpTuple));
+        let rawK: CellValue;
+        if (gSrcIdx === 0) {
+          rawK = row[gColIdx];
+        } else {
+          tmpTuple[0] = row;
+          rawK = gFn!(tmpTuple);
+        }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
+        } else if (
+          intGroupIdx !== null &&
+          typeof k === 'number' &&
+          (k | 0) === k &&
+          k >= 0 &&
+          k < INT_GROUP_LIMIT
+        ) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
           hasLast = true;
@@ -391,7 +519,10 @@ export function executeAggregatedSelect(
           lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
-          gIdx = existing !== undefined ? existing : allocGroupSlot([row.slice()], k);
+          gIdx =
+            existing !== undefined
+              ? existing
+              : allocGroupSlot([row.slice()], k);
           hasLast = true;
           lastKey = k;
           lastGroupIdx = gIdx;
@@ -408,7 +539,7 @@ export function executeAggregatedSelect(
           const s = sums0[gIdx];
           const t = s + x;
           if (Number.isFinite(t)) {
-            errs0[gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+            errs0[gIdx] += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
           }
           sums0[gIdx] = t;
           has0[gIdx] = 1;
@@ -417,12 +548,24 @@ export function executeAggregatedSelect(
     } else if (streamSingleTable !== undefined) {
       const tmpTuple: RowTuple = [null];
       streamSingleTable((row) => {
-        const rawK = gSrcIdx === 0 ? row[gColIdx] : ((tmpTuple[0] = row), gFn!(tmpTuple));
+        let rawK: CellValue;
+        if (gSrcIdx === 0) {
+          rawK = row[gColIdx];
+        } else {
+          tmpTuple[0] = row;
+          rawK = gFn!(tmpTuple);
+        }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
+        } else if (
+          intGroupIdx !== null &&
+          typeof k === 'number' &&
+          (k | 0) === k &&
+          k >= 0 &&
+          k < INT_GROUP_LIMIT
+        ) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row.slice()], k);
           hasLast = true;
@@ -430,7 +573,10 @@ export function executeAggregatedSelect(
           lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
-          gIdx = existing !== undefined ? existing : allocGroupSlot([row.slice()], k);
+          gIdx =
+            existing !== undefined
+              ? existing
+              : allocGroupSlot([row.slice()], k);
           hasLast = true;
           lastKey = k;
           lastGroupIdx = gIdx;
@@ -444,11 +590,17 @@ export function executeAggregatedSelect(
           }
           const rFn = argRowFns[a];
           const cIdx = argColIdxs[a];
-          const v = rFn !== null ? rFn(row) : cIdx >= 0 ? row[cIdx] : aggArgFns[a]!(tmpTuple);
+          const v =
+            rFn !== null
+              ? rFn(row)
+              : cIdx >= 0
+                ? row[cIdx]
+                : aggArgFns[a]!(tmpTuple);
           if (v === null) continue;
           if (kind === 6) {
             const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            const dk: CellValue =
+              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
             if (!ds.has(dk)) {
               ds.add(dk);
               aggCounts[a][gIdx]++;
@@ -461,7 +613,8 @@ export function executeAggregatedSelect(
             const s = aggSums[a][gIdx];
             const t = s + x;
             if (Number.isFinite(t)) {
-              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              aggSumErrs[a][gIdx] +=
+                Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
@@ -469,7 +622,9 @@ export function executeAggregatedSelect(
             const cur = aggMins[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v < cur
+                : compareValues(v, cur) < 0)
             ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -478,7 +633,9 @@ export function executeAggregatedSelect(
             const cur = aggMaxs[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v > cur
+                : compareValues(v, cur) > 0)
             ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -491,12 +648,24 @@ export function executeAggregatedSelect(
       const nRows = singleTableRows.length;
       for (let i = 0; i < nRows; i++) {
         const row = singleTableRows[i];
-        const rawK = gSrcIdx === 0 ? row[gColIdx] : ((tmpTuple[0] = row), gFn!(tmpTuple));
+        let rawK: CellValue;
+        if (gSrcIdx === 0) {
+          rawK = row[gColIdx];
+        } else {
+          tmpTuple[0] = row;
+          rawK = gFn!(tmpTuple);
+        }
         const k = gCollation ? normalizeCollationKey(rawK, gCollation) : rawK;
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
+        } else if (
+          intGroupIdx !== null &&
+          typeof k === 'number' &&
+          (k | 0) === k &&
+          k >= 0 &&
+          k < INT_GROUP_LIMIT
+        ) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot([row], k);
           hasLast = true;
@@ -518,11 +687,17 @@ export function executeAggregatedSelect(
           }
           const rFn = argRowFns[a];
           const cIdx = argColIdxs[a];
-          const v = rFn !== null ? rFn(row) : cIdx >= 0 ? row[cIdx] : aggArgFns[a]!(tmpTuple);
+          const v =
+            rFn !== null
+              ? rFn(row)
+              : cIdx >= 0
+                ? row[cIdx]
+                : aggArgFns[a]!(tmpTuple);
           if (v === null) continue;
           if (kind === 6) {
             const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            const dk: CellValue =
+              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
             if (!ds.has(dk)) {
               ds.add(dk);
               aggCounts[a][gIdx]++;
@@ -535,7 +710,8 @@ export function executeAggregatedSelect(
             const s = aggSums[a][gIdx];
             const t = s + x;
             if (Number.isFinite(t)) {
-              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              aggSumErrs[a][gIdx] +=
+                Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
@@ -543,7 +719,9 @@ export function executeAggregatedSelect(
             const cur = aggMins[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v < cur
+                : compareValues(v, cur) < 0)
             ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -552,7 +730,9 @@ export function executeAggregatedSelect(
             const cur = aggMaxs[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v > cur
+                : compareValues(v, cur) > 0)
             ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -572,7 +752,13 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
+        } else if (
+          intGroupIdx !== null &&
+          typeof k === 'number' &&
+          (k | 0) === k &&
+          k >= 0 &&
+          k < INT_GROUP_LIMIT
+        ) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot(cloneRepTuple(t), k);
           hasLast = true;
@@ -580,7 +766,10 @@ export function executeAggregatedSelect(
           lastGroupIdx = gIdx;
         } else {
           const existing = groupMap.get(k);
-          gIdx = existing !== undefined ? existing : allocGroupSlot(cloneRepTuple(t), k);
+          gIdx =
+            existing !== undefined
+              ? existing
+              : allocGroupSlot(cloneRepTuple(t), k);
           hasLast = true;
           lastKey = k;
           lastGroupIdx = gIdx;
@@ -607,7 +796,8 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           if (kind === 6) {
             const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            const dk: CellValue =
+              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
             if (!ds.has(dk)) {
               ds.add(dk);
               aggCounts[a][gIdx]++;
@@ -620,7 +810,8 @@ export function executeAggregatedSelect(
             const s = aggSums[a][gIdx];
             const sumT = s + x;
             if (Number.isFinite(sumT)) {
-              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+              aggSumErrs[a][gIdx] +=
+                Math.abs(s) > Math.abs(x) ? s - sumT + x : x - sumT + s;
             }
             aggSums[a][gIdx] = sumT;
             aggHasVal[a][gIdx] = 1;
@@ -628,7 +819,9 @@ export function executeAggregatedSelect(
             const cur = aggMins[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v < cur
+                : compareValues(v, cur) < 0)
             ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -637,7 +830,9 @@ export function executeAggregatedSelect(
             const cur = aggMaxs[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v > cur
+                : compareValues(v, cur) > 0)
             ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -659,7 +854,13 @@ export function executeAggregatedSelect(
         let gIdx: number;
         if (hasLast && k === lastKey) {
           gIdx = lastGroupIdx;
-        } else if (intGroupIdx !== null && typeof k === 'number' && (k | 0) === k && k >= 0 && k < INT_GROUP_LIMIT) {
+        } else if (
+          intGroupIdx !== null &&
+          typeof k === 'number' &&
+          (k | 0) === k &&
+          k >= 0 &&
+          k < INT_GROUP_LIMIT
+        ) {
           const existing = intGroupIdx[k];
           gIdx = existing >= 0 ? existing : allocGroupSlot(t, k);
           hasLast = true;
@@ -694,7 +895,8 @@ export function executeAggregatedSelect(
           if (v === null) continue;
           if (kind === 6) {
             const ds = aggDistinctSets[a]![gIdx];
-            const dk: CellValue = v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
+            const dk: CellValue =
+              v instanceof Uint8Array ? `__blob__:${bytesToHex(v)}` : v;
             if (!ds.has(dk)) {
               ds.add(dk);
               aggCounts[a][gIdx]++;
@@ -707,7 +909,8 @@ export function executeAggregatedSelect(
             const s = aggSums[a][gIdx];
             const t = s + x;
             if (Number.isFinite(t)) {
-              aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              aggSumErrs[a][gIdx] +=
+                Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             aggSums[a][gIdx] = t;
             aggHasVal[a][gIdx] = 1;
@@ -715,7 +918,9 @@ export function executeAggregatedSelect(
             const cur = aggMins[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v < cur
+                : compareValues(v, cur) < 0)
             ) {
               aggMins[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -724,7 +929,9 @@ export function executeAggregatedSelect(
             const cur = aggMaxs[a][gIdx];
             if (
               !aggHasVal[a][gIdx] ||
-              (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+              (typeof v === 'number' && typeof cur === 'number'
+                ? v > cur
+                : compareValues(v, cur) > 0)
             ) {
               aggMaxs[a][gIdx] = v;
               aggHasVal[a][gIdx] = 1;
@@ -744,7 +951,9 @@ export function executeAggregatedSelect(
         } else if (kind === 2) {
           out[a] = cleanFloat(aggSums[a][b] + aggSumErrs[a][b]);
         } else if (kind === 3) {
-          out[a] = cleanFloat((aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b]);
+          out[a] = cleanFloat(
+            (aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b],
+          );
         } else if (kind === 4) {
           out[a] = aggMins[a][b];
         } else if (kind === 5) {
@@ -757,13 +966,19 @@ export function executeAggregatedSelect(
 
     const numGroups = groupRepTuples.length;
     const numItems = itemFns.length;
-    if (!havingFn && !stmt.distinct && !hasWindows && (skipOrderAndLimit || stmt.orderBy.length === 0)) {
+    if (
+      !havingFn &&
+      !stmt.distinct &&
+      !hasWindows &&
+      (skipOrderAndLimit || stmt.orderBy.length === 0)
+    ) {
       let startIdx = 0;
       let endIdx = numGroups;
       if (!skipOrderAndLimit) {
         const offset = stmt.offset ?? 0;
         if (offset > 0) startIdx = Math.min(offset, numGroups);
-        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, numGroups);
+        if (stmt.limit !== undefined)
+          endIdx = Math.min(startIdx + stmt.limit, numGroups);
       }
       const count = Math.max(0, endIdx - startIdx);
       const outRows = new Array<CellValue[]>(count);
@@ -817,7 +1032,14 @@ export function executeAggregatedSelect(
     const g0Fn =
       g0SrcIdx >= 0
         ? null
-        : compileTupleExpr(g0Expr, sources, undefined, undefined, execSubquery, outerScope);
+        : compileTupleExpr(
+            g0Expr,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          );
 
     let g1SrcIdx = -1;
     let g1ColIdx = -1;
@@ -831,7 +1053,14 @@ export function executeAggregatedSelect(
     const g1Fn =
       g1SrcIdx >= 0
         ? null
-        : compileTupleExpr(g1Expr, sources, undefined, undefined, execSubquery, outerScope);
+        : compileTupleExpr(
+            g1Expr,
+            sources,
+            undefined,
+            undefined,
+            execSubquery,
+            outerScope,
+          );
 
     const numAggs = aggNodes.length;
     const aggKinds = new Int8Array(numAggs); // 0=COUNT*, 1=COUNT(expr), 2=SUM, 3=AVG, 4=MIN, 5=MAX
@@ -846,7 +1075,8 @@ export function executeAggregatedSelect(
     for (let a = 0; a < numAggs; a++) {
       const node = aggNodes[a];
       if (node.name === 'COUNT') {
-        aggKinds[a] = node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
+        aggKinds[a] =
+          node.args.length === 0 || node.args[0].kind === 'star' ? 0 : 1;
       } else if (node.name === 'SUM') {
         aggKinds[a] = 2;
       } else if (node.name === 'AVG') {
@@ -866,7 +1096,11 @@ export function executeAggregatedSelect(
             argColIdxs[a] = ref.colIdx;
           }
         } else {
-          const singleArith = tryCompileSingleSourceRowArith(arg0, sources, aggKinds[a] === 2 || aggKinds[a] === 3);
+          const singleArith = tryCompileSingleSourceRowArith(
+            arg0,
+            sources,
+            aggKinds[a] === 2 || aggKinds[a] === 3,
+          );
           if (singleArith) {
             argSrcIdxs[a] = singleArith.srcIdx;
             argRowFns[a] = singleArith.rowFn;
@@ -876,9 +1110,22 @@ export function executeAggregatedSelect(
             arg0.left.kind === 'column' &&
             arg0.right.kind === 'column'
           ) {
-            const lRef = resolveColumnRef(arg0.left.table, arg0.left.name, sources);
-            const rRef = resolveColumnRef(arg0.right.table, arg0.right.name, sources);
-            if (lRef && lRef.kind === 'source' && rRef && rRef.kind === 'source') {
+            const lRef = resolveColumnRef(
+              arg0.left.table,
+              arg0.left.name,
+              sources,
+            );
+            const rRef = resolveColumnRef(
+              arg0.right.table,
+              arg0.right.name,
+              sources,
+            );
+            if (
+              lRef &&
+              lRef.kind === 'source' &&
+              rRef &&
+              rRef.kind === 'source'
+            ) {
               argMulLSrc[a] = lRef.srcIdx;
               argMulLCol[a] = lRef.colIdx;
               argMulRSrc[a] = rRef.srcIdx;
@@ -904,7 +1151,11 @@ export function executeAggregatedSelect(
     let lastInnerMap: Map<CellValue, number> | undefined;
     let lastGroupIdx = -1;
 
-    const allocGroupSlot2 = (inner: Map<CellValue, number>, k1: CellValue, rep: RowTuple): number => {
+    const allocGroupSlot2 = (
+      inner: Map<CellValue, number>,
+      k1: CellValue,
+      rep: RowTuple,
+    ): number => {
       const idx = groupRepTuples.length;
       inner.set(k1, idx);
       groupRepTuples.push(rep);
@@ -926,14 +1177,18 @@ export function executeAggregatedSelect(
             ? t[g0SrcIdx]![g0ColIdx]
             : null
           : g0Fn!(t);
-      const k0 = g0Collation ? normalizeCollationKey(rawK0, g0Collation) : rawK0;
+      const k0 = g0Collation
+        ? normalizeCollationKey(rawK0, g0Collation)
+        : rawK0;
       const rawK1 =
         g1SrcIdx >= 0
           ? t[g1SrcIdx] !== null
             ? t[g1SrcIdx]![g1ColIdx]
             : null
           : g1Fn!(t);
-      const k1 = g1Collation ? normalizeCollationKey(rawK1, g1Collation) : rawK1;
+      const k1 = g1Collation
+        ? normalizeCollationKey(rawK1, g1Collation)
+        : rawK1;
 
       let gIdx: number;
       if (hasLast && k0 === lastK0) {
@@ -944,7 +1199,15 @@ export function executeAggregatedSelect(
           gIdx =
             existing !== undefined
               ? existing
-              : allocGroupSlot2(lastInnerMap!, k1, cloneRep ? cloneRepTuple(t) : singleTableRows !== undefined ? [t[0]] : t);
+              : allocGroupSlot2(
+                  lastInnerMap!,
+                  k1,
+                  cloneRep
+                    ? cloneRepTuple(t)
+                    : singleTableRows !== undefined
+                      ? [t[0]]
+                      : t,
+                );
           lastK1 = k1;
           lastGroupIdx = gIdx;
         }
@@ -958,7 +1221,15 @@ export function executeAggregatedSelect(
         gIdx =
           existing !== undefined
             ? existing
-            : allocGroupSlot2(inner, k1, cloneRep ? cloneRepTuple(t) : singleTableRows !== undefined ? [t[0]] : t);
+            : allocGroupSlot2(
+                inner,
+                k1,
+                cloneRep
+                  ? cloneRepTuple(t)
+                  : singleTableRows !== undefined
+                    ? [t[0]]
+                    : t,
+              );
         hasLast = true;
         lastK0 = k0;
         lastK1 = k1;
@@ -981,7 +1252,10 @@ export function executeAggregatedSelect(
           const lv = lr[argMulLCol[a]];
           const rv = rr[argMulRCol[a]];
           if (lv === null || rv === null) continue;
-          v = typeof lv === 'number' && typeof rv === 'number' ? lv * rv : aggArgFns[a]!(t);
+          v =
+            typeof lv === 'number' && typeof rv === 'number'
+              ? lv * rv
+              : aggArgFns[a]!(t);
         } else {
           const sIdx = argSrcIdxs[a];
           const rFn = argRowFns[a];
@@ -1003,7 +1277,8 @@ export function executeAggregatedSelect(
           const s = aggSums[a][gIdx];
           const sumT = s + x;
           if (Number.isFinite(sumT)) {
-            aggSumErrs[a][gIdx] += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+            aggSumErrs[a][gIdx] +=
+              Math.abs(s) > Math.abs(x) ? s - sumT + x : x - sumT + s;
           }
           aggSums[a][gIdx] = sumT;
           aggHasVal[a][gIdx] = 1;
@@ -1011,7 +1286,9 @@ export function executeAggregatedSelect(
           const cur = aggMins[a][gIdx];
           if (
             !aggHasVal[a][gIdx] ||
-            (typeof v === 'number' && typeof cur === 'number' ? v < cur : compareValues(v, cur) < 0)
+            (typeof v === 'number' && typeof cur === 'number'
+              ? v < cur
+              : compareValues(v, cur) < 0)
           ) {
             aggMins[a][gIdx] = v;
             aggHasVal[a][gIdx] = 1;
@@ -1020,7 +1297,9 @@ export function executeAggregatedSelect(
           const cur = aggMaxs[a][gIdx];
           if (
             !aggHasVal[a][gIdx] ||
-            (typeof v === 'number' && typeof cur === 'number' ? v > cur : compareValues(v, cur) > 0)
+            (typeof v === 'number' && typeof cur === 'number'
+              ? v > cur
+              : compareValues(v, cur) > 0)
           ) {
             aggMaxs[a][gIdx] = v;
             aggHasVal[a][gIdx] = 1;
@@ -1063,7 +1342,9 @@ export function executeAggregatedSelect(
         } else if (kind === 2) {
           out[a] = cleanFloat(aggSums[a][b] + aggSumErrs[a][b]);
         } else if (kind === 3) {
-          out[a] = cleanFloat((aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b]);
+          out[a] = cleanFloat(
+            (aggSums[a][b] + aggSumErrs[a][b]) / aggCounts[a][b],
+          );
         } else if (kind === 4) {
           out[a] = aggMins[a][b];
         } else if (kind === 5) {
@@ -1076,13 +1357,19 @@ export function executeAggregatedSelect(
 
     const numGroups = groupRepTuples.length;
     const numItems = itemFns.length;
-    if (!havingFn && !stmt.distinct && !hasWindows && (skipOrderAndLimit || stmt.orderBy.length === 0)) {
+    if (
+      !havingFn &&
+      !stmt.distinct &&
+      !hasWindows &&
+      (skipOrderAndLimit || stmt.orderBy.length === 0)
+    ) {
       let startIdx = 0;
       let endIdx = numGroups;
       if (!skipOrderAndLimit) {
         const offset = stmt.offset ?? 0;
         if (offset > 0) startIdx = Math.min(offset, numGroups);
-        if (stmt.limit !== undefined) endIdx = Math.min(startIdx + stmt.limit, numGroups);
+        if (stmt.limit !== undefined)
+          endIdx = Math.min(startIdx + stmt.limit, numGroups);
       }
       const count = Math.max(0, endIdx - startIdx);
       const outRows = new Array<CellValue[]>(count);
@@ -1121,7 +1408,8 @@ export function executeAggregatedSelect(
     }
   } else {
     const groupBuckets: GroupBucket[] = [];
-    const rowCount = singleTableRows !== undefined ? singleTableRows.length : tuples.length;
+    const rowCount =
+      singleTableRows !== undefined ? singleTableRows.length : tuples.length;
     const tmpTuple: RowTuple = [null];
 
     if (stmt.groupBy.length === 0) {
@@ -1133,13 +1421,14 @@ export function executeAggregatedSelect(
           const st0 = states[0];
           streamSingleTable((row) => {
             if (firstRepRow === null) firstRepRow = row.slice();
-            const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
+            const v =
+              fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
             if (v !== null) {
               const x = typeof v === 'number' ? v : toSqliteNumber(v);
               const s = st0.sum;
               const t = s + x;
               if (Number.isFinite(t)) {
-                st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+                st0.sumErr += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
               }
               st0.sum = t;
               st0.hasVal = true;
@@ -1159,13 +1448,15 @@ export function executeAggregatedSelect(
             if (firstRepTuple === null) firstRepTuple = cloneRepTuple(t);
             const row = t[fastSumSrcIdx];
             if (row === null) return;
-            const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
+            const v =
+              fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
             if (v !== null) {
               const x = typeof v === 'number' ? v : toSqliteNumber(v);
               const s = st0.sum;
               const sumT = s + x;
               if (Number.isFinite(sumT)) {
-                st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - sumT) + x : (x - sumT) + s;
+                st0.sumErr +=
+                  Math.abs(s) > Math.abs(x) ? s - sumT + x : x - sumT + s;
               }
               st0.sum = sumT;
               st0.hasVal = true;
@@ -1177,18 +1468,25 @@ export function executeAggregatedSelect(
             updateAggStates(states, t);
           });
         }
-      } else if (isFastSingleSum && (fastSumColIdx >= 0 || fastSumRowFn !== null)) {
+      } else if (
+        isFastSingleSum &&
+        (fastSumColIdx >= 0 || fastSumRowFn !== null)
+      ) {
         const st0 = states[0];
         for (let i = 0; i < rowCount; i++) {
-          const row = singleTableRows !== undefined ? singleTableRows[i] : tuples[i][fastSumSrcIdx];
+          const row =
+            singleTableRows !== undefined
+              ? singleTableRows[i]
+              : tuples[i][fastSumSrcIdx];
           if (row === null) continue;
-          const v = fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
+          const v =
+            fastSumRowFn !== null ? fastSumRowFn(row) : row[fastSumColIdx];
           if (v !== null) {
             const x = typeof v === 'number' ? v : toSqliteNumber(v);
             const s = st0.sum;
             const t = s + x;
             if (Number.isFinite(t)) {
-              st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              st0.sumErr += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             st0.sum = t;
             st0.hasVal = true;
@@ -1196,8 +1494,13 @@ export function executeAggregatedSelect(
         }
       } else {
         for (let i = 0; i < rowCount; i++) {
-          const t =
-            singleTableRows !== undefined ? ((tmpTuple[0] = singleTableRows[i]), tmpTuple) : tuples[i];
+          let t: RowTuple;
+          if (singleTableRows !== undefined) {
+            tmpTuple[0] = singleTableRows[i];
+            t = tmpTuple;
+          } else {
+            t = tuples[i];
+          }
           updateAggStates(states, t);
         }
       }
@@ -1229,7 +1532,14 @@ export function executeAggregatedSelect(
       const gFn =
         gSrcIdx >= 0
           ? null
-          : compileTupleExpr(gExpr, sources, undefined, undefined, execSubquery, outerScope);
+          : compileTupleExpr(
+              gExpr,
+              sources,
+              undefined,
+              undefined,
+              execSubquery,
+              outerScope,
+            );
       const groupMap = new Map<CellValue, GroupBucket>();
       let hasLast = false;
       let lastKey: CellValue = null;
@@ -1270,7 +1580,10 @@ export function executeAggregatedSelect(
           } else {
             bucket = groupMap.get(k);
             if (!bucket) {
-              bucket = { repTuple: cloneRepTuple(t), states: createAggStates() };
+              bucket = {
+                repTuple: cloneRepTuple(t),
+                states: createAggStates(),
+              };
               groupMap.set(k, bucket);
               groupBuckets.push(bucket);
             }
@@ -1282,8 +1595,13 @@ export function executeAggregatedSelect(
         });
       } else {
         for (let i = 0; i < rowCount; i++) {
-          const t =
-            singleTableRows !== undefined ? ((tmpTuple[0] = singleTableRows[i]), tmpTuple) : tuples[i];
+          let t: RowTuple;
+          if (singleTableRows !== undefined) {
+            tmpTuple[0] = singleTableRows[i];
+            t = tmpTuple;
+          } else {
+            t = tuples[i];
+          }
           const rawK =
             gSrcIdx >= 0
               ? t[gSrcIdx] !== null
@@ -1297,7 +1615,8 @@ export function executeAggregatedSelect(
           } else {
             bucket = groupMap.get(k);
             if (!bucket) {
-              const rep = singleTableRows !== undefined ? [singleTableRows[i]] : t;
+              const rep =
+                singleTableRows !== undefined ? [singleTableRows[i]] : t;
               bucket = { repTuple: rep, states: createAggStates() };
               groupMap.set(k, bucket);
               groupBuckets.push(bucket);
@@ -1312,7 +1631,14 @@ export function executeAggregatedSelect(
     } else {
       // Nested Map tree for multi-column GROUP BY
       const gFns = stmt.groupBy.map((g) =>
-        compileTupleExpr(g, sources, undefined, undefined, execSubquery, outerScope)
+        compileTupleExpr(
+          g,
+          sources,
+          undefined,
+          undefined,
+          execSubquery,
+          outerScope,
+        ),
       );
       const gCollations = stmt.groupBy.map((g) => getExprCollation(g, sources));
       const gLen = gFns.length;
@@ -1322,7 +1648,9 @@ export function executeAggregatedSelect(
         let curMap = rootMap;
         for (let g = 0; g < lastIdx; g++) {
           const rawGv = gFns[g](t);
-          const gv = gCollations[g] ? normalizeCollationKey(rawGv, gCollations[g]) : rawGv;
+          const gv = gCollations[g]
+            ? normalizeCollationKey(rawGv, gCollations[g])
+            : rawGv;
           let nextMap = curMap.get(gv) as Map<CellValue, unknown> | undefined;
           if (!nextMap) {
             nextMap = new Map<CellValue, unknown>();
@@ -1362,7 +1690,7 @@ export function executeAggregatedSelect(
             const s = st0.sum;
             const t = s + x;
             if (Number.isFinite(t)) {
-              st0.sumErr += Math.abs(s) > Math.abs(x) ? (s - t) + x : (x - t) + s;
+              st0.sumErr += Math.abs(s) > Math.abs(x) ? s - t + x : x - t + s;
             }
             st0.sum = t;
             st0.hasVal = true;
@@ -1382,8 +1710,13 @@ export function executeAggregatedSelect(
         });
       } else {
         for (let i = 0; i < rowCount; i++) {
-          const t =
-            singleTableRows !== undefined ? ((tmpTuple[0] = singleTableRows[i]), tmpTuple) : tuples[i];
+          let t: RowTuple;
+          if (singleTableRows !== undefined) {
+            tmpTuple[0] = singleTableRows[i];
+            t = tmpTuple;
+          } else {
+            t = tuples[i];
+          }
           processMultiGroup(t, false);
         }
       }
@@ -1394,7 +1727,10 @@ export function executeAggregatedSelect(
       for (let b = 0; b < groupBuckets.length; b++) {
         const bucket = groupBuckets[b];
         const aggVals = finalizeAggStates(bucket.states);
-        if (havingFn && !isTruthy(havingFn(bucket.repTuple, undefined, aggVals))) {
+        if (
+          havingFn &&
+          !isTruthy(havingFn(bucket.repTuple, undefined, aggVals))
+        ) {
           continue;
         }
         groupedEntries.push({ tuple: bucket.repTuple, aggVals });
@@ -1405,7 +1741,7 @@ export function executeAggregatedSelect(
         groupedEntries,
         sources,
         execSubquery,
-        outerScope
+        outerScope,
       );
       for (let b = 0; b < groupedEntries.length; b++) {
         const ge = groupedEntries[b];
@@ -1414,13 +1750,21 @@ export function executeAggregatedSelect(
         for (let i = 0; i < itemFns.length; i++) {
           values[i] = itemFns[i](ge.tuple, values, ge.aggVals, wv);
         }
-        projected.push({ values, tuple: ge.tuple, aggVals: ge.aggVals, winVals: wv });
+        projected.push({
+          values,
+          tuple: ge.tuple,
+          aggVals: ge.aggVals,
+          winVals: wv,
+        });
       }
     } else {
       for (let b = 0; b < groupBuckets.length; b++) {
         const bucket = groupBuckets[b];
         const aggVals = finalizeAggStates(bucket.states);
-        if (havingFn && !isTruthy(havingFn(bucket.repTuple, undefined, aggVals))) {
+        if (
+          havingFn &&
+          !isTruthy(havingFn(bucket.repTuple, undefined, aggVals))
+        ) {
           continue;
         }
         const values = new Array<CellValue>(itemFns.length);
@@ -1434,9 +1778,22 @@ export function executeAggregatedSelect(
 
   if (!skipOrderAndLimit && stmt.orderBy.length > 0) {
     const ordFns = stmt.orderBy.map((ord) => ({
-      fn: compileTupleExpr(ord.expr, sources, outputAliases, aggSlotMap, execSubquery, outerScope, winSlotMap),
+      fn: compileTupleExpr(
+        ord.expr,
+        sources,
+        outputAliases,
+        aggSlotMap,
+        execSubquery,
+        outerScope,
+        winSlotMap,
+      ),
       direction: ord.direction,
-      collation: resolveOrderCollation(ord, sources, expandedItems, outputAliases),
+      collation: resolveOrderCollation(
+        ord,
+        sources,
+        expandedItems,
+        outputAliases,
+      ),
     }));
     projected.sort((a, b) => {
       for (let i = 0; i < ordFns.length; i++) {

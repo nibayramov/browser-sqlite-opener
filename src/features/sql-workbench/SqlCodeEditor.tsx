@@ -1,7 +1,6 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
 import { autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { sql as sqlLang, SQLite } from '@codemirror/lang-sql';
+import { SQLite, sql as sqlLang } from '@codemirror/lang-sql';
 import {
   bracketMatching,
   HighlightStyle,
@@ -9,8 +8,13 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
-import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import {
+  placeholder as cmPlaceholder,
+  EditorView,
+  keymap,
+} from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import type { SchemaItem } from '../../lib/sqlite/core/types';
 
 interface SqlCodeEditorProps {
@@ -23,14 +27,40 @@ interface SqlCodeEditorProps {
 }
 
 const sqlHighlightStyle = HighlightStyle.define([
-  { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword], color: 'var(--syntax-keyword)', fontWeight: '600' },
-  { tag: [tags.string, tags.special(tags.string)], color: 'var(--syntax-string)' },
-  { tag: [tags.number, tags.integer, tags.float, tags.bool], color: 'var(--syntax-number)' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: 'var(--syntax-comment)', fontStyle: 'italic' },
-  { tag: [tags.typeName, tags.standard(tags.typeName)], color: 'var(--syntax-type)' },
-  { tag: [tags.operator, tags.compareOperator, tags.logicOperator], color: 'var(--syntax-operator)' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--syntax-function)' },
-  { tag: [tags.punctuation, tags.separator, tags.paren, tags.bracket], color: 'var(--syntax-punctuation)' },
+  {
+    tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword],
+    color: 'var(--syntax-keyword)',
+    fontWeight: '600',
+  },
+  {
+    tag: [tags.string, tags.special(tags.string)],
+    color: 'var(--syntax-string)',
+  },
+  {
+    tag: [tags.number, tags.integer, tags.float, tags.bool],
+    color: 'var(--syntax-number)',
+  },
+  {
+    tag: [tags.comment, tags.lineComment, tags.blockComment],
+    color: 'var(--syntax-comment)',
+    fontStyle: 'italic',
+  },
+  {
+    tag: [tags.typeName, tags.standard(tags.typeName)],
+    color: 'var(--syntax-type)',
+  },
+  {
+    tag: [tags.operator, tags.compareOperator, tags.logicOperator],
+    color: 'var(--syntax-operator)',
+  },
+  {
+    tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
+    color: 'var(--syntax-function)',
+  },
+  {
+    tag: [tags.punctuation, tags.separator, tags.paren, tags.bracket],
+    color: 'var(--syntax-punctuation)',
+  },
   { tag: [tags.null], color: 'var(--text-muted)', fontWeight: '600' },
 ]);
 
@@ -56,9 +86,10 @@ const editorTheme = EditorView.theme({
     borderLeftColor: 'var(--accent)',
     borderLeftWidth: '2px',
   },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'var(--syntax-selection)',
-  },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+    {
+      backgroundColor: 'var(--syntax-selection)',
+    },
   '.cm-gutters': {
     backgroundColor: 'var(--bg-elevated)',
     color: 'var(--text-subtle)',
@@ -135,8 +166,10 @@ export const SqlCodeEditor = memo(function SqlCodeEditor({
 
   const { map: sqlSchema, signature: schemaSignature } = useMemo(
     () => buildSqlSchemaMap(schema),
-    [schema]
+    [schema],
   );
+  const initialValueRef = useRef(value);
+  const initialPlaceholderRef = useRef(placeholder);
   const lastSignatureRef = useRef(schemaSignature);
   const latestSchemaMapRef = useRef(sqlSchema);
   latestSchemaMapRef.current = sqlSchema;
@@ -158,11 +191,11 @@ export const SqlCodeEditor = memo(function SqlCodeEditor({
             return true;
           },
         },
-      ])
+      ]),
     );
 
     const state = EditorState.create({
-      doc: value,
+      doc: initialValueRef.current,
       extensions: [
         history(),
         bracketMatching(),
@@ -170,13 +203,13 @@ export const SqlCodeEditor = memo(function SqlCodeEditor({
         autocompletion(),
         syntaxHighlighting(sqlHighlightStyle),
         editorTheme,
-        cmPlaceholder(placeholder ?? ''),
+        cmPlaceholder(initialPlaceholderRef.current ?? ''),
         sqlCompartmentRef.current.of(
           sqlLang({
             dialect: SQLite,
             schema: latestSchemaMapRef.current,
             upperCaseKeywords: true,
-          })
+          }),
         ),
         runKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
@@ -195,7 +228,6 @@ export const SqlCodeEditor = memo(function SqlCodeEditor({
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
-    lastSignatureRef.current = schemaSignature;
 
     return () => {
       view.destroy();
@@ -216,7 +248,7 @@ export const SqlCodeEditor = memo(function SqlCodeEditor({
           dialect: SQLite,
           schema: latestSchemaMapRef.current,
           upperCaseKeywords: true,
-        })
+        }),
       ),
     });
   }, [schemaSignature]);
