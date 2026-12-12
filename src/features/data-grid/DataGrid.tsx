@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -16,17 +25,26 @@ import {
 import type { CellValue, ColumnInfo, QueryResult } from '../../lib/sqlite/core/types';
 import { coerceInlineCellValue, formatCellPreview } from '../../services/cellCodec';
 import { exportAsCsv, exportAsJson } from '../../services/exportService';
-import { CellInspectorModal, type InspectedCell } from './CellInspectorModal';
+import type { InspectedCell } from './CellInspectorModal';
 import { useVirtualRows } from './useVirtualRows';
 
+const CellInspectorModal = lazy(() =>
+  import('./CellInspectorModal').then((m) => ({ default: m.CellInspectorModal }))
+);
+
 const ROW_HEIGHT_PX = 32;
+const SEARCH_DEBOUNCE_MS = 150;
 
 interface DataGridProps {
   result: QueryResult | null;
   exportBaseName: string;
   editable?: boolean;
   columnsMeta?: ColumnInfo[];
-  onEditCell?: (originalRowIndex: number, colIndex: number, newValue: CellValue) => Promise<void> | void;
+  onEditCell?: (
+    originalRowIndex: number,
+    colIndex: number,
+    newValue: CellValue
+  ) => Promise<void> | void;
   onDeleteRow?: (originalRowIndex: number) => Promise<void> | void;
   onAddRowClick?: () => void;
   onEditViewSql?: () => void;
@@ -34,6 +52,7 @@ interface DataGridProps {
   page?: number;
   pageSize?: number;
   onPageChange?: (page: number) => void;
+  onPrefetchPage?: (page: number) => void;
   onPageSizeChange?: (size: number) => void;
   sortColumn?: string | null;
   sortDirection?: 'ASC' | 'DESC';
@@ -42,7 +61,397 @@ interface DataGridProps {
   onSearchChange?: (term: string) => void;
 }
 
-export function DataGrid({
+interface InlineCellEditorProps {
+  initialValue: string;
+  onCommit: (value: string, dirty: boolean) => void;
+  onCancel: () => void;
+  onExpand: () => void;
+}
+
+/** Self-contained inline input so keystrokes only re-render this single cell. */
+const InlineCellEditor = memo(function InlineCellEditor({
+  initialValue,
+  onCommit,
+  onCancel,
+  onExpand,
+}: InlineCellEditorProps) {
+  const [value, setValue] = useState(initialValue);
+  const dirtyRef = useRef(false);
+  const committedRef = useRef(false);
+
+  const commitOnce = () => {
+    if (committedRef.current) return;
+    committedRef.current = true;
+    onCommit(value, dirtyRef.current);
+  };
+
+  return (
+    <td className="inline-edit-cell relative">
+      <input
+        type="text"
+        className="block h-8 w-full min-w-[90px] border-0 bg-bg py-0 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
+        value={value}
+        autoFocus
+        onChange={(e) => {
+          dirtyRef.current = true;
+          setValue(e.target.value);
+        }}
+        onBlur={commitOnce}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitOnce();
+          } else if (e.key === 'Escape') {
+            committedRef.current = true;
+            onCancel();
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="icon-btn-tiny absolute right-1 top-1/2 -translate-y-1/2 bg-bg/90"
+        title="Open full editor"
+        aria-label="Open full editor"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          committedRef.current = true;
+          onExpand();
+        }}
+      >
+        <Maximize2 size={11} />
+      </button>
+    </td>
+  );
+});
+
+interface DataGridToolbarProps {
+  result: QueryResult;
+  exportBaseName: string;
+  totalCount: number;
+  editable: boolean;
+  onAddRowClick?: () => void;
+  onEditViewSql?: () => void;
+  searchTerm?: string;
+  onSearchChange?: (term: string) => void;
+}
+
+const DataGridToolbar = memo(function DataGridToolbar({
+  result,
+  exportBaseName,
+  totalCount,
+  editable,
+  onAddRowClick,
+  onEditViewSql,
+  searchTerm,
+  onSearchChange,
+}: DataGridToolbarProps) {
+  const [localSearch, setLocalSearch] = useState(searchTerm ?? '');
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setLocalSearch(searchTerm ?? '');
+  }, [searchTerm]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const handleInputChange = (next: string) => {
+    setLocalSearch(next);
+    if (!onSearchChange) return;
+    if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      onSearchChange(next);
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleClear = () => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setLocalSearch('');
+    onSearchChange?.('');
+  };
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-bg-elevated px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {onSearchChange !== undefined && (
+          <div className="flex items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1">
+            <Search size={14} className="text-text-muted" />
+            <input
+              type="text"
+              className="w-[180px] border-0 bg-transparent text-xs text-text outline-none"
+              placeholder="Filter rows..."
+              value={localSearch}
+              onChange={(e) => handleInputChange(e.target.value)}
+            />
+            {localSearch && (
+              <button
+                type="button"
+                className="icon-btn-tiny"
+                onClick={handleClear}
+                aria-label="Clear filter"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+        <span className="meta-pill">
+          {totalCount.toLocaleString()} row{totalCount === 1 ? '' : 's'}
+        </span>
+        <span className="meta-pill">{result.executionTimeMs.toFixed(1)} ms</span>
+        {editable && (
+          <span className="text-[11px] text-text-muted">
+            Click a cell to edit inline, or double-click for full editor
+          </span>
+        )}
+        {!editable && onEditViewSql && (
+          <span className="text-[11px] text-text-muted">
+            Read-only view — edit its SQL query to change output
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        {onEditViewSql && (
+          <button type="button" className="btn-primary btn-sm" onClick={onEditViewSql}>
+            <Code2 size={13} />
+            View / Edit SQL
+          </button>
+        )}
+        {editable && onAddRowClick && (
+          <button type="button" className="btn-primary btn-sm" onClick={onAddRowClick}>
+            <Plus size={13} />
+            Add Row
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          onClick={() => exportAsCsv(result, `${exportBaseName}.csv`)}
+        >
+          <Download size={13} />
+          CSV
+        </button>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          onClick={() => exportAsJson(result, `${exportBaseName}.json`)}
+        >
+          <Download size={13} />
+          JSON
+        </button>
+      </div>
+    </div>
+  );
+});
+
+interface DataGridHeaderProps {
+  columns: string[];
+  sortColumn?: string | null;
+  sortDirection?: 'ASC' | 'DESC';
+  onSortChange?: (column: string) => void;
+  showActionsCol: boolean;
+}
+
+const DataGridHeader = memo(function DataGridHeader({
+  columns,
+  sortColumn,
+  sortDirection,
+  onSortChange,
+  showActionsCol,
+}: DataGridHeaderProps) {
+  return (
+    <thead>
+      <tr>
+        <th className="row-num-col">#</th>
+        {columns.map((col) => {
+          const isSorted = sortColumn === col;
+          return (
+            <th
+              key={col}
+              className={onSortChange ? 'cursor-pointer select-none hover:bg-bg-hover' : ''}
+              onClick={onSortChange ? () => onSortChange(col) : undefined}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span>{col}</span>
+                {onSortChange && (
+                  <span className="inline-flex text-accent">
+                    {isSorted ? (
+                      sortDirection === 'ASC' ? (
+                        <ArrowUp size={12} />
+                      ) : (
+                        <ArrowDown size={12} />
+                      )
+                    ) : (
+                      <ArrowUpDown size={12} className="text-text-muted opacity-45" />
+                    )}
+                  </span>
+                )}
+              </div>
+            </th>
+          );
+        })}
+        {showActionsCol && <th className="actions-col" />}
+      </tr>
+    </thead>
+  );
+});
+
+interface DataGridRowProps {
+  row: CellValue[];
+  rowIdx: number;
+  absoluteRowNum: number;
+  editingColIdx: number | null;
+  showActionsCol: boolean;
+  onCommitInlineEdit: (value: string, dirty: boolean) => void;
+  onCancelInlineEdit: () => void;
+  onExpandInlineEdit: () => void;
+}
+
+const DataGridRow = memo(function DataGridRow({
+  row,
+  rowIdx,
+  absoluteRowNum,
+  editingColIdx,
+  showActionsCol,
+  onCommitInlineEdit,
+  onCancelInlineEdit,
+  onExpandInlineEdit,
+}: DataGridRowProps) {
+  return (
+    <tr data-row-idx={rowIdx}>
+      <td className="row-num-col">{absoluteRowNum}</td>
+      {row.map((cell, colIdx) => {
+        if (editingColIdx === colIdx) {
+          return (
+            <InlineCellEditor
+              key={colIdx}
+              initialValue={cell === null ? '' : String(cell)}
+              onCommit={onCommitInlineEdit}
+              onCancel={onCancelInlineEdit}
+              onExpand={onExpandInlineEdit}
+            />
+          );
+        }
+
+        const preview = formatCellPreview(cell);
+        return (
+          <td
+            key={colIdx}
+            data-col-idx={colIdx}
+            className={preview.kind === 'number' ? 'cell-numeric' : undefined}
+          >
+            {preview.kind === 'null' ? (
+              <span className="rounded bg-cell-null-bg px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
+                NULL
+              </span>
+            ) : preview.kind === 'blob' ? (
+              <span className="rounded bg-cell-blob-bg px-1.5 py-0.5 text-[11px] font-medium text-cell-blob-text">
+                {preview.text}
+              </span>
+            ) : (
+              preview.text
+            )}
+          </td>
+        );
+      })}
+      {showActionsCol && (
+        <td className="actions-col">
+          <button
+            type="button"
+            data-action="delete-row"
+            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
+            title="Delete row"
+            aria-label="Delete row"
+          >
+            <Trash2 size={13} />
+          </button>
+        </td>
+      )}
+    </tr>
+  );
+});
+
+interface DataGridPaginationProps {
+  page: number;
+  totalPages: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  onPrefetchPage?: (page: number) => void;
+  onPageSizeChange?: (size: number) => void;
+}
+
+const DataGridPagination = memo(function DataGridPagination({
+  page,
+  totalPages,
+  pageSize,
+  onPageChange,
+  onPrefetchPage,
+  onPageSizeChange,
+}: DataGridPaginationProps) {
+  return (
+    <div className="flex items-center justify-between border-t border-border bg-bg-elevated px-3 py-2 text-xs">
+      <div className="tabular-nums text-text-muted">
+        Page {page} of {totalPages}
+      </div>
+      <div className="flex items-center gap-2">
+        {onPageSizeChange && (
+          <select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            className="rounded-md border border-border bg-bg px-2 py-1 text-xs tabular-nums text-text outline-none focus:border-accent"
+            aria-label="Rows per page"
+          >
+            <option value={25}>25 / page</option>
+            <option value={50}>50 / page</option>
+            <option value={100}>100 / page</option>
+            <option value={250}>250 / page</option>
+          </select>
+        )}
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          disabled={page <= 1}
+          onMouseEnter={() => {
+            if (page > 1) onPrefetchPage?.(page - 1);
+          }}
+          onPointerDown={() => {
+            if (page > 1) onPrefetchPage?.(page - 1);
+          }}
+          onClick={() => onPageChange(page - 1)}
+        >
+          <ChevronLeft size={14} />
+          Prev
+        </button>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          disabled={page >= totalPages}
+          onMouseEnter={() => {
+            if (page < totalPages) onPrefetchPage?.(page + 1);
+          }}
+          onPointerDown={() => {
+            if (page < totalPages) onPrefetchPage?.(page + 1);
+          }}
+          onClick={() => onPageChange(page + 1)}
+        >
+          Next
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+export const DataGrid = memo(function DataGrid({
   result,
   exportBaseName,
   editable = false,
@@ -55,6 +464,7 @@ export function DataGrid({
   page = 1,
   pageSize = 50,
   onPageChange,
+  onPrefetchPage,
   onPageSizeChange,
   sortColumn,
   sortDirection,
@@ -68,8 +478,6 @@ export function DataGrid({
     displayRowIdx: number;
     originalRowIndex: number;
     colIdx: number;
-    value: string;
-    dirty: boolean;
   } | null>(null);
 
   const rowCount = result?.values.length ?? 0;
@@ -79,11 +487,112 @@ export function DataGrid({
     rowHeight: ROW_HEIGHT_PX,
   });
 
-  useEffect(() => {
+  // Reset scroll synchronously before paint so page turns never flash the previous scroll offset.
+  useLayoutEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
+    setInlineEdit(null);
   }, [exportBaseName, page]);
+
+  const showPagination = onPageChange !== undefined;
+  const showActionsCol = editable && Boolean(onDeleteRow);
+
+  const openInspectorForCell = useCallback(
+    (rowIdx: number, colIdx: number) => {
+      if (!result) return;
+      const row = result.values[rowIdx];
+      if (!row) return;
+      const originalRowIndex = result.rowIndices?.[rowIdx] ?? rowIdx;
+      const absoluteRowNum = showPagination
+        ? (page - 1) * pageSize + rowIdx + 1
+        : rowIdx + 1;
+      setInlineEdit(null);
+      setInspected({
+        column: result.columns[colIdx],
+        colIndex: colIdx,
+        originalRowIndex,
+        displayRowNumber: absoluteRowNum,
+        value: row[colIdx],
+      });
+    },
+    [result, showPagination, page, pageSize]
+  );
+
+  const handleCommitInlineEdit = useCallback(
+    (value: string, dirty: boolean) => {
+      setInlineEdit((current) => {
+        if (current && dirty && onEditCell) {
+          const nextVal = coerceInlineCellValue(value, columnsMeta?.[current.colIdx]);
+          onEditCell(current.originalRowIndex, current.colIdx, nextVal);
+        }
+        return null;
+      });
+    },
+    [onEditCell, columnsMeta]
+  );
+
+  const handleCancelInlineEdit = useCallback(() => {
+    setInlineEdit(null);
+  }, []);
+
+  const handleExpandInlineEdit = useCallback(() => {
+    if (!inlineEdit) return;
+    openInspectorForCell(inlineEdit.displayRowIdx, inlineEdit.colIdx);
+  }, [inlineEdit, openInspectorForCell]);
+
+  // Delegated click handler avoids allocating per-cell closures across rows × columns.
+  const handleTbodyClick = useCallback(
+    (e: React.MouseEvent<HTMLTableSectionElement>) => {
+      if (!result) return;
+      const target = e.target as HTMLElement;
+
+      const deleteBtn = target.closest<HTMLElement>('[data-action="delete-row"]');
+      if (deleteBtn && onDeleteRow) {
+        const tr = deleteBtn.closest<HTMLTableRowElement>('tr[data-row-idx]');
+        if (!tr) return;
+        const rowIdx = Number(tr.dataset.rowIdx);
+        const originalRowIndex = result.rowIndices?.[rowIdx] ?? rowIdx;
+        onDeleteRow(originalRowIndex);
+        return;
+      }
+
+      const td = target.closest<HTMLTableCellElement>('td[data-col-idx]');
+      if (!td) return;
+      const tr = td.closest<HTMLTableRowElement>('tr[data-row-idx]');
+      if (!tr) return;
+
+      const rowIdx = Number(tr.dataset.rowIdx);
+      const colIdx = Number(td.dataset.colIdx);
+      const cell = result.values[rowIdx]?.[colIdx];
+      if (cell === undefined) return;
+
+      const canInlineEdit = editable && Boolean(onEditCell) && !(cell instanceof Uint8Array);
+      if (canInlineEdit && !e.altKey && !e.metaKey) {
+        const originalRowIndex = result.rowIndices?.[rowIdx] ?? rowIdx;
+        setInlineEdit({ displayRowIdx: rowIdx, originalRowIndex, colIdx });
+      } else {
+        openInspectorForCell(rowIdx, colIdx);
+      }
+    },
+    [result, editable, onEditCell, onDeleteRow, openInspectorForCell]
+  );
+
+  const handleTbodyDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLTableSectionElement>) => {
+      const target = e.target as HTMLElement;
+      const td = target.closest<HTMLTableCellElement>('td[data-col-idx]');
+      if (!td) return;
+      const tr = td.closest<HTMLTableRowElement>('tr[data-row-idx]');
+      if (!tr) return;
+      openInspectorForCell(Number(tr.dataset.rowIdx), Number(td.dataset.colIdx));
+    },
+    [openInspectorForCell]
+  );
+
+  const handleCloseInspector = useCallback(() => {
+    setInspected(null);
+  }, []);
 
   if (!result) {
     return (
@@ -104,138 +613,35 @@ export function DataGrid({
 
   const totalCount = totalRows ?? result.values.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-  const showPagination = onPageChange !== undefined;
-  const colSpanCount = result.columns.length + 1 + (editable && onDeleteRow ? 1 : 0);
-
-  const commitInlineEdit = () => {
-    if (!inlineEdit || !onEditCell) {
-      setInlineEdit(null);
-      return;
-    }
-    if (!inlineEdit.dirty) {
-      setInlineEdit(null);
-      return;
-    }
-    const { originalRowIndex, colIdx, value } = inlineEdit;
-    const nextVal = coerceInlineCellValue(value, columnsMeta?.[colIdx]);
-    onEditCell(originalRowIndex, colIdx, nextVal);
-    setInlineEdit(null);
-  };
-
+  const colSpanCount = result.columns.length + 1 + (showActionsCol ? 1 : 0);
   const visibleRows = result.values.slice(startIndex, endIndex);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-bg-elevated px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {onSearchChange !== undefined && (
-            <div className="flex items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1">
-              <Search size={14} className="text-text-muted" />
-              <input
-                type="text"
-                className="w-[180px] border-0 bg-transparent text-xs text-text outline-none"
-                placeholder="Filter rows..."
-                value={searchTerm ?? ''}
-                onChange={(e) => onSearchChange(e.target.value)}
-              />
-              {searchTerm && (
-                <button
-                  type="button"
-                  className="icon-btn-tiny"
-                  onClick={() => onSearchChange('')}
-                  aria-label="Clear filter"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-          )}
-          <span className="meta-pill">
-            {totalCount.toLocaleString()} row{totalCount === 1 ? '' : 's'}
-          </span>
-          <span className="meta-pill">{result.executionTimeMs.toFixed(1)} ms</span>
-          {editable && (
-            <span className="text-[11px] text-text-muted">
-              Click a cell to edit inline, or expand for full editor
-            </span>
-          )}
-          {!editable && onEditViewSql && (
-            <span className="text-[11px] text-text-muted">
-              Read-only view — edit its SQL query to change output
-            </span>
-          )}
-        </div>
+      <DataGridToolbar
+        result={result}
+        exportBaseName={exportBaseName}
+        totalCount={totalCount}
+        editable={editable}
+        onAddRowClick={onAddRowClick}
+        onEditViewSql={onEditViewSql}
+        searchTerm={searchTerm}
+        onSearchChange={onSearchChange}
+      />
 
-        <div className="flex items-center gap-2">
-          {onEditViewSql && (
-            <button type="button" className="btn-primary btn-sm" onClick={onEditViewSql}>
-              <Code2 size={13} />
-              View / Edit SQL
-            </button>
-          )}
-          {editable && onAddRowClick && (
-            <button type="button" className="btn-primary btn-sm" onClick={onAddRowClick}>
-              <Plus size={13} />
-              Add Row
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn-secondary btn-sm"
-            onClick={() => exportAsCsv(result, `${exportBaseName}.csv`)}
-          >
-            <Download size={13} />
-            CSV
-          </button>
-          <button
-            type="button"
-            className="btn-secondary btn-sm"
-            onClick={() => exportAsJson(result, `${exportBaseName}.json`)}
-          >
-            <Download size={13} />
-            JSON
-          </button>
-        </div>
-      </div>
-
-      <div ref={scrollRef} className="flex-1 overflow-auto overscroll-contain [overflow-anchor:none]">
+      <div
+        ref={scrollRef}
+        className="data-grid-scroller flex-1 overflow-auto overscroll-contain [overflow-anchor:none]"
+      >
         <table className="data-table">
-          <thead>
-            <tr>
-              <th className="row-num-col">#</th>
-              {result.columns.map((col) => {
-                const isSorted = sortColumn === col;
-                return (
-                  <th
-                    key={col}
-                    className={
-                      onSortChange ? 'cursor-pointer select-none hover:bg-bg-hover' : ''
-                    }
-                    onClick={() => onSortChange?.(col)}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span>{col}</span>
-                      {onSortChange && (
-                        <span className="inline-flex text-accent">
-                          {isSorted ? (
-                            sortDirection === 'ASC' ? (
-                              <ArrowUp size={12} />
-                            ) : (
-                              <ArrowDown size={12} />
-                            )
-                          ) : (
-                            <ArrowUpDown size={12} className="text-text-muted opacity-45" />
-                          )}
-                        </span>
-                      )}
-                    </div>
-                  </th>
-                );
-              })}
-              {editable && onDeleteRow && <th className="actions-col" />}
-            </tr>
-          </thead>
-          <tbody>
+          <DataGridHeader
+            columns={result.columns}
+            sortColumn={sortColumn}
+            sortDirection={sortDirection}
+            onSortChange={onSortChange}
+            showActionsCol={showActionsCol}
+          />
+          <tbody onClick={handleTbodyClick} onDoubleClick={handleTbodyDoubleClick}>
             {result.values.length === 0 ? (
               <tr>
                 <td colSpan={colSpanCount} className="no-rows-cell">
@@ -269,138 +675,22 @@ export function DataGrid({
                   const absoluteRowNum = showPagination
                     ? (page - 1) * pageSize + rowIdx + 1
                     : rowIdx + 1;
-                  const originalRowIndex = result.rowIndices?.[rowIdx] ?? rowIdx;
+                  const editingColIdx =
+                    inlineEdit?.displayRowIdx === rowIdx ? inlineEdit.colIdx : null;
 
+                  // Stable slot key reuses existing <tr>/<td> DOM nodes in-place on Next/Prev!
                   return (
-                    <tr key={`${originalRowIndex}-${rowIdx}`}>
-                      <td className="row-num-col">{absoluteRowNum}</td>
-                      {row.map((cell, colIdx) => {
-                        const preview = formatCellPreview(cell);
-                        const isInlineEditing =
-                          inlineEdit?.displayRowIdx === rowIdx && inlineEdit?.colIdx === colIdx;
-
-                        const canInlineEdit =
-                          editable && Boolean(onEditCell) && !(cell instanceof Uint8Array);
-
-                        const openModal = () => {
-                          setInlineEdit(null);
-                          setInspected({
-                            column: result.columns[colIdx],
-                            colIndex: colIdx,
-                            originalRowIndex,
-                            displayRowNumber: absoluteRowNum,
-                            value: cell,
-                          });
-                        };
-
-                        if (isInlineEditing) {
-                          return (
-                            <td key={colIdx} className="inline-edit-cell relative">
-                              <input
-                                type="text"
-                                className="block h-8 w-full min-w-[90px] border-0 bg-bg py-0 pl-2.5 pr-7 font-mono text-xs text-text shadow-[inset_0_0_0_2px_var(--accent)] outline-none"
-                                value={inlineEdit.value}
-                                autoFocus
-                                onChange={(e) =>
-                                  setInlineEdit({
-                                    ...inlineEdit,
-                                    value: e.target.value,
-                                    dirty: true,
-                                  })
-                                }
-                                onBlur={commitInlineEdit}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    commitInlineEdit();
-                                  } else if (e.key === 'Escape') {
-                                    setInlineEdit(null);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="icon-btn-tiny absolute right-1 top-1/2 -translate-y-1/2 bg-bg/90"
-                                title="Open full editor"
-                                aria-label="Open full editor"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openModal();
-                                }}
-                              >
-                                <Maximize2 size={11} />
-                              </button>
-                            </td>
-                          );
-                        }
-
-                        return (
-                          <td
-                            key={colIdx}
-                            className={`group relative ${preview.kind === 'number' ? 'cell-numeric' : ''}`}
-                            onClick={() => {
-                              if (canInlineEdit) {
-                                setInlineEdit({
-                                  displayRowIdx: rowIdx,
-                                  originalRowIndex,
-                                  colIdx,
-                                  value: cell === null ? '' : String(cell),
-                                  dirty: false,
-                                });
-                              } else {
-                                openModal();
-                              }
-                            }}
-                            title={
-                              canInlineEdit
-                                ? 'Click to edit inline'
-                                : cell instanceof Uint8Array
-                                  ? 'Click to inspect/edit BLOB'
-                                  : 'Click to inspect cell value'
-                            }
-                          >
-                            {preview.kind === 'null' ? (
-                              <span className="rounded bg-cell-null-bg px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
-                                NULL
-                              </span>
-                            ) : preview.kind === 'blob' ? (
-                              <span className="rounded bg-cell-blob-bg px-1.5 py-0.5 text-[11px] font-medium text-cell-blob-text">
-                                {preview.text}
-                              </span>
-                            ) : (
-                              <span>{preview.text}</span>
-                            )}
-                            {canInlineEdit && (
-                              <button
-                                type="button"
-                                className="icon-btn-tiny absolute right-1 top-1/2 -translate-y-1/2 bg-bg-elevated/95 opacity-0 transition-opacity group-hover:opacity-100"
-                                title="Open full editor"
-                                aria-label="Open full editor"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openModal();
-                                }}
-                              >
-                                <Maximize2 size={11} />
-                              </button>
-                            )}
-                          </td>
-                        );
-                      })}
-                      {editable && onDeleteRow && (
-                        <td className="actions-col">
-                          <button
-                            type="button"
-                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
-                            title="Delete row"
-                            onClick={() => onDeleteRow(originalRowIndex)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
+                    <DataGridRow
+                      key={sliceIdx}
+                      row={row}
+                      rowIdx={rowIdx}
+                      absoluteRowNum={absoluteRowNum}
+                      editingColIdx={editingColIdx}
+                      showActionsCol={showActionsCol}
+                      onCommitInlineEdit={handleCommitInlineEdit}
+                      onCancelInlineEdit={handleCancelInlineEdit}
+                      onExpandInlineEdit={handleExpandInlineEdit}
+                    />
                   );
                 })}
                 {paddingBottom > 0 && (
@@ -418,55 +708,27 @@ export function DataGrid({
       </div>
 
       {showPagination && (
-        <div className="flex items-center justify-between border-t border-border bg-bg-elevated px-3 py-2 text-xs">
-          <div className="tabular-nums text-text-muted">
-            Page {page} of {totalPages}
-          </div>
-          <div className="flex items-center gap-2">
-            {onPageSizeChange && (
-              <select
-                value={pageSize}
-                onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                className="rounded-md border border-border bg-bg px-2 py-1 text-xs tabular-nums text-text outline-none focus:border-accent"
-                aria-label="Rows per page"
-              >
-                <option value={25}>25 / page</option>
-                <option value={50}>50 / page</option>
-                <option value={100}>100 / page</option>
-                <option value={250}>250 / page</option>
-              </select>
-            )}
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              disabled={page <= 1}
-              onClick={() => onPageChange(page - 1)}
-            >
-              <ChevronLeft size={14} />
-              Prev
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              disabled={page >= totalPages}
-              onClick={() => onPageChange(page + 1)}
-            >
-              Next
-              <ChevronRight size={14} />
-            </button>
-          </div>
-        </div>
+        <DataGridPagination
+          page={page}
+          totalPages={totalPages}
+          pageSize={pageSize}
+          onPageChange={onPageChange}
+          onPrefetchPage={onPrefetchPage}
+          onPageSizeChange={onPageSizeChange}
+        />
       )}
 
       {inspected && (
-        <CellInspectorModal
-          inspected={inspected}
-          editable={editable}
-          colMeta={columnsMeta?.[inspected.colIndex]}
-          onClose={() => setInspected(null)}
-          onSave={onEditCell}
-        />
+        <Suspense fallback={null}>
+          <CellInspectorModal
+            inspected={inspected}
+            editable={editable}
+            colMeta={columnsMeta?.[inspected.colIndex]}
+            onClose={handleCloseInspector}
+            onSave={onEditCell}
+          />
+        </Suspense>
       )}
     </div>
   );
-}
+});

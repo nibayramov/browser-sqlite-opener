@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { NewColumnDraft } from '../../lib/sqlite/core/types';
 import { createTableInDb } from '../../stores/dbStore';
@@ -7,32 +7,45 @@ import { Modal } from '../../ui/Modal';
 
 const SQLITE_TYPES = ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB'];
 
+interface ColumnDraftWithId extends NewColumnDraft {
+  id: number;
+}
+
+let nextColDraftId = 1;
+
 interface CreateTableModalProps {
   onClose: () => void;
 }
 
-export function CreateTableModal({ onClose }: CreateTableModalProps) {
+export const CreateTableModal = memo(function CreateTableModal({ onClose }: CreateTableModalProps) {
   const [tableName, setTableName] = useState('');
-  const [columns, setColumns] = useState<NewColumnDraft[]>([
-    { name: 'id', type: 'INTEGER', pk: true, notnull: true, dflt_value: '' },
-    { name: 'title', type: 'TEXT', pk: false, notnull: true, dflt_value: '' },
+  const [columns, setColumns] = useState<ColumnDraftWithId[]>(() => [
+    { id: nextColDraftId++, name: 'id', type: 'INTEGER', pk: true, notnull: true, dflt_value: '' },
+    { id: nextColDraftId++, name: 'title', type: 'TEXT', pk: false, notnull: true, dflt_value: '' },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const updateCol = (idx: number, patch: Partial<NewColumnDraft>) => {
-    setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+  const updateCol = (id: number, patch: Partial<NewColumnDraft>) => {
+    setColumns((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
   };
 
   const addColRow = () => {
     setColumns((prev) => [
       ...prev,
-      { name: '', type: 'TEXT', pk: false, notnull: false, dflt_value: '' },
+      {
+        id: nextColDraftId++,
+        name: '',
+        type: 'TEXT',
+        pk: false,
+        notnull: false,
+        dflt_value: '',
+      },
     ]);
   };
 
-  const removeColRow = (idx: number) => {
-    setColumns((prev) => prev.filter((_, i) => i !== idx));
+  const removeColRow = (id: number) => {
+    setColumns((prev) => prev.filter((c) => c.id !== id));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -87,9 +100,9 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
           </div>
 
           <div className="flex max-h-[280px] flex-col gap-1.5 overflow-y-auto">
-            {columns.map((col, idx) => (
+            {columns.map((col) => (
               <div
-                key={idx}
+                key={col.id}
                 className="grid grid-cols-[1.4fr_110px_auto_auto_1fr_auto] items-center gap-1.5"
               >
                 <input
@@ -97,12 +110,12 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                   className="form-input"
                   placeholder="column_name"
                   value={col.name}
-                  onChange={(e) => updateCol(idx, { name: e.target.value })}
+                  onChange={(e) => updateCol(col.id, { name: e.target.value })}
                 />
                 <select
                   className="form-select"
                   value={col.type}
-                  onChange={(e) => updateCol(idx, { type: e.target.value })}
+                  onChange={(e) => updateCol(col.id, { type: e.target.value })}
                 >
                   {SQLITE_TYPES.map((t) => (
                     <option key={t} value={t}>
@@ -117,7 +130,7 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                   <input
                     type="checkbox"
                     checked={col.pk}
-                    onChange={(e) => updateCol(idx, { pk: e.target.checked })}
+                    onChange={(e) => updateCol(col.id, { pk: e.target.checked })}
                   />
                   PK
                 </label>
@@ -128,7 +141,7 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                   <input
                     type="checkbox"
                     checked={col.notnull}
-                    onChange={(e) => updateCol(idx, { notnull: e.target.checked })}
+                    onChange={(e) => updateCol(col.id, { notnull: e.target.checked })}
                   />
                   NN
                 </label>
@@ -137,13 +150,13 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
                   className="form-input min-w-0"
                   placeholder="Default"
                   value={col.dflt_value}
-                  onChange={(e) => updateCol(idx, { dflt_value: e.target.value })}
+                  onChange={(e) => updateCol(col.id, { dflt_value: e.target.value })}
                 />
                 <button
                   type="button"
                   className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
                   disabled={columns.length <= 1}
-                  onClick={() => removeColRow(idx)}
+                  onClick={() => removeColRow(col.id)}
                   title="Remove column"
                 >
                   <Trash2 size={14} />
@@ -168,4 +181,4 @@ export function CreateTableModal({ onClose }: CreateTableModalProps) {
       </form>
     </Modal>
   );
-}
+});

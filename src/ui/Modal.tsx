@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -14,15 +14,22 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
   lg: 'max-w-[720px]',
 };
 
-export function Modal({ title, size = 'sm', onClose, children }: ModalProps) {
+export const Modal = memo(function Modal({
+  title,
+  size = 'sm',
+  onClose,
+  children,
+}: ModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const prevFocused = document.activeElement as HTMLElement | null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -30,7 +37,7 @@ export function Modal({ title, size = 'sm', onClose, children }: ModalProps) {
       window.removeEventListener('keydown', handleKeyDown);
       prevFocused?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
@@ -59,4 +66,4 @@ export function Modal({ title, size = 'sm', onClose, children }: ModalProps) {
       </div>
     </div>
   );
-}
+});

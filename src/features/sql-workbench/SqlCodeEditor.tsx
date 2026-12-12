@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { sql as sqlLang, SQLite } from '@codemirror/lang-sql';
@@ -17,6 +17,7 @@ interface SqlCodeEditorProps {
   value: string;
   schema: SchemaItem[];
   onChange: (value: string) => void;
+  onBlur?: () => void;
   onRun: (selectedSql?: string) => void;
   placeholder?: string;
 }
@@ -94,20 +95,28 @@ const editorTheme = EditorView.theme({
   },
 });
 
-function buildSqlSchemaMap(schema: SchemaItem[]): Record<string, string[]> {
+function buildSqlSchemaMap(schema: SchemaItem[]): {
+  map: Record<string, string[]>;
+  signature: string;
+} {
   const map: Record<string, string[]> = {};
-  for (const item of schema) {
+  const parts: string[] = [];
+  for (let i = 0; i < schema.length; i++) {
+    const item = schema[i];
     if (item.type === 'table' || item.type === 'view') {
-      map[item.name] = item.columns ? item.columns.map((c) => c.name) : [];
+      const cols = item.columns ? item.columns.map((c) => c.name) : [];
+      map[item.name] = cols;
+      parts.push(`${item.name}:${cols.join(',')}`);
     }
   }
-  return map;
+  return { map, signature: parts.join('|') };
 }
 
-export function SqlCodeEditor({
+export const SqlCodeEditor = memo(function SqlCodeEditor({
   value,
   schema,
   onChange,
+  onBlur,
   onRun,
   placeholder,
 }: SqlCodeEditorProps) {
@@ -118,12 +127,19 @@ export function SqlCodeEditor({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const onBlurRef = useRef(onBlur);
+  onBlurRef.current = onBlur;
+
   const onRunRef = useRef(onRun);
   onRunRef.current = onRun;
 
-  const sqlSchema = useMemo(() => buildSqlSchemaMap(schema), [schema]);
-  const initialSchemaRef = useRef(sqlSchema);
-  initialSchemaRef.current = sqlSchema;
+  const { map: sqlSchema, signature: schemaSignature } = useMemo(
+    () => buildSqlSchemaMap(schema),
+    [schema]
+  );
+  const lastSignatureRef = useRef(schemaSignature);
+  const latestSchemaMapRef = useRef(sqlSchema);
+  latestSchemaMapRef.current = sqlSchema;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -158,12 +174,17 @@ export function SqlCodeEditor({
         sqlCompartmentRef.current.of(
           sqlLang({
             dialect: SQLite,
-            schema: initialSchemaRef.current,
+            schema: latestSchemaMapRef.current,
             upperCaseKeywords: true,
           })
         ),
         runKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.domEventHandlers({
+          blur: () => {
+            onBlurRef.current?.();
+          },
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChangeRef.current(update.state.doc.toString());
@@ -174,6 +195,7 @@ export function SqlCodeEditor({
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    lastSignatureRef.current = schemaSignature;
 
     return () => {
       view.destroy();
@@ -183,20 +205,21 @@ export function SqlCodeEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reconfigure SQLite schema autocomplete when tables/columns change
+  // Only reconfigure CodeMirror autocomplete when table/column names actually change
   useEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || lastSignatureRef.current === schemaSignature) return;
+    lastSignatureRef.current = schemaSignature;
     view.dispatch({
       effects: sqlCompartmentRef.current.reconfigure(
         sqlLang({
           dialect: SQLite,
-          schema: sqlSchema,
+          schema: latestSchemaMapRef.current,
           upperCaseKeywords: true,
         })
       ),
     });
-  }, [sqlSchema]);
+  }, [schemaSignature]);
 
   // Sync external value changes (tab switches, snippets, history clicks)
   useEffect(() => {
@@ -211,4 +234,4 @@ export function SqlCodeEditor({
   }, [value]);
 
   return <div ref={hostRef} className="sql-cm-container" />;
-}
+});

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getFileSystemAccessStatus } from '../services/localFileSync';
 import { pushToast } from '../stores/toastStore';
 
 const DISMISS_STORAGE_KEY = 'sqlite-lens-fs-banner-dismissed';
+const FS_ACCESS_STATUS = getFileSystemAccessStatus();
 
 function isInitiallyDismissed(): boolean {
   try {
@@ -13,12 +14,11 @@ function isInitiallyDismissed(): boolean {
   }
 }
 
-export function FsAccessBanner() {
-  const status = getFileSystemAccessStatus();
+export const FsAccessBanner = memo(function FsAccessBanner() {
   const [dismissed, setDismissed] = useState(isInitiallyDismissed);
   const [copied, setCopied] = useState(false);
 
-  if (status.supported || dismissed) return null;
+  if (FS_ACCESS_STATUS.supported || dismissed) return null;
 
   const handleDismiss = () => {
     setDismissed(true);
@@ -31,12 +31,15 @@ export function FsAccessBanner() {
 
   const handleCopyFlagUrl = async () => {
     try {
-      await navigator.clipboard.writeText(status.flagUrl);
+      await navigator.clipboard.writeText(FS_ACCESS_STATUS.flagUrl);
       setCopied(true);
       pushToast('info', 'Copied chrome://flags/#file-system-access-api — paste it in your address bar.');
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      pushToast('error', `Could not copy automatically. Open ${status.flagUrl} in your address bar.`);
+      pushToast(
+        'error',
+        `Could not copy automatically. Open ${FS_ACCESS_STATUS.flagUrl} in your address bar.`
+      );
     }
   };
 
@@ -48,7 +51,7 @@ export function FsAccessBanner() {
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangle size={14} className="shrink-0" />
         <p className="m-0 leading-snug">
-          {status.reason === 'insecure-context' ? (
+          {FS_ACCESS_STATUS.reason === 'insecure-context' ? (
             <>
               <strong className="font-semibold">File System Access API is unavailable.</strong>{' '}
               Direct local file sync requires HTTPS or <code>localhost</code>. Edits stay in
@@ -59,14 +62,14 @@ export function FsAccessBanner() {
               <strong className="font-semibold">File System Access API is disabled.</strong> Live
               sync to local <code>.sqlite</code> files is unavailable (edits stay in OPFS until you
               export). Enable <code>#file-system-access-api</code> in{' '}
-              <code>{status.flagUrl}</code> and relaunch your browser.
+              <code>{FS_ACCESS_STATUS.flagUrl}</code> and relaunch your browser.
             </>
           )}
         </p>
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {status.reason === 'disabled-or-unsupported' && (
+        {FS_ACCESS_STATUS.reason === 'disabled-or-unsupported' && (
           <button
             type="button"
             className="btn-secondary btn-xs"
@@ -88,4 +91,4 @@ export function FsAccessBanner() {
       </div>
     </div>
   );
-}
+});

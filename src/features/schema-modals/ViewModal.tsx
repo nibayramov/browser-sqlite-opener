@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { extractSelectFromViewSql } from '../../services/sqlBuilder';
 import { saveViewInDb } from '../../stores/dbStore';
 import { openQuickQuery, reconcileSelectedObject } from '../../stores/workspaceStore';
@@ -12,7 +12,7 @@ interface ViewModalProps {
   onClose: () => void;
 }
 
-export function ViewModal({
+export const ViewModal = memo(function ViewModal({
   mode,
   initialName = '',
   initialFullSql,
@@ -132,4 +132,4 @@ export function ViewModal({
       </form>
     </Modal>
   );
-}
+});

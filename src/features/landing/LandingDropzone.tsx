@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Database as DatabaseIcon,
   FilePlus2,
@@ -36,7 +37,7 @@ const SAMPLE_DATABASES = [
   },
 ] as const;
 
-export function LandingDropzone({
+export const LandingDropzone = memo(function LandingDropzone({
   onChooseFile,
   onLoadSample,
   onCreateNewDb,
@@ -158,4 +159,4 @@ export function LandingDropzone({
       </div>
     </main>
   );
-}
+});

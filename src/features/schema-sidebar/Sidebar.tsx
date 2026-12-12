@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -15,78 +15,266 @@ import {
   Zap,
 } from 'lucide-react';
 import type { SchemaItem } from '../../lib/sqlite/core/types';
-import { dropSchemaObject } from '../../stores/dbStore';
+import { useStore } from '../../stores/createStore';
+import { dbStore, dropSchemaObject } from '../../stores/dbStore';
+import {
+  openAddColumnModal,
+  openCreateTableModal,
+  openCreateViewModal,
+  openEditViewModal,
+} from '../../stores/uiStore';
 import {
   openQuickQuery,
   reconcileSelectedObject,
   selectSchemaObject,
+  workspaceStore,
 } from '../../stores/workspaceStore';
 
-interface SidebarProps {
-  schema: SchemaItem[];
-  selectedObject: string | null;
-  onOpenCreateTable: () => void;
-  onOpenCreateView: () => void;
-  onOpenAddColumn: (tableName: string) => void;
-  onOpenEditView: (item: SchemaItem) => void;
+const TABLE_ICON = <Table2 size={14} />;
+const VIEW_ICON = <Eye size={14} />;
+const INDEX_ICON = <ListTree size={14} />;
+const TRIGGER_ICON = <Zap size={14} />;
+
+interface SchemaItemRowProps {
+  item: SchemaItem;
+  icon: React.ReactNode;
+  browsable: boolean;
+  sectionKind: 'table' | 'view' | 'other';
+  isSelected: boolean;
+  isExpanded: boolean;
+  isConfirming: boolean;
+  onToggleExpand: (name: string) => void;
+  onRequestConfirmDrop: (dropKey: string) => void;
+  onConfirmDrop: (kind: 'table' | 'view', name: string) => void;
 }
 
-export function Sidebar({
-  schema,
-  selectedObject,
-  onOpenCreateTable,
-  onOpenCreateView,
-  onOpenAddColumn,
-  onOpenEditView,
-}: SidebarProps) {
+const SchemaItemRow = memo(function SchemaItemRow({
+  item,
+  icon,
+  browsable,
+  sectionKind,
+  isSelected,
+  isExpanded,
+  isConfirming,
+  onToggleExpand,
+  onRequestConfirmDrop,
+  onConfirmDrop,
+}: SchemaItemRowProps) {
+  const hasColumns = Boolean(item.columns && item.columns.length > 0);
+  const dropKey = `${item.type}:${item.name}`;
+
+  return (
+    <li>
+      <div
+        className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 border-l-2 pl-1.5 pr-2.5 transition-colors ${
+          isSelected
+            ? 'border-l-accent bg-accent-soft font-medium text-text'
+            : 'border-l-transparent text-text hover:bg-bg-hover'
+        }`}
+        onClick={() => {
+          if (browsable) {
+            selectSchemaObject(item.name);
+          } else if (item.sql) {
+            openQuickQuery(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
+          }
+        }}
+        title={item.sql ?? item.name}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {hasColumns ? (
+            <button
+              type="button"
+              className="icon-btn-tiny"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleExpand(item.name);
+              }}
+              aria-label={`Toggle columns for ${item.name}`}
+            >
+              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+          ) : (
+            <span className="w-[17px] shrink-0" />
+          )}
+          <span
+            className={`inline-flex shrink-0 ${isSelected ? 'text-accent' : 'text-text-muted'}`}
+          >
+            {icon}
+          </span>
+          <span className="truncate font-mono text-xs">{item.name}</span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {sectionKind === 'table' && (
+            <div
+              className="hidden items-center gap-0.5 group-hover:inline-flex"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="icon-btn-tiny"
+                title={`Add column to ${item.name}`}
+                onClick={() => openAddColumnModal(item.name)}
+              >
+                <Columns3 size={12} />
+              </button>
+              {isConfirming ? (
+                <button
+                  type="button"
+                  className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
+                  onClick={() => onConfirmDrop('table', item.name)}
+                >
+                  Drop?
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
+                  title={`Drop table ${item.name}`}
+                  onClick={() => onRequestConfirmDrop(dropKey)}
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          )}
+          {sectionKind === 'view' && (
+            <div
+              className="hidden items-center gap-0.5 group-hover:inline-flex"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="icon-btn-tiny"
+                title={`View / edit SQL for ${item.name}`}
+                onClick={() => openEditViewModal(item.name, item.sql)}
+              >
+                <Code2 size={12} />
+              </button>
+              {isConfirming ? (
+                <button
+                  type="button"
+                  className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
+                  onClick={() => onConfirmDrop('view', item.name)}
+                >
+                  Drop?
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
+                  title={`Drop view ${item.name}`}
+                  onClick={() => onRequestConfirmDrop(dropKey)}
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          )}
+          {item.rowCount !== undefined && (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted">
+              {item.rowCount.toLocaleString()}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {isExpanded && item.columns && (
+        <ul className="m-0 ml-3.5 list-none border-l border-border pl-5">
+          {item.columns.map((col) => (
+            <li
+              key={col.cid}
+              className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
+            >
+              <span className="flex items-center gap-1 truncate font-mono text-text">
+                {col.pk && <KeyRound size={11} className="shrink-0 text-warning" />}
+                {col.name}
+              </span>
+              <span className="flex shrink-0 items-center gap-1">
+                <span className="font-mono text-[11px] text-text-muted">
+                  {col.type || 'ANY'}
+                </span>
+                {col.notnull && (
+                  <span className="rounded-sm border border-border px-1 text-[11px] leading-tight text-text-muted">
+                    NN
+                  </span>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+});
+
+export const Sidebar = memo(function Sidebar() {
+  const schema = useStore(dbStore, (s) => s.schema);
+  const selectedObject = useStore(workspaceStore, (s) => s.selectedObject);
+
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
+  const deferredFilter = useDeferredValue(filterText);
 
   useEffect(() => {
     if (!confirmDrop) return;
-    const handleReset = (e: KeyboardEvent | MouseEvent) => {
-      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
-      setConfirmDrop(null);
+    const handleReset = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDrop(null);
     };
     window.addEventListener('keydown', handleReset);
     return () => window.removeEventListener('keydown', handleReset);
   }, [confirmDrop]);
 
-  const filteredSchema = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    if (!q) return schema;
-    return schema.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.columns?.some((c) => c.name.toLowerCase().includes(q))
-    );
-  }, [schema, filterText]);
+  const { tables, views, indexes, triggers, totalMatches } = useMemo(() => {
+    const q = deferredFilter.trim().toLowerCase();
+    const t: SchemaItem[] = [];
+    const v: SchemaItem[] = [];
+    const idx: SchemaItem[] = [];
+    const tr: SchemaItem[] = [];
 
-  const tables = filteredSchema.filter((item) => item.type === 'table');
-  const views = filteredSchema.filter((item) => item.type === 'view');
-  const indexes = filteredSchema.filter((item) => item.type === 'index');
-  const triggers = filteredSchema.filter((item) => item.type === 'trigger');
+    for (let i = 0; i < schema.length; i++) {
+      const item = schema[i];
+      if (
+        q &&
+        !item.name.toLowerCase().includes(q) &&
+        !item.columns?.some((c) => c.name.toLowerCase().includes(q))
+      ) {
+        continue;
+      }
+      if (item.type === 'table') t.push(item);
+      else if (item.type === 'view') v.push(item);
+      else if (item.type === 'index') idx.push(item);
+      else if (item.type === 'trigger') tr.push(item);
+    }
 
-  const toggleExpand = (name: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+    return {
+      tables: t,
+      views: v,
+      indexes: idx,
+      triggers: tr,
+      totalMatches: t.length + v.length + idx.length + tr.length,
+    };
+  }, [schema, deferredFilter]);
+
+  const handleToggleExpand = useCallback((name: string) => {
     setExpandedItems((prev) => ({ ...prev, [name]: !prev[name] }));
-  };
+  }, []);
 
-  const handleDrop = async (kind: 'table' | 'view', name: string) => {
+  const handleDrop = useCallback(async (kind: 'table' | 'view', name: string) => {
     setConfirmDrop(null);
     const nextSchema = await dropSchemaObject(kind, name);
     if (nextSchema) {
       reconcileSelectedObject(nextSchema);
     }
-  };
+  }, []);
 
   const renderSection = (
     title: string,
     items: SchemaItem[],
     icon: React.ReactNode,
     browsable: boolean,
-    sectionKind: 'table' | 'view' | 'other' = 'other'
+    sectionKind: 'table' | 'view' | 'other'
   ) => {
     if (items.length === 0) return null;
 
@@ -99,156 +287,21 @@ export function Sidebar({
           </span>
         </div>
         <ul className="m-0 list-none p-0">
-          {items.map((item) => {
-            const isSelected = selectedObject === item.name;
-            const isExpanded = Boolean(expandedItems[item.name]);
-            const hasColumns = Boolean(item.columns && item.columns.length > 0);
-            const dropKey = `${item.type}:${item.name}`;
-            const isConfirming = confirmDrop === dropKey;
-
-            return (
-              <li key={`${item.type}-${item.name}`}>
-                <div
-                  className={`group flex h-7 cursor-pointer items-center justify-between gap-1.5 border-l-2 pl-1.5 pr-2.5 transition-colors ${
-                    isSelected
-                      ? 'border-l-accent bg-accent-soft font-medium text-text'
-                      : 'border-l-transparent text-text hover:bg-bg-hover'
-                  }`}
-                  onClick={() => {
-                    if (browsable) {
-                      selectSchemaObject(item.name);
-                    } else if (item.sql) {
-                      openQuickQuery(`-- ${item.type.toUpperCase()}: ${item.name}\n${item.sql};`);
-                    }
-                  }}
-                  title={item.sql ?? item.name}
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {hasColumns ? (
-                      <button
-                        type="button"
-                        className="icon-btn-tiny"
-                        onClick={(e) => toggleExpand(item.name, e)}
-                        aria-label={`Toggle columns for ${item.name}`}
-                      >
-                        {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      </button>
-                    ) : (
-                      <span className="w-[17px] shrink-0" />
-                    )}
-                    <span
-                      className={`inline-flex shrink-0 ${
-                        isSelected ? 'text-accent' : 'text-text-muted'
-                      }`}
-                    >
-                      {icon}
-                    </span>
-                    <span className="truncate font-mono text-xs">{item.name}</span>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    {sectionKind === 'table' && (
-                      <div
-                        className="hidden items-center gap-0.5 group-hover:inline-flex"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="icon-btn-tiny"
-                          title={`Add column to ${item.name}`}
-                          onClick={() => onOpenAddColumn(item.name)}
-                        >
-                          <Columns3 size={12} />
-                        </button>
-                        {isConfirming ? (
-                          <button
-                            type="button"
-                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
-                            onClick={() => handleDrop('table', item.name)}
-                          >
-                            Drop?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
-                            title={`Drop table ${item.name}`}
-                            onClick={() => setConfirmDrop(dropKey)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {sectionKind === 'view' && (
-                      <div
-                        className="hidden items-center gap-0.5 group-hover:inline-flex"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="icon-btn-tiny"
-                          title={`View / edit SQL for ${item.name}`}
-                          onClick={() => onOpenEditView(item)}
-                        >
-                          <Code2 size={12} />
-                        </button>
-                        {isConfirming ? (
-                          <button
-                            type="button"
-                            className="cursor-pointer rounded border-0 bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-text-on-accent"
-                            onClick={() => handleDrop('view', item.name)}
-                          >
-                            Drop?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="icon-btn-tiny hover:bg-danger-bg hover:text-danger"
-                            title={`Drop view ${item.name}`}
-                            onClick={() => setConfirmDrop(dropKey)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {item.rowCount !== undefined && (
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted">
-                        {item.rowCount.toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {isExpanded && item.columns && (
-                  <ul className="m-0 ml-3.5 list-none border-l border-border pl-5">
-                    {item.columns.map((col) => (
-                      <li
-                        key={col.cid}
-                        className="flex items-center justify-between gap-1.5 px-2 py-0.5 text-[11px]"
-                      >
-                        <span className="flex items-center gap-1 truncate font-mono text-text">
-                          {col.pk && <KeyRound size={11} className="shrink-0 text-warning" />}
-                          {col.name}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1">
-                          <span className="font-mono text-[11px] text-text-muted">
-                            {col.type || 'ANY'}
-                          </span>
-                          {col.notnull && (
-                            <span className="rounded-sm border border-border px-1 text-[11px] leading-tight text-text-muted">
-                              NN
-                            </span>
-                          )}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
+          {items.map((item) => (
+            <SchemaItemRow
+              key={`${item.type}-${item.name}`}
+              item={item}
+              icon={icon}
+              browsable={browsable}
+              sectionKind={sectionKind}
+              isSelected={selectedObject === item.name}
+              isExpanded={Boolean(expandedItems[item.name])}
+              isConfirming={confirmDrop === `${item.type}:${item.name}`}
+              onToggleExpand={handleToggleExpand}
+              onRequestConfirmDrop={setConfirmDrop}
+              onConfirmDrop={handleDrop}
+            />
+          ))}
         </ul>
       </div>
     );
@@ -264,7 +317,7 @@ export function Sidebar({
           <button
             type="button"
             className="btn-secondary btn-xs"
-            onClick={onOpenCreateTable}
+            onClick={openCreateTableModal}
             title="Create a new table"
           >
             <Plus size={12} />
@@ -273,7 +326,7 @@ export function Sidebar({
           <button
             type="button"
             className="btn-secondary btn-xs"
-            onClick={onOpenCreateView}
+            onClick={openCreateViewModal}
             title="Create a new view"
           >
             <Plus size={12} />
@@ -312,17 +365,17 @@ export function Sidebar({
           <div className="px-3 py-4 text-xs text-text-muted">
             No tables yet. Click <strong>+ Table</strong> to create one.
           </div>
-        ) : filteredSchema.length === 0 ? (
+        ) : totalMatches === 0 ? (
           <div className="px-3 py-4 text-xs text-text-muted">No matching schema objects.</div>
         ) : (
           <>
-            {renderSection('Tables', tables, <Table2 size={14} />, true, 'table')}
-            {renderSection('Views', views, <Eye size={14} />, true, 'view')}
-            {renderSection('Indexes', indexes, <ListTree size={14} />, false, 'other')}
-            {renderSection('Triggers', triggers, <Zap size={14} />, false, 'other')}
+            {renderSection('Tables', tables, TABLE_ICON, true, 'table')}
+            {renderSection('Views', views, VIEW_ICON, true, 'view')}
+            {renderSection('Indexes', indexes, INDEX_ICON, false, 'other')}
+            {renderSection('Triggers', triggers, TRIGGER_ICON, false, 'other')}
           </>
         )}
       </div>
     </aside>
   );
-}
+});

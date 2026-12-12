@@ -91,6 +91,10 @@
     }
 
     /* Dense virtualized SQLite grid */
+    .data-grid-scroller {
+        contain: strict;
+    }
+
     .data-table {
         @apply w-full border-collapse font-mono text-xs tabular-nums;
     }

@@ -1,14 +1,15 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Upload } from 'lucide-react';
 import type { CellValue, ColumnInfo } from '../../lib/sqlite/core/types';
 import {
   bytesToSpacedHex,
   coerceEditedCellValue,
-  detectBlobImageDataUrl,
+  createBlobImageObjectUrl,
   detectColumnEditType,
   detectValueType,
   HEX_PREVIEW_BYTES,
   INLINE_HEX_EDIT_LIMIT,
+  looksLikeJson,
   tryPrettyJson,
   type ValueEditType,
 } from '../../services/cellCodec';
@@ -28,10 +29,14 @@ interface CellInspectorModalProps {
   editable: boolean;
   colMeta?: ColumnInfo;
   onClose: () => void;
-  onSave?: (originalRowIndex: number, colIndex: number, newValue: CellValue) => Promise<void> | void;
+  onSave?: (
+    originalRowIndex: number,
+    colIndex: number,
+    newValue: CellValue
+  ) => Promise<void> | void;
 }
 
-export function CellInspectorModal({
+export const CellInspectorModal = memo(function CellInspectorModal({
   inspected,
   editable,
   colMeta,
@@ -71,15 +76,23 @@ export function CellInspectorModal({
   const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const blobImageUrl = useMemo(() => {
-    const bytes = modalBlob ?? (inspected.value instanceof Uint8Array ? inspected.value : null);
-    return bytes ? detectBlobImageDataUrl(bytes) : null;
-  }, [modalBlob, inspected.value]);
+  const imageBytes = modalBlob ?? (inspected.value instanceof Uint8Array ? inspected.value : null);
+  const [blobImageUrl, setBlobImageUrl] = useState<string | null>(null);
 
-  const formattedJson = useMemo(() => {
-    if (modalType !== 'TEXT') return null;
-    return tryPrettyJson(modalDraft);
-  }, [modalType, modalDraft]);
+  useEffect(() => {
+    if (!imageBytes) {
+      setBlobImageUrl(null);
+      return;
+    }
+    const url = createBlobImageObjectUrl(imageBytes);
+    setBlobImageUrl(url);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [imageBytes]);
+
+  // O(1) prefix check instead of running JSON.parse + JSON.stringify on every keystroke
+  const canFormatJson = modalType === 'TEXT' && looksLikeJson(modalDraft);
 
   const blobHexPreview = useMemo(() => {
     if (!modalBlob || hexLoaded || modalDraft !== '') return null;
@@ -100,6 +113,16 @@ export function CellInspectorModal({
     return String(inspected.value);
   }, [inspected.value]);
 
+  const handleFormatJson = () => {
+    const pretty = tryPrettyJson(modalDraft);
+    if (pretty !== null) {
+      setModalDraft(pretty);
+      setModalError(null);
+    } else {
+      setModalError('Content is not valid JSON.');
+    }
+  };
+
   const handleSave = async () => {
     if (!onSave) return;
     setSaving(true);
@@ -116,7 +139,7 @@ export function CellInspectorModal({
     }
   };
 
-  const showActionBar = Boolean(formattedJson) || modalType === 'BLOB';
+  const showActionBar = canFormatJson || modalType === 'BLOB';
 
   return (
     <Modal
@@ -134,57 +157,55 @@ export function CellInspectorModal({
         <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
           {showActionBar && (
             <div className="flex items-center justify-end gap-1.5">
-              {formattedJson && (
-                <button
-                  type="button"
-                  className="chip-btn"
-                  onClick={() => setModalDraft(formattedJson)}
-                >
+              {canFormatJson && (
+                <button type="button" className="chip-btn" onClick={handleFormatJson}>
                   Format JSON
                 </button>
               )}
-            {modalType === 'BLOB' && (
-              <div className="flex items-center gap-1.5">
-                <input
-                  ref={blobFileInputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const buf = new Uint8Array(await file.arrayBuffer());
-                    const canLoadInline = buf.byteLength <= INLINE_HEX_EDIT_LIMIT;
-                    setModalBlob(buf);
-                    setHexLoaded(canLoadInline);
-                    setModalDraft(canLoadInline ? bytesToSpacedHex(buf, INLINE_HEX_EDIT_LIMIT) : '');
-                    setModalError(null);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="chip-btn inline-flex items-center gap-1"
-                  onClick={() => blobFileInputRef.current?.click()}
-                >
-                  <Upload size={12} />
-                  Upload File
-                </button>
-                {modalBlob && modalBlob.byteLength > 0 && (
+              {modalType === 'BLOB' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={blobFileInputRef}
+                    type="file"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const buf = new Uint8Array(await file.arrayBuffer());
+                      const canLoadInline = buf.byteLength <= INLINE_HEX_EDIT_LIMIT;
+                      setModalBlob(buf);
+                      setHexLoaded(canLoadInline);
+                      setModalDraft(
+                        canLoadInline ? bytesToSpacedHex(buf, INLINE_HEX_EDIT_LIMIT) : ''
+                      );
+                      setModalError(null);
+                    }}
+                  />
                   <button
                     type="button"
                     className="chip-btn inline-flex items-center gap-1"
-                    onClick={() =>
-                      downloadBinaryBytes(
-                        modalBlob,
-                        `${inspected.column}_row${inspected.displayRowNumber}.bin`
-                      )
-                    }
+                    onClick={() => blobFileInputRef.current?.click()}
                   >
-                    <Download size={12} />
-                    Download
+                    <Upload size={12} />
+                    Upload File
                   </button>
-                )}
-              </div>
-            )}
+                  {modalBlob && modalBlob.byteLength > 0 && (
+                    <button
+                      type="button"
+                      className="chip-btn inline-flex items-center gap-1"
+                      onClick={() =>
+                        downloadBinaryBytes(
+                          modalBlob,
+                          `${inspected.column}_row${inspected.displayRowNumber}.bin`
+                        )
+                      }
+                    >
+                      <Download size={12} />
+                      Download
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -233,7 +254,7 @@ export function CellInspectorModal({
                 rows={6}
                 placeholder={
                   modalBlob && !hexLoaded
-                    ? "Leave blank to keep current BLOB, or type hex bytes to overwrite (e.g. 48 65 6C 6C 6F)"
+                    ? 'Leave blank to keep current BLOB, or type hex bytes to overwrite (e.g. 48 65 6C 6C 6F)'
                     : "Hex bytes (e.g. 48 65 6C 6C 6F) or X'48656C6C6F'"
                 }
                 value={modalDraft}
@@ -330,4 +351,4 @@ export function CellInspectorModal({
       )}
     </Modal>
   );
-}
+});

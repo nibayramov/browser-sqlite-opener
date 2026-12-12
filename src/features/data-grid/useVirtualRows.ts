@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react';
 
-const VIRTUALIZE_THRESHOLD = 300;
+const VIRTUALIZE_THRESHOLD = 60;
 
 interface VirtualRowsOptions {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -37,7 +37,7 @@ export function useVirtualRows({
   scrollRef,
   totalCount,
   rowHeight,
-  overscan = 30,
+  overscan = 10,
 }: VirtualRowsOptions): VirtualRowsResult {
   const shouldVirtualize = totalCount > VIRTUALIZE_THRESHOLD;
   const [range, setRange] = useState<{ startIndex: number; endIndex: number }>(() =>
@@ -51,7 +51,10 @@ export function useVirtualRows({
     const el = scrollRef.current;
     if (!el) return;
 
+    let rafId: number | null = null;
+
     const updateRange = () => {
+      rafId = null;
       const viewportHeight = el.clientHeight || 800;
       const maxScrollTop = Math.max(0, el.scrollHeight - viewportHeight);
       const clampedScrollTop = Math.max(0, Math.min(el.scrollTop, maxScrollTop));
@@ -61,15 +64,23 @@ export function useVirtualRows({
       );
     };
 
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateRange);
+    };
+
     updateRange();
-    el.addEventListener('scroll', updateRange, { passive: true });
+    el.addEventListener('scroll', scheduleUpdate, { passive: true });
 
     const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateRange) : null;
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleUpdate) : null;
     observer?.observe(el);
 
     return () => {
-      el.removeEventListener('scroll', updateRange);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      el.removeEventListener('scroll', scheduleUpdate);
       observer?.disconnect();
     };
   }, [scrollRef, shouldVirtualize, totalCount, rowHeight, overscan]);

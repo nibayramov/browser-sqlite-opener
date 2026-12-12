@@ -1,9 +1,77 @@
-import { useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { ColumnInfo } from '../../lib/sqlite/core/types';
 import { coerceInsertFieldValue } from '../../services/cellCodec';
 import { insertRowInDb } from '../../stores/dbStore';
 import { Modal } from '../../ui/Modal';
+
+interface AddRowFieldProps {
+  col: ColumnInfo;
+  idx: number;
+  value: string;
+  isNull: boolean;
+  onChangeValue: (idx: number, val: string) => void;
+  onToggleNull: (idx: number, checked: boolean) => void;
+}
+
+const AddRowField = memo(function AddRowField({
+  col,
+  idx,
+  value,
+  isNull,
+  onChangeValue,
+  onToggleNull,
+}: AddRowFieldProps) {
+  const isAutoPk = col.pk && col.type.toUpperCase() === 'INTEGER';
+  const isBlob = col.type.toUpperCase().includes('BLOB');
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between">
+        <label
+          htmlFor={`add-row-col-${col.cid}`}
+          className="flex items-center gap-1.5 text-xs font-medium text-text"
+        >
+          <code>{col.name}</code>{' '}
+          <span className="font-mono text-[11px] text-text-muted">{col.type || 'ANY'}</span>
+          {col.pk && (
+            <span className="rounded bg-warning-bg px-1.5 py-0.5 text-[11px] font-semibold leading-none text-warning">
+              PK
+            </span>
+          )}
+          {col.notnull && (
+            <span className="rounded-sm border border-border px-1.5 py-0.5 text-[11px] leading-none text-text-muted">
+              NOT NULL
+            </span>
+          )}
+        </label>
+        <label className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-border bg-bg px-2 py-1 text-[11px]">
+          <input
+            type="checkbox"
+            checked={isNull}
+            onChange={(e) => onToggleNull(idx, e.target.checked)}
+          />
+          NULL
+        </label>
+      </div>
+      <textarea
+        id={`add-row-col-${col.cid}`}
+        rows={1}
+        className="form-textarea"
+        disabled={isNull}
+        placeholder={
+          isAutoPk
+            ? 'Auto-increment (leave NULL or empty)'
+            : isBlob
+              ? "Hex bytes (e.g. 48 65 6C 6C 6F or X'48656C6C6F')"
+              : `Enter ${col.name}...`
+        }
+        value={isNull ? '' : value}
+        onChange={(e) => onChangeValue(idx, e.target.value)}
+      />
+    </div>
+  );
+});
 
 interface AddRowModalProps {
   tableName: string;
@@ -11,7 +79,11 @@ interface AddRowModalProps {
   onClose: () => void;
 }
 
-export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
+export const AddRowModal = memo(function AddRowModal({
+  tableName,
+  columns,
+  onClose,
+}: AddRowModalProps) {
   const [fieldValues, setFieldValues] = useState<string[]>(() =>
     columns.map((c) => {
       if (c.pk && c.type.toUpperCase() === 'INTEGER') return '';
@@ -31,6 +103,14 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleChangeValue = useCallback((idx: number, val: string) => {
+    setFieldValues((prev) => prev.map((v, i) => (i === idx ? val : v)));
+  }, []);
+
+  const handleToggleNull = useCallback((idx: number, checked: boolean) => {
+    setNullFlags((prev) => prev.map((v, i) => (i === idx ? checked : v)));
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,65 +140,17 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-3 overflow-y-auto p-3.5">
         <div className="flex max-h-[55vh] flex-col gap-2.5 overflow-y-auto pr-1">
-          {columns.map((col, idx) => {
-            const isAutoPk = col.pk && col.type.toUpperCase() === 'INTEGER';
-            const isBlob = col.type.toUpperCase().includes('BLOB');
-            const isNull = nullFlags[idx];
-            return (
-              <div key={col.cid} className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor={`add-row-col-${col.cid}`}
-                    className="flex items-center gap-1.5 text-xs font-medium text-text"
-                  >
-                    <code>{col.name}</code>{' '}
-                    <span className="font-mono text-[11px] text-text-muted">
-                      {col.type || 'ANY'}
-                    </span>
-                    {col.pk && (
-                      <span className="rounded bg-warning-bg px-1.5 py-0.5 text-[11px] font-semibold leading-none text-warning">
-                        PK
-                      </span>
-                    )}
-                    {col.notnull && (
-                      <span className="rounded-sm border border-border px-1.5 py-0.5 text-[11px] leading-none text-text-muted">
-                        NOT NULL
-                      </span>
-                    )}
-                  </label>
-                  <label className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-border bg-bg px-2 py-1 text-[11px]">
-                    <input
-                      type="checkbox"
-                      checked={isNull}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setNullFlags((prev) => prev.map((v, i) => (i === idx ? checked : v)));
-                      }}
-                    />
-                    NULL
-                  </label>
-                </div>
-                <textarea
-                  id={`add-row-col-${col.cid}`}
-                  rows={1}
-                  className="form-textarea"
-                  disabled={isNull}
-                  placeholder={
-                    isAutoPk
-                      ? 'Auto-increment (leave NULL or empty)'
-                      : isBlob
-                        ? "Hex bytes (e.g. 48 65 6C 6C 6F or X'48656C6C6F')"
-                        : `Enter ${col.name}...`
-                  }
-                  value={isNull ? '' : fieldValues[idx]}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFieldValues((prev) => prev.map((v, i) => (i === idx ? val : v)));
-                  }}
-                />
-              </div>
-            );
-          })}
+          {columns.map((col, idx) => (
+            <AddRowField
+              key={col.cid}
+              col={col}
+              idx={idx}
+              value={fieldValues[idx]}
+              isNull={nullFlags[idx]}
+              onChangeValue={handleChangeValue}
+              onToggleNull={handleToggleNull}
+            />
+          ))}
         </div>
 
         {error && (
@@ -137,4 +169,4 @@ export function AddRowModal({ tableName, columns, onClose }: AddRowModalProps) {
       </form>
     </Modal>
   );
-}
+});

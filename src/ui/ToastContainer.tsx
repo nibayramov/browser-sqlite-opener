@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { useStore } from '../stores/createStore';
 import { dismissToast, toastStore, type ToastKind } from '../stores/toastStore';
@@ -8,7 +9,7 @@ const KIND_CLASSES: Record<ToastKind, string> = {
   info: 'border-accent-border text-text',
 };
 
-export function ToastContainer() {
+export const ToastContainer = memo(function ToastContainer() {
   const toasts = useStore(toastStore, (s) => s.toasts);
   if (toasts.length === 0) return null;
 
@@ -45,4 +46,4 @@ export function ToastContainer() {
       ))}
     </div>
   );
-}
+});

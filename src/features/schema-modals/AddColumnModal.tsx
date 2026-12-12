@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { NewColumnDraft } from '../../lib/sqlite/core/types';
 import { addColumnToTable } from '../../stores/dbStore';
 import { Modal } from '../../ui/Modal';
@@ -10,7 +10,7 @@ interface AddColumnModalProps {
   onClose: () => void;
 }
 
-export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
+export const AddColumnModal = memo(function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
   const [draft, setDraft] = useState<NewColumnDraft>({
     name: '',
     type: 'TEXT',
@@ -113,4 +113,4 @@ export function AddColumnModal({ tableName, onClose }: AddColumnModalProps) {
       </form>
     </Modal>
   );
-}
+});
